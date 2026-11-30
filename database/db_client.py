@@ -206,7 +206,8 @@ class DatabaseClient:
                 like_count,
                 cluster_id,
                 nlp_metrics,
-                behavior_metrics
+                behavior_metrics,
+                raw_metadata
             )
             VALUES %s
             ON CONFLICT (post_id) DO UPDATE SET
@@ -223,6 +224,7 @@ class DatabaseClient:
                 cluster_id = EXCLUDED.cluster_id,
                 nlp_metrics = EXCLUDED.nlp_metrics,
                 behavior_metrics = EXCLUDED.behavior_metrics,
+                raw_metadata = EXCLUDED.raw_metadata,
                 updated_at = NOW();
         """
 
@@ -244,6 +246,7 @@ class DatabaseClient:
                 str(p["cluster_id"]) if p.get("cluster_id") else None,
                 Json(p.get("nlp_metrics") or {}),
                 Json(p.get("behavior_metrics") or {}),
+                Json(p.get("raw_metadata") or {}),
             )
             for p in deduped.values()
         ]
@@ -354,21 +357,352 @@ class DatabaseClient:
                 cur.execute(query, params)
                 return [dict(row) for row in cur.fetchall()]
 
-    def list_campaigns(self) -> list[dict[str, Any]]:
-        """Return all stored campaigns ordered by average bot score descending."""
+    def list_accounts(
+        self,
+        platform: Optional[str] = None,
+        min_bot_score: float = 0.0,
+        bot_types: Optional[Sequence[str]] = None,
+    ) -> list[dict[str, Any]]:
+        """Return accounts filtered by platform, minimum bot_score, and bot_type."""
+        clauses: list[str] = ["bot_score >= %s"]
+        params: list[Any] = [float(min_bot_score)]
+
+        if platform is not None:
+            clauses.append("platform = %s")
+            params.append(platform)
+        if bot_types is not None:
+            types_list = list(bot_types)
+            if not types_list:
+                return []
+            clauses.append("bot_type = ANY(%s)")
+            params.append(types_list)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}"
+        query = f"""
+            SELECT *
+            FROM accounts
+            {where_sql}
+            ORDER BY bot_score DESC, account_id ASC;
+        """
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(query, params)
+                return [dict(row) for row in cur.fetchall()]
+
+    def list_posts(
+        self,
+        account_id: Optional[str] = None,
+        account_ids: Optional[Sequence[str]] = None,
+        platform: Optional[str] = None,
+        target_context: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Return posts filtered by account(s), platform, or target_context."""
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if account_id is not None:
+            clauses.append("account_id = %s")
+            params.append(account_id)
+        if account_ids is not None:
+            ids_list = list(account_ids)
+            if not ids_list:
+                return []
+            clauses.append("account_id = ANY(%s)")
+            params.append(ids_list)
+        if platform is not None:
+            clauses.append("platform = %s")
+            params.append(platform)
+        if target_context is not None:
+            clauses.append("target_context = %s")
+            params.append(target_context)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"""
+            SELECT *
+            FROM posts
+            {where_sql}
+            ORDER BY published_at DESC NULLS LAST, post_id ASC;
+        """
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(query, params)
+                return [dict(row) for row in cur.fetchall()]
+
+    def list_campaigns(self, platform: Optional[str] = None) -> list[dict[str, Any]]:
+        """Return stored campaigns ordered by average bot score descending."""
+        params: list[Any] = []
+        where_sql = ""
+        if platform is not None:
+            where_sql = "WHERE platform = %s"
+            params.append(platform)
+
+        query = f"""
+            SELECT *
+            FROM campaigns
+            {where_sql}
+            ORDER BY avg_bot_score DESC, account_count DESC;
+        """
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(query, params)
+                return [dict(row) for row in cur.fetchall()]
+
+    def add_watchlist_item(
+        self,
+        platform: str,
+        target_value: str,
+        display_label: Optional[str] = None,
+        config: Optional[Mapping[str, Any]] = None,
+        is_active: bool = True,
+    ) -> dict[str, Any]:
+        """Insert or update a persistent watchlist target in Neon."""
+        clean_target = target_value.strip()
+        if not clean_target:
+            raise ValueError("target_value must not be empty.")
+        label = (display_label or clean_target).strip()
+
+        query = """
+            INSERT INTO watchlist (
+                platform,
+                target_value,
+                display_label,
+                config,
+                is_active
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (target_value) DO UPDATE SET
+                platform = EXCLUDED.platform,
+                display_label = COALESCE(EXCLUDED.display_label, watchlist.display_label),
+                config = EXCLUDED.config,
+                is_active = EXCLUDED.is_active
+            RETURNING *;
+        """
         with self.get_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(
-                    "SELECT * FROM campaigns ORDER BY avg_bot_score DESC, account_count DESC;"
+                    query,
+                    (platform, clean_target, label, Json(dict(config or {})), bool(is_active)),
                 )
+                return dict(cur.fetchone())
+
+    def list_watchlist_items(
+        self,
+        platform: Optional[str] = None,
+        active_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """List saved watchlist targets with optional platform and active filters."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if platform is not None:
+            clauses.append("platform = %s")
+            params.append(platform)
+        if active_only:
+            clauses.append("is_active = TRUE")
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = f"""
+            SELECT *
+            FROM watchlist
+            {where_sql}
+            ORDER BY is_active DESC, created_at DESC, id DESC;
+        """
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(query, params)
                 return [dict(row) for row in cur.fetchall()]
 
+    def toggle_watchlist_item(
+        self,
+        item_id: int,
+        is_active: Optional[bool] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Toggle (or explicitly set) is_active for a watchlist item."""
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                if is_active is None:
+                    cur.execute(
+                        """
+                        UPDATE watchlist
+                        SET is_active = NOT is_active
+                        WHERE id = %s
+                        RETURNING *;
+                        """,
+                        (int(item_id),),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE watchlist
+                        SET is_active = %s
+                        WHERE id = %s
+                        RETURNING *;
+                        """,
+                        (bool(is_active), int(item_id)),
+                    )
+                row = cur.fetchone()
+                return dict(row) if row is not None else None
+
+    def delete_watchlist_item(self, item_id: int) -> int:
+        """Delete a watchlist item by ID and return number of deleted rows."""
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM watchlist WHERE id = %s;", (int(item_id),))
+                return cur.rowcount
+
+    def update_watchlist_last_scanned(
+        self,
+        item_id: int,
+        scanned_at: Optional[Any] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Update last_scanned_at for a watchlist entry (defaults to NOW())."""
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                if scanned_at is None:
+                    cur.execute(
+                        """
+                        UPDATE watchlist
+                        SET last_scanned_at = NOW()
+                        WHERE id = %s
+                        RETURNING *;
+                        """,
+                        (int(item_id),),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE watchlist
+                        SET last_scanned_at = %s
+                        WHERE id = %s
+                        RETURNING *;
+                        """,
+                        (scanned_at, int(item_id)),
+                    )
+                row = cur.fetchone()
+                return dict(row) if row is not None else None
+
+    def clear_analysis_data(
+        self,
+        keep_watchlist: bool = True,
+        clear_raw_files: bool = True,
+    ) -> dict[str, int]:
+        """Delete all rows from posts, campaigns, and accounts (and optionally watchlist) plus data/raw/*.json."""
+        deleted: dict[str, int] = {
+            "posts": 0,
+            "campaigns": 0,
+            "accounts": 0,
+            "watchlist": 0,
+            "raw_files": 0,
+        }
+
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM posts;")
+                deleted["posts"] = cur.rowcount
+                cur.execute("DELETE FROM campaigns;")
+                deleted["campaigns"] = cur.rowcount
+                cur.execute("DELETE FROM accounts;")
+                deleted["accounts"] = cur.rowcount
+                if not keep_watchlist:
+                    cur.execute("DELETE FROM watchlist;")
+                    deleted["watchlist"] = cur.rowcount
+
+        if clear_raw_files:
+            raw_dir = PROJECT_ROOT / "data" / "raw"
+            if raw_dir.exists():
+                for json_file in raw_dir.glob("*.json"):
+                    if json_file.is_file():
+                        json_file.unlink()
+                        deleted["raw_files"] += 1
+
+        return deleted
+
+    def delete_target_data(
+        self,
+        target_context: str,
+        clear_raw_file: bool = True,
+    ) -> dict[str, int]:
+        """Delete a single analyzed video, hashtag, or channel from posts, campaigns, and orphaned accounts.
+
+        Supports:
+        - ``video:<video_id>``
+        - ``hashtag:<tag>``
+        - ``channel:<channel_id_or_handle>`` (matches ``posts.raw_metadata``)
+        """
+        clean_target = (target_context or "").strip()
+        if not clean_target:
+            raise ValueError("target_context must not be empty.")
+
+        deleted: dict[str, int] = {
+            "posts": 0,
+            "campaigns": 0,
+            "accounts": 0,
+            "raw_files": 0,
+        }
+        affected_contexts: list[str] = []
+
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                if clean_target.startswith("channel:"):
+                    channel_key = clean_target.split(":", 1)[1].strip()
+                    cur.execute(
+                        """
+                        SELECT DISTINCT target_context
+                        FROM posts
+                        WHERE raw_metadata->>'source_channel_id' = %s
+                           OR raw_metadata->>'source_channel_handle' = %s
+                           OR raw_metadata->>'source_channel_title' = %s;
+                        """,
+                        (channel_key, channel_key, channel_key),
+                    )
+                    affected_contexts = [str(row[0]) for row in cur.fetchall() if row[0]]
+                else:
+                    affected_contexts = [clean_target]
+
+                if affected_contexts:
+                    cur.execute(
+                        "DELETE FROM posts WHERE target_context = ANY(%s);",
+                        (affected_contexts,),
+                    )
+                    deleted["posts"] = cur.rowcount
+
+                    cur.execute(
+                        "DELETE FROM campaigns WHERE target_context = ANY(%s);",
+                        (affected_contexts,),
+                    )
+                    deleted["campaigns"] = cur.rowcount
+
+                    cur.execute(
+                        """
+                        DELETE FROM accounts a
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM posts p WHERE p.account_id = a.account_id
+                        );
+                        """
+                    )
+                    deleted["accounts"] = cur.rowcount
+
+        if clear_raw_file and affected_contexts:
+            raw_dir = PROJECT_ROOT / "data" / "raw"
+            for ctx in affected_contexts:
+                candidate: Optional[Path] = None
+                if ctx.startswith("video:"):
+                    vid = ctx.split(":", 1)[1].strip()
+                    candidate = raw_dir / f"youtube_{vid}.json"
+                elif ctx.startswith("hashtag:"):
+                    tag = ctx.split(":", 1)[1].strip().lstrip("#")
+                    candidate = raw_dir / f"x_{tag}.json"
+                if candidate is not None and candidate.exists() and candidate.is_file():
+                    candidate.unlink()
+                    deleted["raw_files"] += 1
+
+        return deleted
+
     def get_table_counts(self) -> dict[str, int]:
-        """Return row counts for accounts, posts, and campaigns."""
+        """Return row counts for accounts, posts, campaigns, and watchlist."""
         with self.get_connection() as conn:
             with conn.cursor() as cur:
                 counts: dict[str, int] = {}
-                for table in ("accounts", "posts", "campaigns"):
+                for table in ("accounts", "posts", "campaigns", "watchlist"):
                     cur.execute(f"SELECT COUNT(*) FROM {table};")
                     counts[table] = int(cur.fetchone()[0])
                 return counts

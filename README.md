@@ -18,29 +18,42 @@ botdetec/
 │   └── network_profiler.py    # NetworkX-Kampagnenerkennung & Patient-Zero-Bestimmung
 ├── database/
 │   ├── __init__.py
-│   ├── schema.sql             # Finales Neon-Schema (accounts, posts, campaigns + Indizes)
-│   └── db_client.py           # Neon-Client mit execute_values Batch-Upserts
+│   ├── schema.sql             # Finales Neon-Schema (accounts, posts, campaigns, watchlist)
+│   └── db_client.py           # Neon-Client mit Batch-Upserts & Watchlist-CRUD
 ├── data/
 │   └── raw/                   # Lokaler Ordner für Rohdaten-Exporte (gitignored)
 ├── scripts/
 │   ├── inspect_data.py        # Rich-Inspektion für youtube_*.json & x_*.json
 │   └── test_db.py             # End-to-End-Verifikation des Neon-Schemas
+├── app.py                     # Interaktives Streamlit-Dashboard (inkl. Ziele & Watchlist)
 ├── main.py                    # Zentraler CLI-Einstiegspunkt
 ├── requirements.txt           # Python-Abhängigkeiten
 └── .env.example               # Vorlage für Umgebungsvariablen
 ```
 
-## CLI-Befehle
+## CLI-Befehle & Dashboard
 
 ```bash
-# YouTube-Kommentare & Kanal-Metadaten abrufen + inspizieren
+# Einzelnes YouTube-Video abrufen + inspizieren
 python3 main.py fetch-youtube --video-id <VIDEO_ID> --max 50
+
+# Neueste Videos eines YouTube-Kanals (@Handle, Kanal-URL oder UC...) abrufen & analysieren
+python3 main.py fetch-youtube --channel "@Kanalname" --videos 3 --max 100
 
 # X-Hashtag-Daten abrufen (oder Sample-Fallback ohne X_BEARER_TOKEN) + inspizieren
 python3 main.py fetch-x --hashtag <HASHTAG> --max 50
 
 # Komplette Analyse-Pipeline ausführen & Ergebnisse in Neon speichern
 python3 main.py analyze --input data/raw/
+
+# Alle aktiven Watchlist-Ziele aus Neon automatisch scannen
+python3 main.py scan-watchlist
+
+# Analysedaten in Neon & data/raw/ bereinigen (Watchlist bleibt erhalten; optional --include-watchlist)
+python3 main.py clear-db --yes
+
+# Interaktives Streamlit-Dashboard starten
+streamlit run app.py
 ```
 
 ## Konfiguration

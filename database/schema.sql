@@ -44,10 +44,14 @@ CREATE TABLE IF NOT EXISTS posts (
     cluster_id TEXT,
     nlp_metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
     behavior_metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
+    raw_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (platform, platform_post_id)
 );
+
+ALTER TABLE posts
+    ADD COLUMN IF NOT EXISTS raw_metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS campaigns (
     campaign_id TEXT PRIMARY KEY,
@@ -99,5 +103,19 @@ CREATE INDEX IF NOT EXISTS idx_campaigns_target_context
 CREATE INDEX IF NOT EXISTS idx_campaigns_cluster_id
     ON campaigns (cluster_id);
 
+CREATE TABLE IF NOT EXISTS watchlist (
+    id SERIAL PRIMARY KEY,
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    target_value TEXT NOT NULL UNIQUE,
+    display_label TEXT,
+    config JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    last_scanned_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_campaigns_patient_zero
     ON campaigns (patient_zero_account_id);
+
+CREATE INDEX IF NOT EXISTS idx_watchlist_platform_active
+    ON watchlist (platform, is_active);

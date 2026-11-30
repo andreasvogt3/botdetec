@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -259,6 +260,18 @@ def _inspect_x(console: Console, file_path: Path, data: Mapping[str, Any]) -> No
         console.print(Panel(body, title=f"Beispiel #{idx}", border_style="green"))
 
 
+def _make_safe_console(width: int = 120) -> Console:
+    """Create a UTF-8 safe Rich Console that will not crash on Windows cp1252 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+    return Console(width=width, legacy_windows=False)
+
+
 def inspect_raw_file(file_path: Path) -> None:
     """Auto-detect YouTube or X raw JSON export and display a Rich summary.
 
@@ -266,7 +279,7 @@ def inspect_raw_file(file_path: Path) -> None:
         file_path: Path to a raw JSON export (``youtube_*.json`` or ``x_*.json``)
             under ``data/raw/``.
     """
-    console = Console(width=120)
+    console = _make_safe_console(width=120)
 
     if not file_path.exists():
         raise FileNotFoundError(f"Raw export file not found: {file_path}")

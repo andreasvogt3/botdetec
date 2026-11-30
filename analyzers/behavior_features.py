@@ -61,7 +61,9 @@ _SCAM_CTA_PATTERNS = [
     re.compile(r"\b(instant\s+payout|whitelist\s+open|verify\s+eligibility.*reward|dm\s+for\s+signals)\b", re.IGNORECASE),
     re.compile(r"\b(whatsapp|telegram)\b.{0,25}(\+?\d{7,}|t\.me/|@\w+)", re.IGNORECASE),
 ]
-_ZERO_WIDTH_CHARS = {"\u200b", "\u200c", "\u200d", "\ufeff", "\u2060"}
+# Match invisible zero-width obfuscation characters inserted inside/adjacent to word characters
+# (explicitly excludes U+200D ZWJ used in compound emojis like 🤷‍♀️ or 👨‍👩‍👧).
+_ZERO_WIDTH_OBFUSCATION_RE = re.compile(r"(?<=\w)[\u200b\u200c\ufeff\u2060]+(?=\w)", re.UNICODE)
 
 
 def parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
@@ -95,9 +97,10 @@ def _script_family(ch: str) -> Optional[str]:
 
 
 def detect_unicode_obfuscation(text: str) -> dict[str, Any]:
-    """Detect zero-width characters, mathematical fancy-font spam, and intra-word homoglyphs.
+    """Detect zero-width obfuscation inside words, mathematical fancy-font spam, and intra-word homoglyphs.
 
-    Legitimate single-script non-Latin text (such as pure Cyrillic) is NOT flagged.
+    Legitimate single-script non-Latin text (such as pure Cyrillic) and compound emojis
+    containing U+200D ZWJ (such as 🤷‍♀️) are NOT flagged.
     """
     if not text:
         return {
@@ -107,7 +110,7 @@ def detect_unicode_obfuscation(text: str) -> dict[str, Any]:
             "mixed_script_words": [],
         }
 
-    zero_width_count = sum(1 for ch in text if ch in _ZERO_WIDTH_CHARS)
+    zero_width_count = len(_ZERO_WIDTH_OBFUSCATION_RE.findall(text))
     math_symbol_count = sum(1 for ch in text if 0x1D400 <= ord(ch) <= 0x1D7FF)
 
     mixed_script_words: list[str] = []

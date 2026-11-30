@@ -1,4 +1,4 @@
-"""Central CLI entry point for the botdetec pipeline (YouTube & X)."""
+"""Central CLI entry point for the botdetec pipeline (YouTube, X & Watchlist)."""
 
 from __future__ import annotations
 
@@ -14,29 +14,61 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from analyzers import (
-    BehaviorFeatureExtractor,
-    BotScorer,
-    NLPFeatureExtractor,
-    NetworkProfiler,
-)
-from analyzers.behavior_features import parse_iso_datetime
 from collectors.x_collector import (
     RAW_DATA_DIR as X_RAW_DATA_DIR,
     _clean_hashtag,
     _safe_filename_tag,
     fetch_x_hashtag_data,
 )
-from collectors.youtube_collector import RAW_DATA_DIR as YT_RAW_DATA_DIR, fetch_youtube_data
+from collectors.youtube_collector import (
+    RAW_DATA_DIR as YT_RAW_DATA_DIR,
+    fetch_youtube_channel_comments,
+    fetch_youtube_data,
+    parse_youtube_target,
+)
 from database import DatabaseClient
-from scripts.inspect_data import inspect_raw_file
+from scripts.inspect_data import _make_safe_console, inspect_raw_file
 
 
 def run_fetch_youtube(video_id: str, max_comments: int = 100) -> None:
-    """Fetch YouTube comments and channel metadata, save to JSON, and inspect the output."""
-    fetch_youtube_data(video_id=video_id, max_comments=max_comments)
-    output_path = YT_RAW_DATA_DIR / f"youtube_{video_id}.json"
+    """Fetch YouTube comments and channel metadata for a video, save to JSON, and inspect."""
+    kind, resolved_id = parse_youtube_target(video_id)
+    if kind != "video_id":
+        raise ValueError(
+            f"Expected a YouTube video ID or video URL for --video-id, got '{video_id}' ({kind}). "
+            "Use --channel for channel handles, URLs, or UC... IDs."
+        )
+    fetch_youtube_data(video_id=resolved_id, max_comments=max_comments)
+    output_path = YT_RAW_DATA_DIR / f"youtube_{resolved_id}.json"
     inspect_raw_file(output_path)
+
+
+def run_fetch_youtube_channel(
+    channel_target: str,
+    max_videos: int = 5,
+    max_comments_per_video: int = 100,
+    exclude_shorts: bool = False,
+) -> dict[str, Any]:
+    """Resolve latest videos for a YouTube channel, fetch comments, and analyze into Neon."""
+    console = _make_safe_console(width=120)
+    shorts_note = ", ohne Shorts (>3 Min.)" if exclude_shorts else ""
+    console.print(
+        f"[bold cyan]YouTube-Kanal-Scan:[/bold cyan] Ziel='{escape(channel_target)}' "
+        f"(max. {max_videos} Videos, max. {max_comments_per_video} Kommentare/Video{shorts_note})..."
+    )
+    summary = fetch_youtube_channel_comments(
+        channel_target=channel_target,
+        max_videos=max_videos,
+        max_comments_per_video=max_comments_per_video,
+        run_analysis=True,
+        exclude_shorts=exclude_shorts,
+    )
+    console.print(
+        f"[bold green]Fertig:[/bold green] {len(summary['fetched_files'])} Video(s) abgerufen & "
+        f"analysiert ({summary['total_comments']} Kommentare gesamt, "
+        f"{len(summary['skipped_videos'])} übersprungen)."
+    )
+    return summary
 
 
 def run_fetch_x(hashtag: str, max_tweets: int = 100) -> None:
@@ -56,6 +88,20 @@ def _discover_json_files(input_path: Path) -> list[Path]:
     return sorted(p for p in input_path.glob("*.json") if p.is_file())
 
 
+def _parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
+    """Parse ISO-8601 string into UTC datetime."""
+    if not value:
+        return None
+    try:
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
 def _load_and_normalize_exports(
     json_files: Sequence[Path],
     platform_filter: Optional[str] = None,
@@ -68,7 +114,7 @@ def _load_and_normalize_exports(
 
     for file_path in json_files:
         data = json.loads(file_path.read_text(encoding="utf-8"))
-        fetched_dt = parse_iso_datetime(data.get("fetched_at"))
+        fetched_dt = _parse_iso_dt(data.get("fetched_at"))
         if fetched_dt is not None:
             reference_times.append(fetched_dt)
 
@@ -76,10 +122,18 @@ def _load_and_normalize_exports(
             if platform_filter and platform_filter != "youtube":
                 continue
             video_id = str(data.get("video_id") or file_path.stem.removeprefix("youtube_"))
+            video_meta = data.get("video_metadata") or {}
             target_context = f"video:{video_id}"
             target_contexts.append(target_context)
 
             channels: Mapping[str, Mapping[str, Any]] = data.get("channels") or {}
+            source_ch_id = video_meta.get("channel_id")
+            source_ch = channels.get(source_ch_id) or {} if source_ch_id else {}
+            source_ch_title = video_meta.get("channel_title") or source_ch.get("title")
+            source_ch_handle = video_meta.get("channel_handle") or source_ch.get("customUrl")
+            video_title = video_meta.get("video_title") or video_id
+            video_url = video_meta.get("video_url") or f"https://www.youtube.com/watch?v={video_id}"
+
             for raw_comment in data.get("comments") or []:
                 cid = raw_comment.get("author_channel_id")
                 comment_id = raw_comment.get("comment_id")
@@ -133,6 +187,15 @@ def _load_and_normalize_exports(
                         "cluster_id": None,
                         "nlp_metrics": {},
                         "behavior_metrics": {},
+                        "raw_metadata": {
+                            "video_id": video_id,
+                            "video_title": video_title,
+                            "video_url": video_url,
+                            "comment_url": f"https://www.youtube.com/watch?v={video_id}&lc={comment_id}",
+                            "source_channel_id": source_ch_id,
+                            "source_channel_title": source_ch_title,
+                            "source_channel_handle": source_ch_handle,
+                        },
                     }
                 )
 
@@ -153,7 +216,8 @@ def _load_and_normalize_exports(
                 account_id = f"x:{uid}"
                 user = users.get(str(uid)) or {}
                 username = user.get("username") or str(uid)
-                handle = username if str(username).startswith("@") else f"@{username}"
+                clean_username = str(username).lstrip("@")
+                handle = f"@{clean_username}"
 
                 if account_id not in accounts:
                     accounts[account_id] = {
@@ -203,6 +267,11 @@ def _load_and_normalize_exports(
                         "cluster_id": None,
                         "nlp_metrics": {},
                         "behavior_metrics": {},
+                        "raw_metadata": {
+                            "hashtag": f"#{hashtag}",
+                            "source": data.get("source"),
+                            "tweet_url": f"https://x.com/{clean_username}/status/{tweet_id}",
+                        },
                     }
                 )
 
@@ -235,7 +304,6 @@ def _render_analysis_report(
     high_risk = [a for a in all_accounts if float(a["bot_score"]) >= 70.0]
     clusters = {p["cluster_id"] for p in posts if p.get("cluster_id")}
 
-    # 1. Pipeline & Neon Persistence Overview
     overview = Table(title="Analyse- & Neon-Persistenz-Übersicht", header_style="bold cyan")
     overview.add_column("Metrik", style="bold")
     overview.add_column("Wert", justify="right")
@@ -246,12 +314,12 @@ def _render_analysis_report(
     overview.add_row("Hochverdächtige Accounts (Score >= 70)", str(len(high_risk)))
     overview.add_row("Erkannte Kampagnen (NetworkX)", str(len(campaigns)))
     overview.add_row(
-        "Neon-DB Tabellenstände (accounts / posts / campaigns)",
-        f"{db_counts.get('accounts', 0)} / {db_counts.get('posts', 0)} / {db_counts.get('campaigns', 0)}",
+        "Neon-DB Tabellenstände (accounts / posts / campaigns / watchlist)",
+        f"{db_counts.get('accounts', 0)} / {db_counts.get('posts', 0)} / "
+        f"{db_counts.get('campaigns', 0)} / {db_counts.get('watchlist', 0)}",
     )
     console.print(overview)
 
-    # 2. Top Suspects Table
     top_table = Table(title="Top-Verdächtige Accounts (nach Bot-Score)", header_style="bold red")
     top_table.add_column("#", justify="right", style="bold")
     top_table.add_column("Plattform")
@@ -281,8 +349,12 @@ def _render_analysis_report(
         )
     console.print(top_table)
 
-    # 3. False-Positive Checks Table
-    priority_handles = {"@netzpolitik_kritik", "@zuerst_kaffee", "@meme_archiv_de", "@f_richter_law"}
+    priority_handles = {
+        "@netzpolitik_kritik",
+        "@zuerst_kaffee",
+        "@meme_archiv_de",
+        "@f_richter_law",
+    }
     fp_candidates: list[Mapping[str, Any]] = []
     seen_ids: set[str] = set()
 
@@ -292,7 +364,6 @@ def _render_analysis_report(
             fp_candidates.append(acc)
             seen_ids.add(str(acc["account_id"]))
 
-    # Also include older YouTube 0-video channels or accounts where FP cap / organic dampening fired
     for acc in all_accounts:
         if len(fp_candidates) >= 8:
             break
@@ -335,7 +406,6 @@ def _render_analysis_report(
         )
     console.print(fp_table)
 
-    # 4. Detected Campaigns (NetworkX)
     if not campaigns:
         console.print(
             Panel(
@@ -377,15 +447,23 @@ def _render_analysis_report(
     console.print(camp_table)
 
 
-def run_analyze(
-    input_path: Path,
+def run_analyze_files(
+    json_files: Sequence[Path],
     platform_filter: Optional[str] = None,
-) -> None:
-    """Run NLP, behavioral analysis, bot scoring, NetworkX profiling, and Neon persistence."""
-    console = Console(width=130)
-    json_files = _discover_json_files(input_path)
+) -> dict[str, Any]:
+    """Run NLP, behavioral analysis, scoring, NetworkX profiling, and Neon upsert on given files."""
+    # Lazy import heavy ML modules only when analysis actually runs
+    from analyzers import (
+        BehaviorFeatureExtractor,
+        BotScorer,
+        NLPFeatureExtractor,
+        NetworkProfiler,
+    )
+
+    console = _make_safe_console(width=130)
     if not json_files:
-        raise FileNotFoundError(f"No JSON files found under: {input_path}")
+        console.print("[yellow]Keine JSON-Dateien zum Analysieren übergeben.[/yellow]")
+        return {"accounts": 0, "posts": 0, "campaigns": 0}
 
     console.print(f"[bold cyan]1/5[/bold cyan] Lade Rohdaten aus {len(json_files)} Datei(en)...")
     accounts, posts, target_contexts, ref_time = _load_and_normalize_exports(
@@ -394,7 +472,7 @@ def run_analyze(
     )
     if not posts:
         console.print("[yellow]Keine Posts zum Analysieren gefunden.[/yellow]")
-        return
+        return {"accounts": 0, "posts": 0, "campaigns": 0}
 
     console.print(
         "[bold cyan]2/5[/bold cyan] Berechne lokale NLP-Embeddings (paraphrase-multilingual-MiniLM-L12-v2) & DBSCAN-Cluster..."
@@ -457,12 +535,145 @@ def run_analyze(
         campaigns=campaigns,
         db_counts=db_counts,
     )
+    return {
+        "accounts": len(accounts),
+        "posts": len(posts),
+        "campaigns": len(campaigns),
+    }
+
+
+def run_analyze(
+    input_path: Path,
+    platform_filter: Optional[str] = None,
+) -> None:
+    """Discover JSON files under input_path and execute the full analysis pipeline."""
+    json_files = _discover_json_files(input_path)
+    if not json_files:
+        raise FileNotFoundError(f"No JSON files found under: {input_path}")
+    run_analyze_files(json_files, platform_filter=platform_filter)
+
+
+def run_scan_watchlist(platform_filter: Optional[str] = None) -> None:
+    """Scan all active targets in Neon's watchlist table and update last_scanned_at."""
+    console = _make_safe_console(width=120)
+    with DatabaseClient() as db:
+        items = db.list_watchlist_items(platform=platform_filter, active_only=True)
+
+    if not items:
+        console.print("[yellow]Keine aktiven Watchlist-Einträge in Neon gefunden.[/yellow]")
+        return
+
+    console.print(f"[bold cyan]Starte Watchlist-Scan für {len(items)} aktive(s) Ziel(e)...[/bold cyan]")
+    results_table = Table(title="Watchlist-Scan-Ergebnis", header_style="bold cyan")
+    results_table.add_column("ID", justify="right")
+    results_table.add_column("Plattform")
+    results_table.add_column("Ziel")
+    results_table.add_column("Status")
+    results_table.add_column("Details")
+
+    for item in items:
+        item_id = int(item["id"])
+        platform = str(item["platform"])
+        target = str(item["target_value"])
+        config = item.get("config") or {}
+        max_items = int(config.get("max_items", 100))
+        max_videos = int(config.get("max_videos", 3))
+        exclude_shorts = bool(config.get("exclude_shorts", False))
+
+        try:
+            if platform == "youtube":
+                summary = fetch_youtube_channel_comments(
+                    channel_target=target,
+                    max_videos=max_videos,
+                    max_comments_per_video=max_items,
+                    run_analysis=True,
+                    exclude_shorts=exclude_shorts,
+                )
+                detail = (
+                    f"{len(summary['fetched_files'])} Video(s), "
+                    f"{summary['total_comments']} Kommentare"
+                )
+            elif platform == "x":
+                clean_tag = _clean_hashtag(target)
+                payload = fetch_x_hashtag_data(hashtag=clean_tag, max_tweets=max_items)
+                raw_file = X_RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
+                run_analyze_files([raw_file])
+                detail = f"{len(payload.get('tweets', []))} Tweets ({payload.get('source')})"
+            else:
+                raise ValueError(f"Unsupported platform: {platform}")
+
+            with DatabaseClient() as db:
+                db.update_watchlist_last_scanned(item_id)
+
+            results_table.add_row(
+                str(item_id),
+                platform,
+                escape(target),
+                "[bold green]OK[/bold green]",
+                escape(detail),
+            )
+        except Exception as exc:
+            results_table.add_row(
+                str(item_id),
+                platform,
+                escape(target),
+                "[bold red]FEHLER[/bold red]",
+                escape(str(exc)),
+            )
+
+    console.print(results_table)
+
+
+def run_clear_db(
+    confirmed: bool,
+    include_watchlist: bool = False,
+    keep_raw_files: bool = False,
+    target_context: Optional[str] = None,
+) -> None:
+    """Clear analysis data (or a single target context) from Neon and data/raw/."""
+    console = _make_safe_console(width=120)
+    if not confirmed:
+        console.print(
+            "[bold red]Abbruch:[/bold red] Bitte bestätige das Löschen explizit mit `--yes`.\n"
+            "Beispiele:\n"
+            "  python3 main.py clear-db --yes\n"
+            "  python3 main.py clear-db --yes --include-watchlist\n"
+            "  python3 main.py clear-db --yes --target video:dQw4w9WgXcQ"
+        )
+        raise SystemExit(1)
+
+    with DatabaseClient() as db:
+        if target_context:
+            deleted = db.delete_target_data(
+                target_context=target_context,
+                clear_raw_file=not keep_raw_files,
+            )
+            console.print(
+                f"[bold green]Ziel '{escape(target_context)}' gelöscht:[/bold green] "
+                f"posts={deleted['posts']}, campaigns={deleted['campaigns']}, "
+                f"verwaiste accounts={deleted['accounts']}, raw_files={deleted['raw_files']}."
+            )
+        else:
+            deleted = db.clear_analysis_data(
+                keep_watchlist=not include_watchlist,
+                clear_raw_files=not keep_raw_files,
+            )
+            console.print(
+                f"[bold green]Neon-Datenbank bereinigt:[/bold green] "
+                f"posts={deleted['posts']}, campaigns={deleted['campaigns']}, "
+                f"accounts={deleted['accounts']}, watchlist={deleted['watchlist']}, "
+                f"raw_files={deleted['raw_files']}."
+            )
 
 
 def run_collect(platform: str, target: str) -> None:
     """Trigger raw data collection for the specified platform and target."""
     if platform == "youtube":
-        run_fetch_youtube(video_id=target)
+        kind, _ = parse_youtube_target(target)
+        if kind == "video_id":
+            run_fetch_youtube(video_id=target)
+        else:
+            run_fetch_youtube_channel(channel_target=target)
     elif platform == "x":
         run_fetch_x(hashtag=target)
     else:
@@ -479,19 +690,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     fetch_yt_parser = subparsers.add_parser(
         "fetch-youtube",
-        help="Fetch YouTube comments & channel metadata and inspect the exported JSON.",
+        help="Fetch YouTube comments by --video-id or resolve & analyze latest videos by --channel.",
+    )
+    yt_target_group = fetch_yt_parser.add_mutually_exclusive_group(required=True)
+    yt_target_group.add_argument(
+        "--video-id",
+        help="Single YouTube video ID or video URL (e.g. dQw4w9WgXcQ).",
+    )
+    yt_target_group.add_argument(
+        "--channel",
+        help="YouTube channel handle (@name), channel URL, or UC... channel ID.",
     )
     fetch_yt_parser.add_argument(
-        "--video-id",
-        required=True,
-        help="Target YouTube video ID (e.g. dQw4w9WgXcQ).",
+        "--videos",
+        dest="max_videos",
+        type=int,
+        default=5,
+        help="Number of latest channel videos to scan when using --channel (default: 5).",
     )
     fetch_yt_parser.add_argument(
         "--max",
         dest="max_comments",
         type=int,
         default=100,
-        help="Maximum number of comments (top-level + replies) to fetch (default: 100).",
+        help="Maximum number of comments per video to fetch (default: 100).",
+    )
+    fetch_yt_parser.add_argument(
+        "--exclude-shorts",
+        action="store_true",
+        help="Filter out YouTube Shorts (videos <= 3 minutes) when scanning a --channel.",
     )
 
     fetch_x_parser = subparsers.add_parser(
@@ -524,7 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
     collect_parser.add_argument(
         "--target",
         required=True,
-        help="YouTube video ID or X hashtag to collect.",
+        help="YouTube video/channel target or X hashtag to collect.",
     )
 
     analyze_parser = subparsers.add_parser(
@@ -545,6 +772,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional filter to analyze only one platform.",
     )
 
+    watchlist_parser = subparsers.add_parser(
+        "scan-watchlist",
+        help="Automatically scan and analyze all active watchlist targets stored in Neon.",
+    )
+    watchlist_parser.add_argument(
+        "--platform",
+        choices=("youtube", "x"),
+        default=None,
+        help="Optional platform filter (youtube or x).",
+    )
+
+    clear_parser = subparsers.add_parser(
+        "clear-db",
+        help="Clear analysis data (posts, campaigns, accounts) from Neon and data/raw/.",
+    )
+    clear_parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Required confirmation flag to execute deletion.",
+    )
+    clear_parser.add_argument(
+        "--include-watchlist",
+        action="store_true",
+        help="Also delete all entries in the persistent watchlist table.",
+    )
+    clear_parser.add_argument(
+        "--keep-raw-files",
+        action="store_true",
+        help="Keep local data/raw/*.json files while clearing Neon tables.",
+    )
+    clear_parser.add_argument(
+        "--target",
+        dest="target_context",
+        default=None,
+        help="Optional single target context to delete (e.g. video:dQw4w9WgXcQ, hashtag:KI, channel:UC...).",
+    )
+
     return parser
 
 
@@ -554,13 +818,30 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     args = parser.parse_args(argv)
 
     if args.command == "fetch-youtube":
-        run_fetch_youtube(video_id=args.video_id, max_comments=args.max_comments)
+        if args.channel:
+            run_fetch_youtube_channel(
+                channel_target=args.channel,
+                max_videos=args.max_videos,
+                max_comments_per_video=args.max_comments,
+                exclude_shorts=args.exclude_shorts,
+            )
+        else:
+            run_fetch_youtube(video_id=args.video_id, max_comments=args.max_comments)
     elif args.command == "fetch-x":
         run_fetch_x(hashtag=args.hashtag, max_tweets=args.max_tweets)
     elif args.command == "collect":
         run_collect(platform=args.platform, target=args.target)
     elif args.command == "analyze":
         run_analyze(input_path=args.input_path, platform_filter=args.platform)
+    elif args.command == "scan-watchlist":
+        run_scan_watchlist(platform_filter=args.platform)
+    elif args.command == "clear-db":
+        run_clear_db(
+            confirmed=args.yes,
+            include_watchlist=args.include_watchlist,
+            keep_raw_files=args.keep_raw_files,
+            target_context=args.target_context,
+        )
 
 
 if __name__ == "__main__":
