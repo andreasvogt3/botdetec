@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Bot Detector — DETECT • ANALYZE • OSINT" width="220" />
+  <img src="assets/logo_banner.png" alt="Bot Detector — DETECT • ANALYZE • OSINT" width="720" />
 </p>
 
 <h1 align="center">Bot Detector — DETECT • ANALYZE • OSINT (<code>botdetec</code>)</h1>
 
 <p align="center">
-  Modulare OSINT- &amp; Threat-Intelligence-Plattform zur Erkennung koordinierter Bots, Spam-Netzwerke und Kampagnen auf <strong>YouTube</strong> und <strong>X (Twitter)</strong> — mit lokaler KI/NLP-Analyse, interaktiver Weltkarte, Kanal-/Video-Benchmarking und <strong>Neon PostgreSQL</strong>.
+  Modulare OSINT- &amp; Threat-Intelligence-Plattform zur Erkennung koordinierter Bots, Spam-Netzwerke und Kampagnen auf <strong>YouTube</strong>, <strong>X (Twitter)</strong> und <strong>Reddit</strong> — mit lokaler KI/NLP-Analyse, interaktiver Weltkarte, plattformübergreifendem Benchmarking und <strong>Neon PostgreSQL</strong>.
 </p>
 
 ---
@@ -24,17 +24,18 @@
 
 ## Funktionen im Überblick
 
-- **YouTube- & X-Datenerfassung:**
+- **Plattform-Datenerfassung (YouTube, X & Reddit):**
   - **YouTube Data API v3:** Automatische Auflösung von Kanal-Handles (`@Kanalname`), Kanal-URLs, Channel-IDs (`UC...`) und Video-/Shorts-URLs inkl. **Shorts-Filter (> 3 Min.)**, Videolänge, Kommentaranzahl, Top-Level-Kommentaren, Antworten (Replies) sowie 50er-Batch-Kanal-Metadaten (inkl. `country`).
-  - **X API v2 (Tweepy), Playwright-Session-Collector + Sample-Fallback:** Ruft aktuelle Hashtag-Tweets inkl. Profil-Metadaten und Standort (`location`) ab. Ist kein `X_BEARER_TOKEN` hinterlegt, erzeugt der Collector automatisch realistische Testdaten im identischen Schema (inkl. normaler Nutzer, Ironie/Gegenrede als False-Positive-Test und koordinierter Krypto-Bots).
+  - **Reddit via Arctic Shift (Live-API, kostenlos ohne Key) + optional PRAW OAuth2:** Scannt Subreddits (`r/<Subreddit>`) oder einzelne Threads (`<POST_ID>` / Thread-URL) inkl. Kommentar-Antwortbäumen, historischem Karma, Account-Alter, Default-Avatar-Status, Sleeper-Account-Erkennung und Auto-Handle-Prüfung.
+  - **X API v2 (Tweepy), Playwright-Session-Collector + Sample-Fallback:** Ruft aktuelle Hashtag-Tweets inkl. Profil-Metadaten und Standort (`location`) ab. Ohne `X_BEARER_TOKEN` und ohne lokale Playwright-Session greift automatisch ein realistischer Demo-Fallback im identischen Schema (inkl. normaler Nutzer, Ironie/Gegenrede als False-Positive-Test und koordinierter Spam-Bots).
 - **Lokale NLP-, Verhaltens- & Netzwerkanalyse (keine Vektoren in der DB):**
   - Lokale Satz-Embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) für **Hashtag-Hijacking-Erkennung** und **DBSCAN-Spintax-Clustering** (Embeddings bleiben im RAM und werden nicht in Neon gespeichert).
-  - Verhaltens- & Profilsignale: Account-Alter, numerische Handles, Follower/Following-Ratio, Default-Avatar, Phishing-/Krypto-URLs, Unicode-Homoglyphen (ohne Emoji-Fehlalarme), zeitliche Sync-Bursts (`<= 60s`) und YouTube-Scam-Antwortketten.
+  - Verhaltens- & Profilsignale: Account-Alter, numerische & auto-generierte Handles, Follower/Following-Ratio, Reddit-Karma-/Sleeper-Anomalien, Default-Avatar, Phishing-/Krypto-URLs, Unicode-Homoglyphen (ohne Emoji-Fehlalarme), zeitliche Sync-Bursts (`<= 60s`) sowie YouTube- & Reddit-Scam-Antwortketten.
   - **NetworkX-Kampagnenerkennung** inkl. automatischer Bestimmung von **Patient Zero** (frühester Account im Netzwerk).
 - **Interaktives Threat-Intelligence-Dashboard (Streamlit + Plotly):**
-  - **Weltkarte der Herkunftsländer** (YouTube-Länder & X-Standorte) mit Regionen-Fokus, Risikometriken und CSV-Export.
-  - **Benchmark & Direktvergleich** einzelner YouTube-Kanäle, Videos, X-Hashtags oder Plattformen.
-  - **Explainable-AI-Dossier** pro Account (aufgeschlüsselte Signalgewichte, 24h-Aktivitätsprofil, zugehörige Posts) und **Evidence Cards** für verdächtige Kommentare.
+  - **Weltkarte der Herkunftsländer** (YouTube-Kanal-Länder & X-Profil-Standorte; Reddit stellt kein öffentliches Länderfeld bereit) mit Regionen-Fokus, Risikometriken und CSV-Export.
+  - **Benchmark & Direktvergleich** auf drei Ebenen: *Kanäle, Subreddits & Hashtags*, *Videos & Reddit-Posts* sowie *Plattformen* (`YouTube`, `X`, `Reddit`).
+  - **Explainable-AI-Dossier** pro Account (aufgeschlüsselte Signalgewichte, plattformspezifische KPIs inkl. Reddit-Karma, 24h-Aktivitätsprofil, zugehörige Posts & Direktlinks) und **Evidence Cards** für verdächtige Kommentare.
   - **Persistente Watchlist** und geschützte **Datenbank-Reset-Werkzeuge** in Neon PostgreSQL.
 
 ---
@@ -44,17 +45,19 @@
 ```text
 botdetec/
 ├── assets/
-│   ├── logo.png                # Freigestelltes Rund-Emblem (Dashboard & README)
+│   ├── logo.png                # Freigestelltes Rund-Emblem (Dashboard, 512x512)
 │   ├── favicon.png             # Browser-Tab-Favicon (128x128)
-│   └── logo_banner.png         # Original-Banner (16:9)
+│   └── logo_banner.png         # Hero-Banner "DETECT • ANALYZE • OSINT" (16:9, README)
 ├── collectors/
 │   ├── youtube_collector.py    # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
 │   ├── x_collector.py          # X-Quellenkette: API v2 -> Playwright -> Sample-Fallback
 │   ├── x_scraper.py            # Playwright-Collector (SearchTimeline-GraphQL, x-login)
-│   └── x_source.py             # Leichtgewichtige Quellenerkennung (für Dashboard-Status)
+│   ├── x_source.py             # Leichtgewichtige X-Quellenerkennung (für Dashboard-Status)
+│   ├── reddit_collector.py     # Reddit via Arctic Shift Live-API, PRAW OAuth2 & Sample-Fallback
+│   └── reddit_source.py        # Leichtgewichtige Reddit-Quellenerkennung & Ziel-Parser
 ├── analyzers/
 │   ├── nlp_features.py         # Lokale MiniLM-Embeddings, Hashtag-Hijacking, DBSCAN-Cluster
-│   ├── behavior_features.py    # Account-Alter, Handles, URLs, Homoglyphen, Bursts, Reply-Chains
+│   ├── behavior_features.py    # Account-Alter, Handles, Karma, URLs, Homoglyphen, Bursts, Reply-Chains
 │   ├── scorer.py               # Gewichteter Bot-Score (0–100), FP-Schutz & 5 Bot-Typen
 │   └── network_profiler.py     # NetworkX-Kampagnenerkennung & Patient-Zero-Bestimmung
 ├── database/
@@ -63,10 +66,14 @@ botdetec/
 ├── ui/
 │   ├── theme.py                # OSINT Dark-Slate Design-System, CSS, Plotly-Theme & HTML-Cards
 │   ├── geo.py                  # ISO-Ländercodes, Standort-Normalisierung & Plotly-Weltkarte
-│   └── comparison.py           # Benchmark-Engine für Kanäle, Videos, Hashtags & Plattformen
+│   └── comparison.py           # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
 ├── scripts/
-│   ├── inspect_data.py         # UTF-8-sichere Rich-Inspektion für youtube_*.json & x_*.json
+│   ├── inspect_data.py         # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
 │   └── test_db.py              # End-to-End-Verifikation des Neon-Schemas
+├── tests/
+│   ├── test_comparison.py      # Unit-Tests für plattformübergreifende Vergleichsebenen
+│   ├── test_reddit_collector.py # Unit-Tests für Reddit/Arctic-Shift-Parser & Pipeline
+│   └── test_x_scraper.py       # Unit-Tests für SearchTimeline-GraphQL-Parser & Pipeline
 ├── data/
 │   └── raw/                    # Lokale Rohdaten-Exporte (*.json, über .gitignore ausgeschlossen)
 ├── .streamlit/
@@ -85,8 +92,9 @@ botdetec/
 
 - **Python 3.10 – 3.12**
 - Eine **Neon PostgreSQL**-Datenbank (kostenloser Free-Plan reicht aus)
-- Ein **YouTube Data API v3 Key** (Google Cloud Console)
-- Optional: **X API v2 Bearer Token** (ohne Token läuft automatisch der Sample-Fallback)
+- Für **YouTube:** Ein **YouTube Data API v3 Key** (Google Cloud Console)
+- Für **Reddit:** **Kein API-Key nötig** — nutzt standardmäßig die kostenlose, öffentliche **Arctic Shift Forschungs-API** (optional: eigene OAuth2-Credentials)
+- Für **X (optional):** **X API v2 Bearer Token** oder lokale Playwright-Session (ohne Konfiguration greift automatisch der Demo-Fallback)
 
 ### 1. Repository klonen & virtuelle Umgebung erstellen
 
@@ -133,7 +141,7 @@ python3 scripts/test_db.py
 streamlit run app.py
 ```
 
-> **Hinweis zur Startzeit:** Das Dashboard importiert beim Start bewusst **kein** PyTorch und keine NLP-Modelle. Es liest direkt und gecacht aus Neon PostgreSQL. Live-Scans aus der Oberfläche starten die Analyse-Pipeline in einem isolierten UTF-8-Subprozess.
+> **Hinweis zur Startzeit:** Das Dashboard importiert beim Start bewusst **kein** PyTorch, keine NLP-Modelle, kein Playwright und kein PRAW. Es liest direkt und gecacht aus Neon PostgreSQL. Live-Scans aus der Oberfläche starten die Analyse-Pipeline in einem isolierten UTF-8-Subprozess.
 
 ---
 
@@ -145,61 +153,76 @@ Kopiere `.env.example` nach `.env` (`.env` wird niemals nach Git committed):
 | :--- | :---: | :--- |
 | `DATABASE_URL` | Ja | Pooled Neon PostgreSQL Connection String (`postgresql://...?sslmode=require`) |
 | `YOUTUBE_API_KEY` | Für YouTube | YouTube Data API v3 Schlüssel aus der Google Cloud Console |
-| `X_BEARER_TOKEN` | Optional | X API v2 Bearer Token. Bleibt das Feld leer, nutzt `fetch-x` automatisch den Sample-Fallback |
+| `REDDIT_DATA_SOURCE` | Optional | Reddit-Quelle: `auto` (Standard: OAuth2 → Arctic Shift Live-API), `arctic_shift`, `api` oder `sample` |
+| `REDDIT_CLIENT_ID` | Optional | Optionale Reddit OAuth2 Client-ID (ohne Credentials nutzt `botdetec` automatisch Arctic Shift) |
+| `REDDIT_CLIENT_SECRET` | Optional | Optionales Reddit OAuth2 Client-Secret |
+| `REDDIT_USER_AGENT` | Optional | User-Agent für Reddit-/Arctic-Shift-Anfragen (Standard: `botdetec/1.0 (OSINT research)`) |
 | `X_DATA_SOURCE` | Optional | X-Datenquelle: `auto` (Standard), `api`, `playwright` oder `sample` |
-| `X_SESSION_FILE` | Optional | Pfad zur Playwright-Session (Standard: `data/x_session.json`, gitignored) |
+| `X_BEARER_TOKEN` | Optional | X API v2 Bearer Token (pay-per-use) |
+| `X_SESSION_FILE` | Optional | Pfad zur lokalen Playwright-Session (Standard: `data/x_session.json`, gitignored) |
+
+### Reddit-Datenquellen
+
+Bei `REDDIT_DATA_SOURCE=auto` gilt folgende Reihenfolge:
+
+1. **Reddit OAuth2 API (PRAW):** wenn `REDDIT_CLIENT_ID` und `REDDIT_CLIENT_SECRET` gesetzt sind.
+2. **Arctic Shift (Live-API):** kostenlose, öffentliche Open-Source-Forschungs-API (`arctic-shift.photon-reddit.com`) — liefert echte, aktuelle Subreddit-Threads, Kommentar-Bäume sowie historisches Karma und Account-Alter **ohne API-Key und ohne Login** (`source: "arctic_shift"`).
+3. **Demo-Fallback:** nur bei explizitem `--sample` bzw. `REDDIT_DATA_SOURCE=sample`.
 
 ### X-Datenquellen
 
 Bei `X_DATA_SOURCE=auto` gilt folgende Reihenfolge:
 
-1. **X API v2:** wenn `X_BEARER_TOKEN` gesetzt ist (kostenpflichtig, pay-per-use).
-2. **Playwright-Session:** wenn `X_SESSION_FILE` existiert. Der Collector öffnet die normale X-Suche in Chromium und liest die `SearchTimeline`-GraphQL-Antworten der Web-App mit (`source: "playwright_scraper"`).
+1. **X API v2:** wenn `X_BEARER_TOKEN` gesetzt ist.
+2. **Playwright-Session:** wenn `X_SESSION_FILE` existiert (`source: "playwright_scraper"`).
 3. **Demo-Fallback:** realistische Beispieldaten (`source: "sample_fallback"`) – im Dashboard als *Demo-Fallback* gekennzeichnet.
 
-Playwright-Session einmalig einrichten:
+Playwright-Session einmalig einrichten (optional):
 
 ```bash
-pip install -r requirements.txt
 python3 -m playwright install chromium
 python3 main.py x-login          # Browser öffnet sich -> manuell einloggen -> [Enter] im Terminal
 python3 main.py fetch-x --hashtag <HASHTAG> --max 50 --source playwright
 ```
 
-> **Hinweis:** `data/x_session.json` enthält Login-Cookies und darf nie geteilt oder committed werden. Automatisiertes Sammeln kann gegen die Nutzungsbedingungen von X verstoßen und zu Einschränkungen des verwendeten Accounts führen – nur kleine Mengen zu Forschungszwecken abrufen. Der Collector stoppt bei Rate-Limits (HTTP 429), abgelaufener Session oder Verifizierungsabfragen und umgeht diese nicht.
+> **Hinweis:** `data/x_session.json` enthält Login-Cookies und darf nie geteilt oder committed werden. Der Collector stoppt bei Rate-Limits (HTTP 429), abgelaufener Session oder Verifizierungsabfragen und umgeht diese nicht.
 
 ---
 
 ## Dashboard-Anleitung (5 Arbeitsbereiche)
 
-In der linken **Sidebar** findest du die Navigation, eine kompakte Live-Übersicht deiner **Watchlist** sowie **globale Filter** (Plattform, YouTube-Kanal, Video/Hashtag, Mindest-Bot-Score, Bot-Typ) inkl. *Filter zurücksetzen*.
+In der linken **Sidebar** findest du die Navigation, eine eingeklappte Live-Übersicht deiner **Watchlist** sowie **globale Filter** (Plattform, YouTube-Kanal, Video / Post / Hashtag, Mindest-Bot-Score, Bot-Typ) inkl. *Filter zurücksetzen*.
 
 ### 1. Lagebild & Weltkarte
 - **Executive KPIs:** Analysierte Accounts, Hochverdächtige (`>= 70`), erkannte Kampagnen und Ø Bot-Score.
-- **Weltkarte (Herkunftsländer):** Interaktive Choropleth-Karte auf Basis öffentlicher YouTube-Länder und X-Standorte — umschaltbar nach Account-Fokus (`Auffällig >= 45`, `Hochverdächtig >= 70`, `Alle`), Farb-Metrik (`Accounts`, `Verdächtig`, `Ø Bot-Score`, `Bot-Anteil %`) und Region (`Weltweit`, `Europa`, `Nordamerika`, `Asien`) inkl. Top-Länder-Ranking und **CSV-Export**.
-- **Risiko- & Typ-Verteilung** sowie **Top-5 Handlungsbedarf** mit 1-Klick-Sprung ins Account-Dossier.
+- **Weltkarte (Herkunftsländer):** Interaktive Choropleth-Karte auf Basis öffentlicher YouTube-Kanal-Länder und X-Profil-Standorte (Reddit stellt kein öffentliches Länderfeld bereit) — umschaltbar nach Account-Fokus (`Auffällig & Bots >= 40`, `Hochverdächtig >= 70`, `Alle Accounts >= 0`), Farb-Metrik (`Accounts`, `Verdächtig >= 40`, `Ø Bot-Score`, `Bot-Anteil %`) und Region (`Weltweit`, `Europa`, `Nordamerika`, `Asien`) inkl. Top-Länder-Ranking und **CSV-Export**.
+- **Risiko- & Typ-Verteilung** (mit Option zum Ausblenden von Score 0 und logarithmischer Y-Achse) sowie **Top-5 Handlungsbedarf** mit 1-Klick-Sprung ins Account-Dossier.
 
 ### 2. Vergleich (Benchmark)
-- Wähle die **Vergleichsebene**: `Videos & Hashtags`, `YouTube-Kanäle` oder `Plattformen`.
+- Wähle die **Vergleichsebene**:
+  - `Kanäle, Subreddits & Hashtags` (YouTube-Kanäle vs. Reddit-Subreddits vs. X-Hashtags)
+  - `Videos & Reddit-Posts` (einzelne YouTube-Videos vs. einzelne Reddit-Threads)
+  - `Plattformen` (`YouTube` vs. `X (Twitter)` vs. `Reddit`)
 - Vergleiche beliebig viele Ziele direkt nebeneinander anhand einer **Vergleichsmatrix** (inkl. CSV-Export) und vier synchronisierten Charts:
   - **Ø Bot-Score & Bot-Rate (%)** im Gruppenvergleich
   - **Bot-Typ-Zusammensetzung (100%-Balken)**
   - **Bot-Score-Verteilung (Box-Plot)**
-  - **Top-Herkunftsländer** oder **normiertes 24h-Aktivitätsprofil (UTC)**
+  - **Top-Herkunftsländer (Heatmap)** oder **normiertes 24h-Aktivitätsprofil (UTC)**
 
 ### 3. Ermittlung (Accounts, Dossier & Kommentare)
-- **Verdächtige Accounts & Dossier:** Kompakt-Tabelle mit Bot-Score-Fortschrittsbalken, Herkunftsland, Gruppierung (Bot-Typ, Kanal/Video, Land, Plattform) und CSV-/JSON-Export. Ein Klick auf eine Tabellenzeile lädt direkt darunter das **Explainable-AI-Dossier** (alle ausgelösten Signale + Gewichtungen, 24h-Profil und alle Posts des Accounts).
+- **Verdächtige Accounts & Dossier:** Kompakt-Tabelle mit Bot-Score-Fortschrittsbalken, Herkunftsland, Gruppierung (Bot-Typ, Quelle / Ziel, Land, Plattform) und CSV-/JSON-Export. Ein Klick auf eine Tabellenzeile lädt direkt darunter das **Explainable-AI-Dossier** (alle ausgelösten Signale mit deutschen Klartext-Labels + Gewichtungen, plattformspezifische KPIs inkl. Reddit-Karma, festes 24h-Profil `00–23 UTC` mit Burst-Badge, Direktlink zum Profil und alle Posts des Accounts).
 - **Verdächtige Kommentare & Posts:** Darstellung als **Evidence Cards** oder kompakte Tabelle mit Volltextsuche, Direktlink zum Original-Kommentar/Post, Signal-Chips und CSV-Export.
 
 ### 4. Kampagnen & Netzwerk
-- Interaktiver **NetworkX-/Plotly-Graph** koordinierter Bot-Cluster.
-- Kanten zeigen die Art der Koordination (`Text-Cluster`, `Sync-Burst <= 60s`, `YouTube-Antwortkette`), der früheste Account wird als **★ Patient Zero** hervorgehoben und lässt sich direkt im Dossier öffnen.
+- Interaktiver **NetworkX-/Plotly-Graph** koordinierter Bot-Cluster mit Kanten-Filter (`Alle`, `Text-Cluster`, `Sync-Burst`, `YouTube-Antwortkette` bzw. `Reddit-Antwortkette`).
+- Der früheste Account wird als **★ Patient Zero** hervorgehoben und lässt sich direkt im Dossier öffnen.
 
 ### 5. Scans, Watchlist & Datenbank-Reset
-- **YouTube-Auswahl:** Kanal-Handle (`@Name`), Kanal-URL, Channel-ID oder Video-URL prüfen, **Shorts (> 3 Min.) optional ausblenden**, gewünschte Videos per Checkbox wählen und mit einem Klick abrufen & analysieren.
-- **X-Hashtag-Auswahl:** Kommagetrennte Hashtags (`#<Hashtag1>, #<Hashtag2>`) sofort analysieren oder speichern. Ein Status-Hinweis zeigt die aktive X-Datenquelle (`X API`, `Playwright-Session aktiv` oder `Demo-Fallback`).
-- **Gespeicherte Watchlist:** Aktiv/Inaktiv-Status umschalten, Einträge entfernen oder **alle aktiven Ziele mit einem Klick scannen**.
-- **Datenbank-Verwaltung & Reset:** Nach Aktivieren der Bestätigungs-Checkbox kannst du alle Analysedaten leeren (Watchlist bleibt erhalten), einen kompletten Reset inkl. Watchlist durchführen oder gezielt ein einzelnes Video bzw. einen Hashtag entfernen.
+- **YouTube-Kanal & Video-Auswahl:** Kanal-Handle (`@Kanalname`), Kanal-URL, Channel-ID oder Video-URL prüfen, **Shorts (> 3 Min.) optional ausblenden**, gewünschte Videos per Checkbox wählen und mit einem Klick abrufen & analysieren.
+- **X-Hashtag-Auswahl:** Kommagetrennte Hashtags (`#<Hashtag1>, #<Hashtag2>`) sofort analysieren oder speichern, inkl. Status-Hinweis (`X API`, `Playwright-Session aktiv` oder `Demo-Fallback`).
+- **Reddit-Subreddit & Thread:** Subreddits (`r/<Subreddit>`) oder einzelne Thread-URLs scannen, inkl. Status-Hinweis (`Arctic Shift (Live-API)`, `Reddit API (OAuth2)` oder `Demo-Fallback`).
+- **Gespeicherte Watchlist:** Aktiv/Pausiert-Schalter, gezielter Einzel-Scan (`▶`), Löschen oder **alle aktiven Ziele mit einem Klick scannen**.
+- **Danger Zone (eingeklappt):** Nach Aktivieren der Bestätigungs-Checkbox kannst du alle Analysedaten leeren (Watchlist bleibt erhalten), einen kompletten Reset inkl. Watchlist durchführen oder gezielt ein einzelnes Ziel (Video, Post, Subreddit oder Hashtag) entfernen.
 
 ---
 
@@ -219,15 +242,19 @@ python3 main.py fetch-x --hashtag <HASHTAG> --max 50
 python3 main.py fetch-x --hashtag <HASHTAG> --max 50 --source playwright --headed
 python3 main.py x-login   # einmalige manuelle Anmeldung für die Playwright-Quelle
 
-# 4. Lokale Rohdateien aus data/raw/ analysieren & in Neon PostgreSQL speichern
+# 4. Reddit-Subreddit oder einzelnen Thread abrufen (Arctic Shift Live-API ohne Key, optional OAuth2 oder --sample)
+python3 main.py fetch-reddit --subreddit "r/<SUBREDDIT>" --posts 3 --max 50
+python3 main.py fetch-reddit --post "https://www.reddit.com/r/<SUBREDDIT>/comments/<POST_ID>/" --max 100
+
+# 5. Lokale Rohdateien aus data/raw/ analysieren & in Neon PostgreSQL speichern
 python3 main.py analyze --input data/raw/
 python3 main.py analyze --input data/raw/youtube_<VIDEO_ID>.json
 
-# 5. Alle aktiven Watchlist-Ziele aus Neon automatisch durchlaufen
+# 6. Alle aktiven Watchlist-Ziele aus Neon automatisch durchlaufen
 python3 main.py scan-watchlist
-python3 main.py scan-watchlist --platform youtube
+python3 main.py scan-watchlist --platform reddit
 
-# 6. Datenbank bereinigen (Watchlist bleibt standardmäßig erhalten)
+# 7. Datenbank bereinigen (Watchlist bleibt standardmäßig erhalten)
 python3 main.py clear-db --yes
 python3 main.py clear-db --yes --include-watchlist
 python3 main.py clear-db --yes --target "video:<VIDEO_ID>"
@@ -237,13 +264,13 @@ python3 main.py clear-db --yes --target "video:<VIDEO_ID>"
 
 ## Methodik: Scoring, False-Positive- & Duplikat-Schutz
 
-- **Strenger Multi-Signal-False-Positive-Schutz:** Ein einzelnes schwaches oder isoliertes Merkmal (z. B. ein junger Account, Ironie, scharfe politische Gegenrede oder ein einzelnes Sonderzeichen) führt niemals zu einem hohen Bot-Score:
+- **Strenger Multi-Signal-False-Positive-Schutz:** Ein einzelnes schwaches oder isoliertes Merkmal (z. B. ein junger Account, ein auto-generiertes Reddit-Handle, Ironie, scharfe Gegenrede oder ein einzelnes Sonderzeichen) führt niemals zu einem hohen Bot-Score:
   - `0` starke Signale → Deckel bei **20**
   - `1` starkes Signal → Deckel bei **35**
   - `2` starke Signale → Deckel bei **64**
-  - `>= 3` starke Signale → bis **100** (zusätzliche Dämpfung für etablierte, organische Accounts)
+  - `>= 3` starke Signale → bis **100** (zusätzliche Dämpfung für etablierte, organische Accounts sowie langjährige Reddit-Nutzer mit hohem Karma bzw. Moderatoren)
 - **Automatischer Duplikat-Schutz in Neon:**
   - `accounts` und `posts` nutzen `PRIMARY KEY` + `UNIQUE (platform, platform_*_id)` mit atomarem `ON CONFLICT DO UPDATE` (Upsert).
   - `campaigns` werden pro analysiertem `target_context` transaktional ersetzt.
-  - `watchlist` normalisiert YouTube-URLs/Handles und X-Hashtags case-insensitiv, sodass dasselbe Ziel niemals doppelt angelegt wird.
-- **Datensparsamkeit:** Roh-Embeddings werden ausschließlich im lokalen Arbeitsspeicher berechnet und nie in Neon gespeichert; lokale JSON-Rohdaten (`data/raw/*.json`) und `.env` bleiben über `.gitignore` geschützt.
+  - `watchlist` normalisiert YouTube-URLs/Handles, X-Hashtags und Reddit-Subreddits/-Threads case-insensitiv, sodass dasselbe Ziel niemals doppelt angelegt wird.
+- **Datensparsamkeit:** Roh-Embeddings werden ausschließlich im lokalen Arbeitsspeicher berechnet und nie in Neon gespeichert; lokale JSON-Rohdaten (`data/raw/*.json`), `.env` und `data/x_session.json` bleiben über `.gitignore` geschützt.

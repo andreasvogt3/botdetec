@@ -47,6 +47,7 @@ PALETTE: dict[str, str] = {
 PLATFORM_COLORS: dict[str, str] = {
     "youtube": "#38BDF8",
     "x": "#A78BFA",
+    "reddit": "#F472B6",
 }
 
 BOT_TYPE_COLORS: dict[str, str] = {
@@ -61,6 +62,7 @@ EDGE_TYPE_STYLE: dict[str, tuple[str, str, str]] = {
     "shared_text_cluster": ("#EF4444", "Text-Cluster (DBSCAN)", "solid"),
     "sync_burst": ("#F59E0B", "Sync-Burst (<= 60s)", "dot"),
     "youtube_reply_chain": ("#38BDF8", "YouTube-Antwortkette", "dash"),
+    "reddit_reply_chain": ("#F472B6", "Reddit-Antwortkette", "dash"),
 }
 
 PLOTLY_CONFIG: dict[str, Any] = {
@@ -412,6 +414,7 @@ def inject_global_css() -> None:
         }
         .bd-plat-yt { background: rgba(56,189,248,0.14); color: #7DD3FC; border: 1px solid rgba(56,189,248,0.30); }
         .bd-plat-x  { background: rgba(167,139,250,0.14); color: #C4B5FD; border: 1px solid rgba(167,139,250,0.30); }
+        .bd-plat-rd { background: rgba(244,114,182,0.14); color: #F9A8D4; border: 1px solid rgba(244,114,182,0.30); }
 
         .bd-geo-badge {
             display: inline-block;
@@ -690,9 +693,11 @@ def render_severity_pill(score: float, label_override: Optional[str] = None) -> 
 
 
 def render_platform_tag(platform: str) -> str:
-    """Return compact platform tag pill (YT / X)."""
+    """Return compact platform tag pill (YT / X / RD)."""
     if platform == "youtube":
         return '<span class="bd-plat bd-plat-yt">YT</span>'
+    if platform == "reddit":
+        return '<span class="bd-plat bd-plat-rd">RD</span>'
     return '<span class="bd-plat bd-plat-x">X</span>'
 
 

@@ -171,6 +171,37 @@ class BotScorer:
                     "YouTube-Kanal ohne eigene Videos (allein unauffällig bei normalen Zuschauern).",
                     strong=False,
                 )
+        elif platform == "reddit":
+            if account_behavior.get("reddit_low_karma_new"):
+                karma = account_behavior.get("reddit_total_karma")
+                add_signal(
+                    "reddit_low_karma_new",
+                    16.0,
+                    f"Junger Reddit-Account ({age_days:.1f} Tage) mit minimalem/negativem Karma ({karma}).",
+                    strong=True,
+                )
+            elif account_behavior.get("reddit_sleeper"):
+                karma = account_behavior.get("reddit_total_karma")
+                add_signal(
+                    "reddit_sleeper_account",
+                    12.0,
+                    f"Möglicher Sleeper-Account ({age_days:.0f} Tage alt, nur {karma} Gesamt-Karma).",
+                    strong=False,
+                )
+            if account_behavior.get("reddit_auto_handle") and not account_behavior.get("reddit_established_human"):
+                add_signal(
+                    "reddit_auto_handle",
+                    10.0,
+                    "Auto-generiertes Reddit-Standard-Handle (Wort-Wort-Ziffern).",
+                    strong=False,
+                )
+            if account_behavior.get("is_default_avatar") and not account_behavior.get("reddit_established_human"):
+                add_signal(
+                    "default_avatar",
+                    8.0,
+                    "Standard-Reddit-Avatar (Default-Snoo) aktiv.",
+                    strong=False,
+                )
 
         # --- 4. NLP hashtag hijacking & stuffing (X) ---
         if platform == "x":
@@ -233,10 +264,11 @@ class BotScorer:
             )
 
         if account_behavior.get("in_scam_reply_chain"):
+            chain_plat = "YouTube" if platform == "youtube" else "Reddit"
             add_signal(
                 "scam_reply_chain",
                 16.0,
-                "Teilnahme an verdächtiger YouTube-Scam-Antwortkette.",
+                f"Teilnahme an verdächtiger {chain_plat}-Scam-Antwortkette.",
                 strong=True,
             )
 
@@ -247,9 +279,14 @@ class BotScorer:
 
         # Human credibility dampening for established organic accounts with zero high-risk indicators
         is_established_organic = bool(
-            age_days is not None
-            and age_days >= 365.0
-            and not account_behavior.get("is_default_avatar")
+            (
+                (
+                    age_days is not None
+                    and age_days >= 365.0
+                    and not account_behavior.get("is_default_avatar")
+                )
+                or account_behavior.get("reddit_established_human")
+            )
             and not account_behavior.get("has_suspicious_url")
             and not account_behavior.get("has_scam_cta")
             and not account_behavior.get("has_numeric_handle")

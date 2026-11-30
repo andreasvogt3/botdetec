@@ -39,26 +39,67 @@ def _make_short_label(label: str, max_len: int = 22) -> str:
     return f"{clean[: max_len - 1].rstrip()}…"
 
 
+def _extract_reddit_subreddit(post: Mapping[str, Any]) -> str:
+    """Return canonical subreddit name (without leading 'r/') for a Reddit post/comment."""
+    meta = post.get("raw_metadata") or {}
+    sub = str(meta.get("subreddit") or "").strip()
+    if sub:
+        return sub.lstrip("/").removeprefix("r/").strip("/")
+    ctx = str(post.get("target_context") or "")
+    if ctx.startswith("subreddit:"):
+        return ctx.split(":", 1)[1].strip().lstrip("/").removeprefix("r/").strip("/")
+    return "unbekannt"
+
+
+def _extract_reddit_post_entity(post: Mapping[str, Any]) -> tuple[str, str]:
+    """Return ``(entity_id, display_label)`` for an individual Reddit post/thread."""
+    meta = post.get("raw_metadata") or {}
+    ctx = str(post.get("target_context") or "")
+    pid = str(meta.get("post_id") or "").strip()
+    if not pid and ctx.startswith("reddit_post:"):
+        pid = ctx.split(":", 1)[1].strip()
+    if not pid:
+        pid = ctx or "unknown"
+    title = str(meta.get("post_title") or "").strip()
+    sub = _extract_reddit_subreddit(post)
+    if title:
+        short_t = title if len(title) <= 52 else f"{title[:49].rstrip()}…"
+        label = f"RD · {short_t}"
+    else:
+        label = f"RD · r/{sub} ({pid})" if sub != "unbekannt" else f"RD · Thread {pid}"
+    return f"reddit_post:{pid}", label
+
+
 def build_comparison_entities(
     posts: Sequence[Mapping[str, Any]],
     accounts_by_id: Mapping[str, Mapping[str, Any]],
     campaigns: Sequence[Mapping[str, Any]],
     context_labels: Mapping[str, str],
     extract_yt_channel_label: Callable[[Mapping[str, Any]], Optional[str]],
-    entity_mode: str = "Videos & Hashtags",
+    entity_mode: str = "Kanäle, Subreddits & Hashtags",
 ) -> tuple[list[str], dict[str, dict[str, Any]]]:
-    """Group posts, unique accounts, and campaigns into comparable entities.
+    """Group posts, unique accounts, and campaigns into comparable cross-platform entities.
 
     Supported ``entity_mode`` values:
-    - ``"Videos & Hashtags"``: individual ``target_context`` values
-    - ``"YouTube-Kanäle"``: aggregated across all videos per YouTube channel
-    - ``"Plattformen"``: ``YouTube`` vs. ``X``
+    - ``"Kanäle, Subreddits & Hashtags"``: YouTube channels vs. Reddit subreddits vs. X hashtags
+    - ``"Videos & Reddit-Posts"``: individual YouTube videos vs. individual Reddit posts/threads
+    - ``"Plattformen"``: ``YouTube`` vs. ``X (Twitter)`` vs. ``Reddit``
     """
     posts_by_ent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     ent_labels: dict[str, str] = {}
     ent_full_labels: dict[str, str] = {}
     ent_platform: dict[str, str] = {}
-    ctx_to_channel: dict[str, str] = {}
+    ctx_to_entities: dict[str, set[str]] = defaultdict(set)
+
+    # Normalize legacy mode names if passed by older callers
+    mode = entity_mode
+    if mode == "YouTube-Kanäle":
+        mode = "Kanäle, Subreddits & Hashtags"
+    elif mode == "Videos & Hashtags":
+        mode = "Videos & Reddit-Posts"
+
+    _plat_long = {"youtube": "YouTube", "x": "X (Twitter)", "reddit": "Reddit"}
+    _plat_short = {"youtube": "YouTube", "x": "X", "reddit": "Reddit"}
 
     for post in posts:
         ctx = str(post.get("target_context") or "")
@@ -66,47 +107,69 @@ def build_comparison_entities(
         if not ctx:
             continue
 
-        if entity_mode == "YouTube-Kanäle":
-            if plat != "youtube":
+        if mode == "Kanäle, Subreddits & Hashtags":
+            if plat == "youtube":
+                ch_label = extract_yt_channel_label(post) or "Unbekannter YouTube-Kanal"
+                ent_id = f"channel:{ch_label}"
+                lbl = f"YT · {ch_label}" if not ch_label.startswith("YT ·") else ch_label
+                ent_labels[ent_id] = lbl
+                ent_full_labels[ent_id] = lbl
+                ent_platform[ent_id] = "YouTube"
+            elif plat == "reddit":
+                sub = _extract_reddit_subreddit(post)
+                ent_id = f"subreddit:{sub.lower()}"
+                lbl = f"RD · r/{sub}"
+                ent_labels[ent_id] = lbl
+                ent_full_labels[ent_id] = lbl
+                ent_platform[ent_id] = "Reddit"
+            elif plat == "x":
+                raw_lbl = context_labels.get(ctx, f"X · #{ctx.removeprefix('hashtag:')}")
+                ent_id = ctx
+                ent_labels[ent_id] = raw_lbl
+                ent_full_labels[ent_id] = raw_lbl
+                ent_platform[ent_id] = "X"
+            else:
                 continue
-            ch_label = extract_yt_channel_label(post) or "Unbekannter YouTube-Kanal"
-            ent_id = f"channel:{ch_label}"
-            ent_labels[ent_id] = ch_label
-            ent_full_labels[ent_id] = ch_label
-            ent_platform[ent_id] = "YouTube"
-            ctx_to_channel[ctx] = ent_id
+            ctx_to_entities[ctx].add(ent_id)
             posts_by_ent[ent_id].append(post)
-        elif entity_mode == "Plattformen":
+
+        elif mode == "Videos & Reddit-Posts":
+            if plat == "youtube":
+                ent_id = ctx
+                raw_lbl = context_labels.get(ctx, ctx)
+                ent_full_labels[ent_id] = raw_lbl
+                ent_labels[ent_id] = _strip_trailing_video_id(raw_lbl)
+                ent_platform[ent_id] = "YouTube"
+            elif plat == "reddit":
+                ent_id, lbl = _extract_reddit_post_entity(post)
+                ent_full_labels[ent_id] = lbl
+                ent_labels[ent_id] = lbl
+                ent_platform[ent_id] = "Reddit"
+            else:
+                # X hashtags belong to 'Kanäle, Subreddits & Hashtags'
+                continue
+            ctx_to_entities[ctx].add(ent_id)
+            posts_by_ent[ent_id].append(post)
+
+        elif mode == "Plattformen":
             ent_id = f"platform:{plat}"
-            ent_labels[ent_id] = "YouTube" if plat == "youtube" else "X (Twitter)"
+            ent_labels[ent_id] = _plat_long.get(plat, plat.title())
             ent_full_labels[ent_id] = ent_labels[ent_id]
-            ent_platform[ent_id] = "YouTube" if plat == "youtube" else "X"
-            posts_by_ent[ent_id].append(post)
-        else:
-            ent_id = ctx
-            raw_lbl = context_labels.get(ctx, ctx)
-            ent_full_labels[ent_id] = raw_lbl
-            ent_labels[ent_id] = _strip_trailing_video_id(raw_lbl)
-            ent_platform[ent_id] = "YouTube" if plat == "youtube" else "X"
+            ent_platform[ent_id] = _plat_short.get(plat, plat.title())
+            ctx_to_entities[ctx].add(ent_id)
             posts_by_ent[ent_id].append(post)
 
     camps_by_ent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for camp in campaigns:
         ctx = str(camp.get("target_context") or "")
         plat = str(camp.get("platform") or "")
-        if entity_mode == "YouTube-Kanäle":
-            if plat != "youtube":
-                continue
-            ent_id = ctx_to_channel.get(ctx)
-            if ent_id:
-                camps_by_ent[ent_id].append(camp)
-        elif entity_mode == "Plattformen":
+        if mode == "Plattformen":
             ent_id = f"platform:{plat}"
             if ent_id in posts_by_ent:
                 camps_by_ent[ent_id].append(camp)
         else:
-            if ctx in posts_by_ent:
-                camps_by_ent[ctx].append(camp)
+            for ent_id in ctx_to_entities.get(ctx, ()):
+                camps_by_ent[ent_id].append(camp)
 
     entity_data: dict[str, dict[str, Any]] = {}
     used_shorts: Counter[str] = Counter()
@@ -195,6 +258,8 @@ def build_comparison_summary_df(
         if country_counts:
             top_c, top_n = country_counts.most_common(1)[0]
             top_country = f"{top_c} ({top_n})"
+        elif ent["platform"] == "Reddit":
+            top_country = "k. A. (Reddit)"
         else:
             top_country = "Unbekannt"
 

@@ -468,6 +468,14 @@ class DatabaseClient:
                 return value
             except Exception:
                 return clean
+        if platform == "reddit":
+            try:
+                from collectors.reddit_source import parse_reddit_target
+
+                kind, value = parse_reddit_target(clean)
+                return f"r/{value}" if kind == "subreddit" else f"reddit_post:{value}"
+            except Exception:
+                return clean
         return clean
 
     def add_watchlist_item(
@@ -747,6 +755,12 @@ class DatabaseClient:
                 elif ctx.startswith("hashtag:"):
                     tag = ctx.split(":", 1)[1].strip().lstrip("#")
                     candidate = raw_dir / f"x_{tag}.json"
+                elif ctx.startswith("subreddit:"):
+                    sub = ctx.split(":", 1)[1].strip()
+                    candidate = raw_dir / f"reddit_sub_{sub}.json"
+                elif ctx.startswith("reddit_post:"):
+                    pid = ctx.split(":", 1)[1].strip()
+                    candidate = raw_dir / f"reddit_post_{pid}.json"
                 if candidate is not None and candidate.exists() and candidate.is_file():
                     candidate.unlink()
                     deleted["raw_files"] += 1

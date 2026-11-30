@@ -134,7 +134,7 @@ def detect_unicode_obfuscation(text: str) -> dict[str, Any]:
 
 def analyze_handle_pattern(handle: Optional[str]) -> dict[str, Any]:
     """Evaluate numeric and bot-like handle naming patterns (e.g. @wallet_41827365)."""
-    clean = (handle or "").strip().lstrip("@")
+    clean = re.sub(r"^(?:@|u/)", "", (handle or "").strip(), flags=re.IGNORECASE)
     if not clean:
         return {
             "has_numeric_handle": False,
@@ -277,6 +277,47 @@ class BehaviorFeatureExtractor:
             and (hidden_subs or (followers is not None and followers <= 5))
         )
 
+        # Reddit-specific profile & karma features
+        profile_meta = account_metadata.get("profile_metadata") or {}
+        raw_handle = re.sub(r"^u/", "", str(account_metadata.get("handle") or "").strip(), flags=re.IGNORECASE)
+        reddit_auto_handle = bool(
+            platform == "reddit"
+            and re.match(r"^[A-Za-z]{3,}[-_][A-Za-z]{3,}[-_]?\d{2,5}$", raw_handle)
+        )
+        link_karma = profile_meta.get("link_karma")
+        comment_karma = profile_meta.get("comment_karma")
+        total_karma = (
+            int(link_karma or 0) + int(comment_karma or 0)
+            if (link_karma is not None or comment_karma is not None)
+            else None
+        )
+        reddit_low_karma_new = bool(
+            platform == "reddit"
+            and age_days is not None
+            and age_days < 30.0
+            and total_karma is not None
+            and total_karma <= 10
+        )
+        reddit_sleeper = bool(
+            platform == "reddit"
+            and age_days is not None
+            and age_days >= 180.0
+            and total_karma is not None
+            and total_karma <= 25
+        )
+        reddit_established_human = bool(
+            platform == "reddit"
+            and (
+                bool(profile_meta.get("is_mod"))
+                or (
+                    comment_karma is not None
+                    and int(comment_karma) >= 500
+                    and age_days is not None
+                    and age_days >= 180.0
+                )
+            )
+        )
+
         return {
             "account_age_days": round(age_days, 2) if age_days is not None else None,
             "is_very_young_account": bool(age_days is not None and age_days < 14.0),
@@ -288,6 +329,11 @@ class BehaviorFeatureExtractor:
             "zero_videos": zero_videos,
             "hidden_subscribers": hidden_subs,
             "yt_young_zero_video_hidden": yt_young_zero_video_hidden,
+            "reddit_auto_handle": reddit_auto_handle,
+            "reddit_total_karma": total_karma,
+            "reddit_low_karma_new": reddit_low_karma_new,
+            "reddit_sleeper": reddit_sleeper,
+            "reddit_established_human": reddit_established_human,
         }
 
     def analyze_dataset(
@@ -368,13 +414,13 @@ class BehaviorFeatureExtractor:
                     shares_cluster = bool(cluster_i and cluster_i == cluster_j)
                     shares_many_tags = len(tags_i & tags_j) >= 2
                     both_suspicious = bool(susp_i and susp_j)
-                    same_yt_thread = bool(
-                        platform == "youtube"
+                    same_thread = bool(
+                        platform in ("youtube", "reddit")
                         and post_i.get("parent_post_id")
                         and post_i.get("parent_post_id") == post_j.get("parent_post_id")
                     )
 
-                    if shares_cluster or shares_many_tags or both_suspicious or same_yt_thread:
+                    if shares_cluster or shares_many_tags or both_suspicious or same_thread:
                         coordinated_peers.add(aid_j)
                         max_span = max(max_span, gap)
 
@@ -383,8 +429,8 @@ class BehaviorFeatureExtractor:
                     post_features[pid_i]["burst_peer_count"] = len(coordinated_peers)
                     post_features[pid_i]["burst_window_seconds"] = round(max_span, 2)
 
-            # 3. YouTube scam reply-chain check (replies with suspicious URLs/scam CTAs or obfuscation)
-            if platform == "youtube":
+            # 3. YouTube & Reddit scam reply-chain check (replies with suspicious URLs/scam CTAs or obfuscation)
+            if platform in ("youtube", "reddit"):
                 threads: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
                 for p in group:
                     parent = p.get("parent_post_id")

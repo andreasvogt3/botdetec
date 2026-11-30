@@ -101,6 +101,29 @@ def run_x_login(session_file: Optional[str] = None) -> None:
     )
 
 
+def run_fetch_reddit(
+    target: str,
+    max_comments: int = 100,
+    max_posts: int = 3,
+    sort: str = "hot",
+    source: Optional[str] = None,
+    force_sample: bool = False,
+) -> Path:
+    """Fetch Reddit subreddit or thread comments & user metadata, save to JSON, and inspect."""
+    from collectors.reddit_collector import fetch_reddit_data
+
+    _payload, output_path = fetch_reddit_data(
+        target=target,
+        max_comments=max_comments,
+        max_posts=max_posts,
+        sort=sort,
+        source=source,
+        force_sample=force_sample,
+    )
+    inspect_raw_file(output_path)
+    return output_path
+
+
 def _discover_json_files(input_path: Path) -> list[Path]:
     """Resolve one or more raw JSON export files from a directory or file path."""
     if not input_path.exists():
@@ -140,7 +163,106 @@ def _load_and_normalize_exports(
         if fetched_dt is not None:
             reference_times.append(fetched_dt)
 
-        if "comments" in data or file_path.name.startswith("youtube_"):
+        if data.get("platform") == "reddit" or file_path.name.startswith("reddit_"):
+            if platform_filter and platform_filter != "reddit":
+                continue
+            target_kind = str(data.get("target_kind") or "subreddit")
+            subreddit_name = str(data.get("subreddit") or data.get("target_value") or "unknown")
+            target_val = str(data.get("target_value") or subreddit_name)
+            target_context = (
+                f"subreddit:{subreddit_name}"
+                if target_kind == "subreddit"
+                else f"reddit_post:{target_val}"
+            )
+            target_contexts.append(target_context)
+
+            users: Mapping[str, Mapping[str, Any]] = data.get("users") or {}
+            for raw_comment in data.get("comments") or []:
+                uid = raw_comment.get("author_id")
+                comment_id = raw_comment.get("comment_id")
+                if not uid or not comment_id:
+                    continue
+
+                account_id = f"reddit:{uid}"
+                user = users.get(str(uid)) or {}
+                username = str(
+                    user.get("username") or raw_comment.get("author_username") or uid
+                ).strip().removeprefix("u/").removeprefix("U/")
+                handle = f"u/{username}"
+
+                if account_id not in accounts:
+                    link_k = user.get("link_karma")
+                    comm_k = user.get("comment_karma")
+                    total_k = (
+                        int(link_k or 0) + int(comm_k or 0)
+                        if (link_k is not None or comm_k is not None)
+                        else None
+                    )
+                    accounts[account_id] = {
+                        "account_id": account_id,
+                        "platform": "reddit",
+                        "platform_account_id": str(uid),
+                        "handle": handle,
+                        "display_name": handle,
+                        "account_created_at": user.get("created_at"),
+                        "account_age_days": None,
+                        "followers_count": total_k,
+                        "following_count": None,
+                        "media_count": None,
+                        "hidden_subscribers": False,
+                        "is_default_avatar": bool(user.get("is_default_avatar", False)),
+                        "bot_score": 0.0,
+                        "bot_type": "Unauffällig",
+                        "indicators": {},
+                        "profile_metadata": {
+                            "link_karma": link_k,
+                            "comment_karma": comm_k,
+                            "total_karma": total_k,
+                            "is_mod": bool(user.get("is_mod", False)),
+                            "has_verified_email": bool(user.get("has_verified_email", False)),
+                            "description": user.get("description"),
+                            "profile_image_url": user.get("profile_image_url"),
+                            "source": data.get("source"),
+                        },
+                    }
+
+                parent_id = raw_comment.get("parent_id")
+                permalink = str(raw_comment.get("permalink") or "")
+                comment_url = (
+                    f"https://www.reddit.com{permalink}"
+                    if permalink.startswith("/")
+                    else permalink or f"https://www.reddit.com/r/{subreddit_name}"
+                )
+                posts.append(
+                    {
+                        "post_id": f"reddit:{comment_id}",
+                        "platform": "reddit",
+                        "platform_post_id": str(comment_id),
+                        "account_id": account_id,
+                        "target_context": target_context,
+                        "parent_post_id": f"reddit:{parent_id}" if parent_id else None,
+                        "is_reply": bool(raw_comment.get("is_reply", False)),
+                        "text": raw_comment.get("text") or "",
+                        "lang": None,
+                        "hashtags": [],
+                        "urls": list(raw_comment.get("urls") or []),
+                        "published_at": raw_comment.get("created_at"),
+                        "like_count": int(raw_comment.get("score") or 0),
+                        "cluster_id": None,
+                        "nlp_metrics": {},
+                        "behavior_metrics": {},
+                        "raw_metadata": {
+                            "subreddit": f"r/{raw_comment.get('subreddit') or subreddit_name}",
+                            "post_id": raw_comment.get("post_id"),
+                            "post_title": raw_comment.get("post_title"),
+                            "permalink": permalink,
+                            "comment_url": comment_url,
+                            "source": data.get("source"),
+                        },
+                    }
+                )
+
+        elif "comments" in data or file_path.name.startswith("youtube_"):
             if platform_filter and platform_filter != "youtube":
                 continue
             video_id = str(data.get("video_id") or file_path.stem.removeprefix("youtube_"))
@@ -627,6 +749,17 @@ def run_scan_watchlist(platform_filter: Optional[str] = None) -> None:
                 raw_file = X_RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
                 run_analyze_files([raw_file])
                 detail = f"{len(payload.get('tweets', []))} Tweets ({payload.get('source')})"
+            elif platform == "reddit":
+                from collectors.reddit_collector import fetch_reddit_data
+
+                max_posts = int(config.get("max_posts", 3))
+                payload, raw_file = fetch_reddit_data(
+                    target=target,
+                    max_comments=max_items,
+                    max_posts=max_posts,
+                )
+                run_analyze_files([raw_file])
+                detail = f"{len(payload.get('comments', []))} Kommentare ({payload.get('source')})"
             else:
                 raise ValueError(f"Unsupported platform: {platform}")
 
@@ -704,6 +837,8 @@ def run_collect(platform: str, target: str) -> None:
             run_fetch_youtube_channel(channel_target=target)
     elif platform == "x":
         run_fetch_x(hashtag=target)
+    elif platform == "reddit":
+        run_fetch_reddit(target=target)
     else:
         raise ValueError(f"Unsupported platform: {platform}")
 
@@ -712,7 +847,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="botdetec",
-        description="Bot detection pipeline for YouTube and X.",
+        description="Bot detection pipeline for YouTube, X, and Reddit.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -794,13 +929,62 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target session file (default: X_SESSION_FILE from .env or data/x_session.json).",
     )
 
+    fetch_reddit_parser = subparsers.add_parser(
+        "fetch-reddit",
+        help="Fetch Reddit subreddit or thread comments & user metadata (or sample fallback).",
+    )
+    reddit_target_group = fetch_reddit_parser.add_mutually_exclusive_group(required=True)
+    reddit_target_group.add_argument(
+        "--subreddit",
+        help="Target subreddit name (e.g. r/de or de).",
+    )
+    reddit_target_group.add_argument(
+        "--post",
+        dest="post_target",
+        help="Single Reddit thread URL or post ID.",
+    )
+    fetch_reddit_parser.add_argument(
+        "--posts",
+        dest="max_posts",
+        type=int,
+        default=3,
+        help="Number of hot/new threads to scan in a subreddit (default: 3).",
+    )
+    fetch_reddit_parser.add_argument(
+        "--max",
+        dest="max_comments",
+        type=int,
+        default=100,
+        help="Maximum number of comments to fetch (default: 100).",
+    )
+    fetch_reddit_parser.add_argument(
+        "--sort",
+        choices=("hot", "new"),
+        default="hot",
+        help="Subreddit listing sort order (default: hot).",
+    )
+    fetch_reddit_parser.add_argument(
+        "--source",
+        choices=("auto", "api", "arctic_shift", "sample"),
+        default=None,
+        help=(
+            "Reddit data source (default: REDDIT_DATA_SOURCE or 'auto'). "
+            "auto = Reddit OAuth2 API -> Arctic Shift Live-API (no API key needed)."
+        ),
+    )
+    fetch_reddit_parser.add_argument(
+        "--sample",
+        action="store_true",
+        help="Force realistic sample fallback data without calling live APIs.",
+    )
+
     collect_parser = subparsers.add_parser(
         "collect",
         help="Collect raw data from YouTube or X.",
     )
     collect_parser.add_argument(
         "--platform",
-        choices=("youtube", "x"),
+        choices=("youtube", "x", "reddit"),
         required=True,
         help="Target platform to collect data from.",
     )
@@ -823,7 +1007,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     analyze_parser.add_argument(
         "--platform",
-        choices=("youtube", "x"),
+        choices=("youtube", "x", "reddit"),
         default=None,
         help="Optional filter to analyze only one platform.",
     )
@@ -834,7 +1018,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     watchlist_parser.add_argument(
         "--platform",
-        choices=("youtube", "x"),
+        choices=("youtube", "x", "reddit"),
         default=None,
         help="Optional platform filter (youtube or x).",
     )
@@ -898,6 +1082,22 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 run_x_login(session_file=args.session_file)
         except (XScraperError, ValueError) as exc:
             _make_safe_console(width=120).print(f"[bold red]X-Collector-Fehler:[/bold red] {escape(str(exc))}")
+            raise SystemExit(1) from exc
+    elif args.command == "fetch-reddit":
+        from collectors.reddit_collector import ArcticShiftError
+
+        target = args.subreddit or args.post_target
+        try:
+            run_fetch_reddit(
+                target=target,
+                max_comments=args.max_comments,
+                max_posts=args.max_posts,
+                sort=args.sort,
+                source=args.source,
+                force_sample=args.sample,
+            )
+        except (ArcticShiftError, ValueError) as exc:
+            _make_safe_console(width=120).print(f"[bold red]Reddit-Collector-Fehler:[/bold red] {escape(str(exc))}")
             raise SystemExit(1) from exc
     elif args.command == "collect":
         run_collect(platform=args.platform, target=args.target)

@@ -117,8 +117,14 @@ class NetworkProfiler:
                     ):
                         add_edge_signal(aid_i, aid_j, "sync_burst")
 
-            # 3. Shared suspicious YouTube reply chains
-            if platform == "youtube":
+            # 3. Shared suspicious YouTube / Reddit reply chains
+            if platform in ("youtube", "reddit"):
+                edge_label = "youtube_reply_chain" if platform == "youtube" else "reddit_reply_chain"
+                post_author_by_plat_id = {
+                    str(p.get("platform_post_id") or ""): str(p["account_id"])
+                    for p in scope_posts
+                    if p.get("platform_post_id")
+                }
                 by_parent: dict[str, set[str]] = defaultdict(set)
                 for post in scope_posts:
                     parent_id = post.get("parent_post_id")
@@ -133,11 +139,18 @@ class NetworkProfiler:
                         )
                     ):
                         by_parent[str(parent_id)].add(aid)
+                        parent_author = post_author_by_plat_id.get(str(parent_id))
+                        if (
+                            parent_author
+                            and parent_author != aid
+                            and float((accounts.get(parent_author) or {}).get("bot_score") or 0.0) >= 45.0
+                        ):
+                            by_parent[str(parent_id)].add(parent_author)
 
                 for _parent, members in by_parent.items():
                     if len(members) >= 2:
                         for u, v in itertools.combinations(sorted(members), 2):
-                            add_edge_signal(u, v, "youtube_reply_chain")
+                            add_edge_signal(u, v, edge_label)
 
             # Extract coordinated components
             campaign_idx = 0

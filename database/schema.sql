@@ -6,7 +6,7 @@ DROP TABLE IF EXISTS bot_records CASCADE;
 
 CREATE TABLE IF NOT EXISTS accounts (
     account_id TEXT PRIMARY KEY,
-    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x', 'reddit')),
     platform_account_id TEXT NOT NULL,
     handle TEXT,
     display_name TEXT,
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 
 CREATE TABLE IF NOT EXISTS posts (
     post_id TEXT PRIMARY KEY,
-    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x', 'reddit')),
     platform_post_id TEXT NOT NULL,
     account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
     target_context TEXT NOT NULL,
@@ -55,7 +55,7 @@ ALTER TABLE posts
 
 CREATE TABLE IF NOT EXISTS campaigns (
     campaign_id TEXT PRIMARY KEY,
-    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x', 'reddit')),
     target_context TEXT NOT NULL,
     cluster_id TEXT,
     campaign_type TEXT NOT NULL,
@@ -105,7 +105,7 @@ CREATE INDEX IF NOT EXISTS idx_campaigns_cluster_id
 
 CREATE TABLE IF NOT EXISTS watchlist (
     id SERIAL PRIMARY KEY,
-    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x', 'reddit')),
     target_value TEXT NOT NULL UNIQUE,
     display_label TEXT,
     config JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -119,3 +119,30 @@ CREATE INDEX IF NOT EXISTS idx_campaigns_patient_zero
 
 CREATE INDEX IF NOT EXISTS idx_watchlist_platform_active
     ON watchlist (platform, is_active);
+
+-- Idempotent constraint migration for existing databases (adds 'reddit')
+DO $$
+DECLARE
+    tbl TEXT;
+    con TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['accounts', 'posts', 'campaigns', 'watchlist']
+    LOOP
+        FOR con IN
+            SELECT c.conname
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            WHERE t.relname = tbl
+              AND c.contype = 'c'
+              AND pg_get_constraintdef(c.oid) LIKE '%platform%'
+        LOOP
+            EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', tbl, con);
+        END LOOP;
+        EXECUTE format(
+            'ALTER TABLE %I ADD CONSTRAINT %I CHECK (platform IN (''youtube'', ''x'', ''reddit''))',
+            tbl,
+            tbl || '_platform_check'
+        );
+    END LOOP;
+END $$;
+

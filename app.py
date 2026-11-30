@@ -28,6 +28,7 @@ import streamlit as st
 
 from collectors.youtube_collector import parse_youtube_target, resolve_youtube_target
 from collectors.x_source import resolve_x_source
+from collectors.reddit_source import parse_reddit_target, resolve_reddit_source
 from database import DatabaseClient
 from ui import (
     BOT_TYPE_COLORS,
@@ -90,6 +91,10 @@ SIGNAL_LABELS: dict[str, str] = {
     "yt_burner_channel": "Junger 0-Video-Kanal",
     "yt_zero_videos_hidden_subs": "0 Videos & versteckte Abos",
     "yt_zero_videos_only": "Keine eigenen Videos",
+    "reddit_low_karma_new": "Junger Reddit-Account mit Minimal-Karma",
+    "reddit_sleeper_account": "Reddit Sleeper-Account (alt, kaum Karma)",
+    "reddit_auto_handle": "Auto-generiertes Reddit-Handle",
+    "reddit_reply_chain": "Reddit-Antwortkette",
 }
 
 
@@ -144,6 +149,16 @@ def _clean_watchlist_display(
         clean_tag = f"#{tag}" if tag else "-"
         return clean_tag, (f"https://x.com/hashtag/{quote(tag, safe='')}" if tag else None)
 
+    if platform == "reddit":
+        try:
+            kind, value = parse_reddit_target(raw or lbl)
+            if kind == "subreddit":
+                return f"r/{value}", f"https://www.reddit.com/r/{quote(value, safe='')}"
+            return f"Thread {value}", f"https://www.reddit.com/comments/{quote(value, safe='')}"
+        except Exception:
+            clean_rd = (raw or lbl or "-")
+            return clean_rd, None
+
     # YouTube: normalize URLs/handles into clean @handle or ID + clickable YouTube link
     try:
         kind, value = parse_youtube_target(raw)
@@ -196,8 +211,13 @@ def _format_campaign_label(
         clean_ctx = f"X · #{ctx.split(':', 1)[1].lstrip('#')}"
     elif ctx.startswith("video:"):
         clean_ctx = f"YT · Video {ctx.split(':', 1)[1]}"
+    elif ctx.startswith("subreddit:"):
+        clean_ctx = f"RD · r/{ctx.split(':', 1)[1]}"
+    elif ctx.startswith("reddit_post:"):
+        clean_ctx = f"RD · Thread {ctx.split(':', 1)[1]}"
     else:
-        clean_ctx = f"{'YT' if plat == 'youtube' else 'X'} · {ctx or cid}"
+        plat_tag = {"youtube": "YT", "x": "X", "reddit": "RD"}.get(plat, plat.upper() or "?")
+        clean_ctx = f"{plat_tag} · {ctx or cid}"
 
     title = f"{clean_ctx} — {camp_suffix}"
     if include_count:
@@ -255,6 +275,13 @@ def _extract_context_label(post: Mapping[str, Any]) -> str:
         title = str(meta.get("video_title") or vid)
         short_title = title if len(title) <= 56 else f"{title[:53]}..."
         return f"YT · {short_title} ({vid})"
+    if post.get("platform") == "reddit":
+        if ctx.startswith("subreddit:"):
+            sub = str(meta.get("subreddit") or f"r/{ctx.removeprefix('subreddit:')}")
+            return f"RD · {sub}"
+        title = str(meta.get("post_title") or ctx.removeprefix("reddit_post:"))
+        short_t = title if len(title) <= 46 else f"{title[:43]}..."
+        return f"RD · {short_t}"
     tag = str(meta.get("hashtag") or f"#{ctx.removeprefix('hashtag:')}")
     return f"X · {tag}"
 
@@ -275,6 +302,12 @@ def _extract_post_url(post: Mapping[str, Any]) -> Optional[str]:
     elif post.get("platform") == "x":
         if meta.get("tweet_url"):
             return str(meta["tweet_url"])
+    elif post.get("platform") == "reddit":
+        if meta.get("comment_url"):
+            return str(meta["comment_url"])
+        permalink = str(meta.get("permalink") or "")
+        if permalink.startswith("/"):
+            return f"https://www.reddit.com{permalink}"
     return None
 
 
@@ -468,7 +501,7 @@ def build_accounts_dataframe(
                 "Starke Signale": int(ind.get("strong_signal_count") or 0),
                 "Verdächtige Posts": susp_post_cnt,
                 "Posts gesamt": len(acc_posts),
-                "Kanäle / Videos / Hashtags": ", ".join(ctx_names) if ctx_names else "-",
+                "Quellen / Ziele": ", ".join(ctx_names) if ctx_names else "-",
                 "YouTube-Kanäle": ", ".join(ch_names) if ch_names else "-",
                 "Alter (Tage)": (
                     round(float(acc["account_age_days"]), 1)
@@ -477,9 +510,9 @@ def build_accounts_dataframe(
                 ),
                 "Neueste Aktivität": _format_dt_short(latest_dt, empty="-"),
                 "_latest_ts": latest_dt.timestamp() if latest_dt else 0.0,
-                "Follower / Abos": acc.get("followers_count"),
+                "Follower / Karma": acc.get("followers_count"),
                 "Following": acc.get("following_count"),
-                "Videos / Tweets": acc.get("media_count"),
+                "Uploads / Posts": acc.get("media_count"),
                 "Default-Avatar": bool(acc.get("is_default_avatar", False)),
                 "Versteckte Abos": bool(acc.get("hidden_subscribers", False)),
                 "Max Hijacking": nlp.get("max_hashtag_hijacking_score"),
@@ -502,14 +535,14 @@ def build_accounts_dataframe(
         "Starke Signale",
         "Verdächtige Posts",
         "Posts gesamt",
-        "Kanäle / Videos / Hashtags",
+        "Quellen / Ziele",
         "YouTube-Kanäle",
         "Alter (Tage)",
         "Neueste Aktivität",
         "_latest_ts",
-        "Follower / Abos",
+        "Follower / Karma",
         "Following",
-        "Videos / Tweets",
+        "Uploads / Posts",
         "Default-Avatar",
         "Versteckte Abos",
         "Max Hijacking",
@@ -530,9 +563,9 @@ def sort_accounts_dataframe(df: pd.DataFrame, sort_mode: str) -> pd.DataFrame:
             by=["Verdächtige Posts", "Bot-Score", "Handle"],
             ascending=[False, False, True],
         )
-    if sort_mode == "Kanal / Video":
+    if sort_mode == "Quelle / Ziel":
         return df.sort_values(
-            by=["Kanäle / Videos / Hashtags", "Bot-Score", "Handle"],
+            by=["Quellen / Ziele", "Bot-Score", "Handle"],
             ascending=[True, False, True],
         )
     if sort_mode == "Neueste Aktivität":
@@ -740,7 +773,8 @@ def build_campaign_network_figure(
             ):
                 add_edge(aid_i, aid_j, "sync_burst")
 
-    if platform == "youtube":
+    if platform in ("youtube", "reddit"):
+        reply_sig = "youtube_reply_chain" if platform == "youtube" else "reddit_reply_chain"
         by_parent: dict[str, set[str]] = defaultdict(set)
         for post in campaign_posts:
             parent_id = post.get("parent_post_id")
@@ -748,7 +782,7 @@ def build_campaign_network_figure(
                 by_parent[str(parent_id)].add(str(post["account_id"]))
         for members in by_parent.values():
             for u, v in itertools.combinations(sorted(members), 2):
-                add_edge(u, v, "youtube_reply_chain")
+                add_edge(u, v, reply_sig)
 
     n_nodes = graph.number_of_nodes()
     density = nx.density(graph) if n_nodes > 1 else 0.0
@@ -764,6 +798,7 @@ def build_campaign_network_figure(
         "Text-Cluster": "shared_text_cluster",
         "Sync-Burst": "sync_burst",
         "YouTube-Antwortkette": "youtube_reply_chain",
+        "Reddit-Antwortkette": "reddit_reply_chain",
     }
     allowed_sig = filter_to_signal.get(edge_filter)
 
@@ -775,6 +810,7 @@ def build_campaign_network_figure(
         "shared_text_cluster": -0.018,
         "sync_burst": 0.018,
         "youtube_reply_chain": 0.0,
+        "reddit_reply_chain": 0.0,
     }
 
     for sig_type, (color, label, dash_style) in EDGE_TYPE_STYLE.items():
@@ -981,6 +1017,25 @@ def _render_x_source_status() -> str:
     )
 
 
+def _render_reddit_source_status() -> str:
+    """Build a compact HTML status line showing the active Reddit source (no praw import)."""
+    try:
+        status = resolve_reddit_source()
+    except ValueError as exc:
+        color, label, reason = "#EF4444", "Ungültige Konfiguration", str(exc)
+    else:
+        color = {"api": "#14B8A6", "arctic_shift": "#38BDF8", "sample": "#F59E0B"}.get(
+            status.resolved, "#64748B"
+        )
+        label, reason = status.label, status.reason
+    return (
+        "<div style='height: 36px; display:flex; align-items:center; gap:8px; font-size:0.78rem; color:#94A3B8;'>"
+        f"<span style='color:{color}; font-size:0.9rem;'>●</span>"
+        f"<span><b style='color:#E2E8F0;'>Reddit-Quelle: {html.escape(label)}</b>"
+        f" <span style='color:#64748B;'>· {html.escape(reason)}</span></span></div>"
+    )
+
+
 def _run_cli(args: Sequence[str]) -> tuple[bool, str]:
     """Execute a CLI command in an isolated subprocess under PROJECT_ROOT with UTF-8 stdio."""
     cmd = [sys.executable, "main.py", *args]
@@ -1044,6 +1099,36 @@ def run_live_pipeline(
         logs.append(log_ch)
         return ok_ch, "\n\n".join(logs)
 
+    if platform == "reddit":
+        kind, value = parse_reddit_target(cleaned_target)
+        if kind == "subreddit":
+            rd_args = [
+                "fetch-reddit",
+                "--subreddit",
+                value,
+                "--posts",
+                str(max_videos),
+                "--max",
+                str(max_items),
+            ]
+            raw_file = RAW_DATA_DIR / f"reddit_sub_{_safe_filename_tag(value)}.json"
+        else:
+            rd_args = [
+                "fetch-reddit",
+                "--post",
+                value,
+                "--max",
+                str(max_items),
+            ]
+            raw_file = RAW_DATA_DIR / f"reddit_post_{_safe_filename_tag(value)}.json"
+        ok_fetch, log_fetch = _run_cli(rd_args)
+        logs.append(log_fetch)
+        if not ok_fetch:
+            return False, "\n\n".join(logs)
+        ok_ana, log_ana = _run_cli(["analyze", "--input", str(raw_file)])
+        logs.append(log_ana)
+        return ok_ana, "\n\n".join(logs)
+
     clean_tag = cleaned_target.lstrip("#").strip()
     ok_fetch, log_fetch = _run_cli(
         ["fetch-x", "--hashtag", clean_tag, "--max", str(max_items)]
@@ -1076,13 +1161,48 @@ def _render_account_dossier(
     nlp_summary = ind.get("nlp_summary") or {}
     profile_meta = acc.get("profile_metadata") or {}
     score = float(acc.get("bot_score") or 0.0)
+    plat = str(acc.get("platform") or "")
+    handle_str = str(acc.get("handle") or aid)
     iso2, _, country_name = extract_account_country(acc)
-    country_badge = (
-        f'<span class="bd-geo-badge">{html.escape(f"{country_name} ({iso2})")}</span>'
-        if iso2
-        else '<span class="bd-geo-badge">Land: Unbekannt</span>'
+    if iso2:
+        country_badge = f'<span class="bd-geo-badge">{html.escape(f"{country_name} ({iso2})")}</span>'
+    elif plat == "reddit":
+        country_badge = (
+            '<span class="bd-geo-badge">Subreddit-Mod</span>'
+            if profile_meta.get("is_mod")
+            else '<span class="bd-geo-badge">Reddit (kein Länderfeld)</span>'
+        )
+    else:
+        country_badge = '<span class="bd-geo-badge">Land: Unbekannt</span>'
+
+    profile_url: Optional[str] = None
+    if plat == "reddit":
+        uname = re.sub(r"^u/", "", handle_str.strip(), flags=re.IGNORECASE)
+        if uname and uname not in ("[deleted]", "AutoModerator"):
+            profile_url = f"https://www.reddit.com/u/{quote(uname, safe='')}"
+    elif plat == "x":
+        uname = handle_str.lstrip("@").strip()
+        if uname:
+            profile_url = f"https://x.com/{quote(uname, safe='')}"
+    elif plat == "youtube":
+        plat_uid = str(acc.get("platform_account_id") or "").strip()
+        if handle_str.startswith("@"):
+            profile_url = f"https://www.youtube.com/{quote(handle_str, safe='@')}"
+        elif plat_uid.startswith("UC"):
+            profile_url = f"https://www.youtube.com/channel/{quote(plat_uid, safe='')}"
+
+    profile_link_html = (
+        f' · <a class="bd-ev-link" href="{html.escape(profile_url, quote=True)}" target="_blank" rel="noopener noreferrer">Profil öffnen ↗</a>'
+        if profile_url
+        else ""
     )
     created_fmt = _format_dt_short(acc.get("account_created_at"), empty="-")
+    display_name_str = str(acc.get("display_name") or "")
+    display_name_html = (
+        f'<span style="color:#94A3B8;">{html.escape(display_name_str)}</span>'
+        if display_name_str and display_name_str != handle_str
+        else ""
+    )
 
     render_html(
         f"""
@@ -1090,15 +1210,15 @@ def _render_account_dossier(
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.65rem;">
                 <div>
                     <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-                        {render_platform_tag(str(acc['platform']))}
+                        {render_platform_tag(plat)}
                         <span class="mono" style="font-size:1.15rem; font-weight:700; color:#F8FAFC;">
-                            {html.escape(str(acc.get('handle') or aid))}
+                            {html.escape(handle_str)}
                         </span>
-                        <span style="color:#94A3B8;">{html.escape(str(acc.get('display_name') or ''))}</span>
+                        {display_name_html}
                         {country_badge}
                     </div>
                     <div class="mono" style="font-size:0.75rem; color:#94A3B8; margin-top:0.28rem;">
-                        ID: {html.escape(aid)} · Erstellt: {html.escape(created_fmt)}
+                        ID: {html.escape(aid)} · Aktiv seit: {html.escape(created_fmt)}{profile_link_html}
                     </div>
                 </div>
                 <div style="display:flex; align-items:center; gap:0.55rem;">
@@ -1111,10 +1231,32 @@ def _render_account_dossier(
     )
 
     age_val = acc.get("account_age_days")
-    if acc["platform"] == "x":
+    if plat == "x":
         extra_kpis = [
             {"label": "Follower / Following", "value": f"{acc.get('followers_count') or 0} / {acc.get('following_count') or 0}", "sub": "X-Netzwerkverhältnis", "accent": PALETTE["cyan"]},
             {"label": "Tweets / Default-Avatar", "value": f"{acc.get('media_count') or 0} / {'Ja' if acc.get('is_default_avatar') else 'Nein'}", "sub": "Profilstatus", "accent": PALETTE["warning"] if acc.get("is_default_avatar") else PALETTE["safe"]},
+        ]
+    elif plat == "reddit":
+        total_k = profile_meta.get("total_karma", acc.get("followers_count"))
+        link_k = profile_meta.get("link_karma")
+        comm_k = profile_meta.get("comment_karma")
+        karma_val = f"{int(total_k):,}".replace(",", ".") if total_k is not None else "-"
+        karma_sub = (
+            f"Link: {link_k} · Komm.: {comm_k}"
+            if (link_k is not None or comm_k is not None)
+            else "Kein Archiv-Karma hinterlegt"
+        )
+        num_p = profile_meta.get("num_posts")
+        num_c = profile_meta.get("num_comments")
+        if num_p is not None or num_c is not None:
+            hist_val = f"{num_p or 0} / {num_c or 0}"
+            hist_sub = "Archiv: Posts / Kommentare"
+        else:
+            hist_val = "Ja" if acc.get("is_default_avatar") else "Nein"
+            hist_sub = "Default-Snoo-Avatar"
+        extra_kpis = [
+            {"label": "Reddit-Karma", "value": karma_val, "sub": karma_sub, "accent": PALETTE["cyan"]},
+            {"label": "Archiv-Aktivität" if (num_p is not None or num_c is not None) else "Default-Avatar", "value": hist_val, "sub": hist_sub, "accent": PALETTE["warning"] if acc.get("is_default_avatar") else PALETTE["safe"]},
         ]
     else:
         subs_str = "Versteckt" if acc.get("hidden_subscribers") else str(acc.get("followers_count") or 0)
@@ -1273,7 +1415,7 @@ def _render_account_dossier(
 def main() -> None:
     """Render the executive 5-workspace botdetec Threat-Intelligence Dashboard."""
     st.set_page_config(
-        page_title="Bot Detector — Detection & Insights",
+        page_title="Bot Detector — DETECT • ANALYZE • OSINT",
         page_icon=str(FAVICON_PATH) if FAVICON_PATH.exists() else "🛡️",
         layout="wide",
         initial_sidebar_state="expanded",
@@ -1333,7 +1475,7 @@ def main() -> None:
                     {sb_logo_html}
                     <div>
                         <div class="bd-brand-title">BOT DETECTOR</div>
-                        <div class="bd-brand-tagline">Detection &amp; Insights</div>
+                        <div class="bd-brand-tagline">DETECT • ANALYZE • OSINT</div>
                     </div>
                 </div>
                 <div class="bd-brand-sub">
@@ -1373,7 +1515,7 @@ def main() -> None:
                     dot = "●" if w.get("is_active") else "○"
                     color = PALETTE["safe"] if w.get("is_active") else "#64748B"
                     plat = str(w.get("platform") or "")
-                    plat_tag = "YT" if plat == "youtube" else "X"
+                    plat_tag = {"youtube": "YT", "x": "X", "reddit": "RD"}.get(plat, plat.upper())
                     clean_lbl, _ = _clean_watchlist_display(
                         plat, str(w.get("target_value") or ""), w.get("display_label")
                     )
@@ -1397,7 +1539,7 @@ def main() -> None:
 
         platform_choice = st.selectbox(
             "Plattform",
-            options=["Alle", "youtube", "x"],
+            options=["Alle", "youtube", "x", "reddit"],
             index=0,
             key="gf_platform",
         )
@@ -1406,7 +1548,7 @@ def main() -> None:
             "YouTube-Kanal",
             options=["Alle Kanäle", *yt_channel_options],
             index=0,
-            disabled=(platform_choice == "x" or not yt_channel_options),
+            disabled=(platform_choice in ("x", "reddit") or not yt_channel_options),
             key="gf_yt_channel",
         )
 
@@ -1417,6 +1559,7 @@ def main() -> None:
                 platform_choice == "Alle"
                 or (platform_choice == "youtube" and ctx.startswith("video:"))
                 or (platform_choice == "x" and ctx.startswith("hashtag:"))
+                or (platform_choice == "reddit" and (ctx.startswith("subreddit:") or ctx.startswith("reddit_post:")))
             )
             and (
                 selected_yt_channel == "Alle Kanäle"
@@ -1424,9 +1567,9 @@ def main() -> None:
             )
         )
         selected_context = st.selectbox(
-            "Video / Hashtag",
-            options=["Alle Videos / Hashtags", *available_contexts],
-            format_func=lambda c: c if c == "Alle Videos / Hashtags" else context_labels.get(c, c),
+            "Video / Post / Hashtag",
+            options=["Alle Videos / Posts / Hashtags", *available_contexts],
+            format_func=lambda c: c if c == "Alle Videos / Posts / Hashtags" else context_labels.get(c, c),
             index=0,
             key="gf_context",
         )
@@ -1451,7 +1594,7 @@ def main() -> None:
         filters_modified = (
             platform_choice != "Alle"
             or selected_yt_channel != "Alle Kanäle"
-            or selected_context != "Alle Videos / Hashtags"
+            or selected_context != "Alle Videos / Posts / Hashtags"
             or min_score > 0
             or bool(selected_bot_types)
         )
@@ -1472,7 +1615,7 @@ def main() -> None:
         for p in all_posts
         if (platform_choice == "Alle" or p.get("platform") == platform_choice)
         and (selected_yt_channel == "Alle Kanäle" or _extract_yt_channel_label(p) == selected_yt_channel)
-        and (selected_context == "Alle Videos / Hashtags" or str(p.get("target_context")) == selected_context)
+        and (selected_context == "Alle Videos / Posts / Hashtags" or str(p.get("target_context")) == selected_context)
     ]
 
     posts_by_account_filtered: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1480,7 +1623,7 @@ def main() -> None:
         posts_by_account_filtered[str(p["account_id"])].append(p)
 
     context_filter_active = (
-        selected_yt_channel != "Alle Kanäle" or selected_context != "Alle Videos / Hashtags"
+        selected_yt_channel != "Alle Kanäle" or selected_context != "Alle Videos / Posts / Hashtags"
     )
     eligible_aids = set(posts_by_account_filtered.keys())
 
@@ -1506,7 +1649,7 @@ def main() -> None:
             or str(camp.get("target_context")) in channel_to_contexts.get(selected_yt_channel, set())
         )
         and (
-            selected_context == "Alle Videos / Hashtags"
+            selected_context == "Alle Videos / Posts / Hashtags"
             or str(camp.get("target_context")) == selected_context
         )
     ]
@@ -1520,7 +1663,7 @@ def main() -> None:
     active_pills: list[str] = [f"Plattform: {platform_choice}"]
     if selected_yt_channel != "Alle Kanäle":
         active_pills.append(f"Kanal: {selected_yt_channel}")
-    if selected_context != "Alle Videos / Hashtags":
+    if selected_context != "Alle Videos / Posts / Hashtags":
         active_pills.append(context_labels.get(selected_context, selected_context))
     if min_score > 0:
         active_pills.append(f"Score >= {min_score}")
@@ -1544,7 +1687,7 @@ def main() -> None:
             render_empty_state(
                 title="Noch keine Analysedaten in Neon vorhanden",
                 subtitle=(
-                    "Starte deinen ersten YouTube-Kanal- oder X-Hashtag-Scan unter «Scans & Watchlist», "
+                    "Starte deinen ersten YouTube-, X- oder Reddit-Scan unter «Scans & Watchlist», "
                     "um Accounts, Herkunftsländer, Kommentare und koordinierte Kampagnen auszuwerten."
                 ),
                 show_logo=True,
@@ -1588,7 +1731,7 @@ def main() -> None:
         )
         render_section_header(
             "Weltkarte — Herkunftsländer der Accounts & Bots",
-            subtitle="Geografische Auswertung auf Basis öffentlicher YouTube-Kanal-Länder und X-Profil-Standorte.",
+            subtitle="Geografische Auswertung auf Basis öffentlicher YouTube-Kanal-Länder und X-Profil-Standorte (Reddit veröffentlicht kein Länderfeld).",
             badge=f"{geo_all_cov['with_country']} von {geo_all_cov['total']} mit Land ({cov_pct:.1f}%) · {geo_all_cov['countries_count']} Länder",
         )
 
@@ -1659,8 +1802,13 @@ def main() -> None:
                 render_empty_state(
                     title="Keine Länderangaben in diesem Fokus",
                     subtitle=(
-                        f"{active_cov['without_country']} Accounts in dieser Auswahl haben kein öffentliches Land hinterlegt. "
-                        "Wähle oben «Alle Accounts (>= 0)» oder scanne weitere Kanäle/Hashtags."
+                        (
+                            f"Reddit stellt kein öffentliches Länderfeld pro Account bereit ({active_cov['without_country']} Reddit-Accounts). "
+                            "Für geografische Analysen wähle links YouTube, X oder «Alle»."
+                            if platform_choice == "reddit"
+                            else f"{active_cov['without_country']} Accounts in dieser Auswahl haben kein öffentliches Land hinterlegt. "
+                            "Wähle oben «Alle Accounts (>= 0)» oder scanne weitere YouTube-Kanäle bzw. X-Hashtags."
+                        )
                     ),
                 )
             else:
@@ -1807,7 +1955,7 @@ def main() -> None:
                                 <span style="color:#CBD5E1; font-size:0.83rem;">{html.escape(str(row['Bot-Typ']))}</span>
                             </div>
                             <div class="mono" style="font-size:0.74rem; color:#94A3B8;">
-                                {int(row['Verdächtige Posts'])} auffällige Posts · {html.escape(str(row['Kanäle / Videos / Hashtags'])[:46])}
+                                {int(row['Verdächtige Posts'])} auffällige Posts · {html.escape(str(row['Quellen / Ziele'])[:46])}
                             </div>
                         </div>
                         <div style="font-size:0.79rem; color:#94A3B8; margin-top:0.32rem;">
@@ -1852,14 +2000,14 @@ def main() -> None:
     elif active_view == VIEW_COMPARE:
         render_header_bar(
             title="Benchmark & Direktvergleich",
-            subtitle="Vergleiche einzelne YouTube-Kanäle, Videos, X-Hashtags oder Plattformen direkt hinsichtlich Bot-Rate, Risiko-Score, Bot-Typen und Herkunft.",
+            subtitle="Vergleiche YouTube-Kanäle, Reddit-Subreddits & X-Hashtags, einzelne Videos & Reddit-Posts oder Plattformen direkt hinsichtlich Bot-Rate, Risiko-Score, Bot-Typen und Herkunft.",
             context_pills=[f"Datenbasis: {len(all_accounts)} Accounts", f"{len(context_labels)} Ziele in Neon"],
         )
 
         if not all_posts:
             render_empty_state(
                 title="Noch keine Daten zum Vergleichen vorhanden",
-                subtitle="Scanne mindestens zwei YouTube-Videos, Kanäle oder X-Hashtags unter «Scans & Watchlist», um einen direkten Vergleich zu erstellen.",
+                subtitle="Scanne mindestens zwei Videos, Reddit-Posts, Kanäle, Subreddits oder Hashtags unter «Scans & Watchlist», um einen direkten Vergleich zu erstellen.",
             )
             return
 
@@ -1867,7 +2015,7 @@ def main() -> None:
         with ctrl1:
             cmp_mode = st.selectbox(
                 "Vergleichsebene",
-                options=["Videos & Hashtags", "YouTube-Kanäle", "Plattformen"],
+                options=["Kanäle, Subreddits & Hashtags", "Videos & Reddit-Posts", "Plattformen"],
                 index=0,
                 key="cmp_entity_mode",
             )
@@ -1915,7 +2063,7 @@ def main() -> None:
             st.info(
                 "Wähle oben mindestens **2 Ziele** aus, um einen aussagekräftigen Direktvergleich darzustellen."
                 + (
-                    " (Aktuell ist erst 1 Eintrag auf dieser Ebene vorhanden — scanne ein weiteres Ziel oder wechsle auf «Videos & Hashtags».)"
+                    " (Aktuell ist erst 1 Eintrag auf dieser Ebene vorhanden — scanne ein weiteres Ziel oder wechsle die Vergleichsebene.)"
                     if len(ordered_ids) < 2
                     else ""
                 )
@@ -2052,7 +2200,7 @@ def main() -> None:
                 else:
                     render_empty_state(
                         title="Keine öffentlichen Länderangaben in den gewählten Zielen",
-                        subtitle="Wechsle oben auf «24h-Aktivität (UTC)», um die zeitlichen Aktivitätsmuster zu vergleichen.",
+                        subtitle="Reddit veröffentlicht keine Länderangaben pro Profil. Wechsle oben auf «24h-Aktivität (UTC)», um die zeitlichen Aktivitätsmuster zu vergleichen.",
                     )
             else:
                 fig_act = build_comparison_activity_figure(
@@ -2073,7 +2221,7 @@ def main() -> None:
         if not all_accounts:
             render_empty_state(
                 title="Keine Daten für die Ermittlung vorhanden",
-                subtitle="Wechsle zu «Quellen & System», um YouTube-Videos oder X-Hashtags zu analysieren.",
+                subtitle="Wechsle zu «Scans & Watchlist», um YouTube-Kanäle, X-Hashtags oder Reddit-Subreddits zu analysieren.",
             )
             return
 
@@ -2107,7 +2255,7 @@ def main() -> None:
                     options=[
                         "Bot-Score (absteigend)",
                         "Anzahl verdächtiger Kommentare",
-                        "Kanal / Video",
+                        "Quelle / Ziel",
                         "Neueste Aktivität",
                     ],
                     key="inv_acc_sort",
@@ -2115,7 +2263,7 @@ def main() -> None:
             with tb3:
                 acc_group = st.selectbox(
                     "Gruppierung",
-                    options=["Keine", "Bot-Typ", "Kanal / Video / Hashtag", "Land", "Plattform"],
+                    options=["Keine", "Bot-Typ", "Quelle / Ziel", "Land", "Plattform"],
                     key="inv_acc_group",
                 )
 
@@ -2161,7 +2309,7 @@ def main() -> None:
                     "Bot-Score",
                     "Bot-Typ",
                     "Verdächtige Posts",
-                    "Kanäle / Videos / Hashtags",
+                    "Quellen / Ziele",
                     "Alter (Tage)",
                     "Top-3-Indikatoren",
                 ]
@@ -2190,7 +2338,7 @@ def main() -> None:
                 else:
                     group_col = {
                         "Bot-Typ": "Bot-Typ",
-                        "Kanal / Video / Hashtag": "Kanäle / Videos / Hashtags",
+                        "Quelle / Ziel": "Quellen / Ziele",
                         "Land": "Land",
                         "Plattform": "Plattform",
                     }[acc_group]
@@ -2447,8 +2595,11 @@ def main() -> None:
                 if str(p["account_id"]) in member_id_set and str(p.get("target_context")) == camp_ctx
             ]
             edge_filter_opts = ["Alle", "Text-Cluster", "Sync-Burst"]
-            if str(selected_camp.get("platform") or "") == "youtube":
+            camp_plat = str(selected_camp.get("platform") or "")
+            if camp_plat == "youtube":
                 edge_filter_opts.append("YouTube-Antwortkette")
+            elif camp_plat == "reddit":
+                edge_filter_opts.append("Reddit-Antwortkette")
 
             ef_lbl, ef_ctrl = st.columns([1.2, 3.2])
             with ef_lbl:
@@ -2484,7 +2635,7 @@ def main() -> None:
             total_edges = int(coord_sig.get("edge_count") or sum(edge_counts.values()))
             cluster_edges = int(edge_breakdown.get("shared_text_cluster", edge_counts.get("shared_text_cluster", 0)))
             burst_edges = int(edge_breakdown.get("sync_burst", edge_counts.get("sync_burst", 0)))
-            reply_edges = int(edge_breakdown.get("youtube_reply_chain", edge_counts.get("youtube_reply_chain", 0)))
+            reply_edges = int(edge_breakdown.get("youtube_reply_chain", edge_counts.get("youtube_reply_chain", 0))) + int(edge_breakdown.get("reddit_reply_chain", edge_counts.get("reddit_reply_chain", 0)))
             summary_rows = [
                 ("Kanten gesamt", str(total_edges)),
                 ("Text-Cluster-Kanten", str(cluster_edges)),
@@ -2514,7 +2665,7 @@ def main() -> None:
     else:
         render_header_bar(
             title="Scans & Watchlist",
-            subtitle="YouTube-Kanäle oder X-Hashtags scannen, gespeicherte Watchlist steuern und Neon-Datenbank verwalten.",
+            subtitle="YouTube-Kanäle, X-Hashtags oder Reddit-Subreddits scannen, gespeicherte Watchlist steuern und Neon-Datenbank verwalten.",
             context_pills=[
                 f"Watchlist: {len(watchlist_items)} ({active_wl_count} aktiv)",
                 f"Neon: {len(all_accounts)} Acc / {len(all_posts)} Posts",
@@ -2527,7 +2678,7 @@ def main() -> None:
             badge="Dedupliziert",
         )
 
-        col_yt, col_x = st.columns(2)
+        col_yt, col_x, col_rd = st.columns(3)
 
         with col_yt:
             with st.container(border=True):
@@ -2671,7 +2822,7 @@ def main() -> None:
                 st.markdown("#### X-Hashtag-Auswahl")
                 x_tags_input = st.text_input(
                     "Ein oder mehrere kommagetrennte Hashtags",
-                    placeholder="z. B. #KI, #Wahl2026, #Bitcoin",
+                    placeholder="z. B. #Thema1, #Thema2",
                     key="x_tags_input",
                 )
                 x_max_tweets = int(
@@ -2731,11 +2882,88 @@ def main() -> None:
                         except Exception as exc:
                             st.error(f"Watchlist-Speicherung fehlgeschlagen: {exc}")
 
+        with col_rd:
+            with st.container(border=True):
+                st.markdown("#### Reddit-Subreddit & Thread")
+                rd_target_input = st.text_input(
+                    "Subreddit(s) oder Thread-URL (kommagetrennt)",
+                    placeholder="z. B. r/Subreddit oder Thread-URL",
+                    key="rd_target_input",
+                )
+                rd_c1, rd_c2 = st.columns(2)
+                with rd_c1:
+                    rd_max_comments = int(
+                        st.number_input("Max. Kommentare", min_value=10, max_value=200, value=50, step=10, key="rd_max_comments")
+                    )
+                with rd_c2:
+                    rd_max_posts = int(
+                        st.number_input("Threads/Subreddit", min_value=1, max_value=10, value=3, step=1, key="rd_max_posts")
+                    )
+                render_html(_render_reddit_source_status())
+
+                rd_b1, rd_b2 = st.columns(2)
+                with rd_b1:
+                    run_rd_now = st.button("Sofort analysieren", width="stretch", type="primary", key="run_rd_now")
+                with rd_b2:
+                    save_rd_watchlist = st.button("Zur Watchlist hinzufügen", width="stretch", key="save_rd_wl")
+
+                if run_rd_now:
+                    targets = [t.strip() for t in rd_target_input.split(",") if t.strip()]
+                    if not targets:
+                        st.warning("Bitte gib mindestens ein Subreddit (z. B. r/Subreddit) oder eine Thread-URL ein.")
+                    else:
+                        progress = st.progress(0.0, text="Starte Reddit-Analyse...")
+                        logs = []
+                        success_cnt = 0
+                        for idx, tgt in enumerate(targets, start=1):
+                            progress.progress((idx - 1) / len(targets), text=f"Analysiere {tgt} ({idx}/{len(targets)})...")
+                            ok, log_out = run_live_pipeline(
+                                platform="reddit",
+                                target=tgt,
+                                max_items=rd_max_comments,
+                                max_videos=rd_max_posts,
+                            )
+                            logs.append(f"=== Reddit {tgt} ({'OK' if ok else 'FEHLER'}) ===\n{log_out}")
+                            if ok:
+                                success_cnt += 1
+                            progress.progress(idx / len(targets))
+
+                        st.cache_data.clear()
+                        if success_cnt == len(targets):
+                            st.success(f"{success_cnt}/{len(targets)} Reddit-Ziel(e) erfolgreich analysiert & in Neon gespeichert.")
+                        else:
+                            st.warning(f"{success_cnt}/{len(targets)} Reddit-Ziel(e) erfolgreich analysiert.")
+                        with st.expander("Ausgabeprotokoll anzeigen"):
+                            st.code("\n\n".join(logs), language="text")
+
+                if save_rd_watchlist:
+                    targets = [t.strip() for t in rd_target_input.split(",") if t.strip()]
+                    if not targets:
+                        st.warning("Bitte gib mindestens ein Subreddit oder eine Thread-URL ein.")
+                    else:
+                        try:
+                            with DatabaseClient() as db:
+                                for tgt in targets:
+                                    kind, val = parse_reddit_target(tgt)
+                                    canon = f"r/{val}" if kind == "subreddit" else f"reddit_post:{val}"
+                                    db.add_watchlist_item(
+                                        platform="reddit",
+                                        target_value=canon,
+                                        display_label=canon,
+                                        config={"max_items": rd_max_comments, "max_posts": rd_max_posts},
+                                        is_active=True,
+                                    )
+                            st.cache_data.clear()
+                            st.success(f"{len(targets)} Reddit-Ziel(e) zur Watchlist hinzugefügt.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Watchlist-Speicherung fehlgeschlagen: {exc}")
+
         # --- Gespeicherte Watchlist ---
         active_items = [w for w in watchlist_items if w.get("is_active")]
         render_section_header(
             "Gespeicherte Watchlist",
-            subtitle="Dauerhaft gespeicherte YouTube-Kanäle und X-Hashtags für wiederkehrende oder gezielte Einzel-Scans.",
+            subtitle="Dauerhaft gespeicherte YouTube-Kanäle, X-Hashtags und Reddit-Subreddits für wiederkehrende oder gezielte Einzel-Scans.",
             badge=f"{len(active_items)} aktiv / {len(watchlist_items)} gesamt",
         )
         wl_h1, wl_h2 = st.columns([3.5, 2.0])
@@ -2761,7 +2989,7 @@ def main() -> None:
                     platform=plat,
                     target=target_val,
                     max_items=int(cfg.get("max_items", 100)),
-                    max_videos=int(cfg.get("max_videos", 3)),
+                    max_videos=int(cfg.get("max_posts" if plat == "reddit" else "max_videos", 3)),
                     exclude_shorts=bool(cfg.get("exclude_shorts", False)),
                 )
                 scan_logs.append(f"=== [{plat}] {target_val} ({'OK' if ok else 'FEHLER'}) ===\n{log_out}")
@@ -2782,7 +3010,7 @@ def main() -> None:
         if not watchlist_items:
             render_empty_state(
                 title="Watchlist ist leer",
-                subtitle="Füge oben einen YouTube-Kanal oder X-Hashtag zur dauerhaften Watchlist hinzu.",
+                subtitle="Füge oben einen YouTube-Kanal, ein Reddit-Subreddit oder einen X-Hashtag zur dauerhaften Watchlist hinzu.",
             )
         else:
             h1, h2, h3, h4, h5, h6 = st.columns([0.9, 2.3, 2.0, 1.9, 1.35, 1.45])
@@ -2803,6 +3031,8 @@ def main() -> None:
                     cfg_parts.append(f"Videos: {cfg.get('max_videos', 3)}")
                     if cfg.get("exclude_shorts"):
                         cfg_parts.append("Ohne Shorts")
+                elif plat == "reddit":
+                    cfg_parts.append(f"Threads: {cfg.get('max_posts', 3)}")
                 cfg_parts.append(f"Max: {cfg.get('max_items', 100)}")
 
                 clean_target_lbl, target_url = _clean_watchlist_display(
@@ -2813,7 +3043,7 @@ def main() -> None:
                 with r1:
                     render_html(render_platform_tag(plat))
                 with r2:
-                    if target_url and plat == "youtube":
+                    if target_url and plat in ("youtube", "reddit"):
                         render_html(
                             f'<a class="bd-ev-link mono" style="font-size:0.86rem;" href="{html.escape(target_url, quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(clean_target_lbl)} ↗</a>'
                         )
@@ -2847,7 +3077,7 @@ def main() -> None:
                                     platform=plat,
                                     target=str(item["target_value"]),
                                     max_items=int(cfg.get("max_items", 100)),
-                                    max_videos=int(cfg.get("max_videos", 3)),
+                                    max_videos=int(cfg.get("max_posts" if plat == "reddit" else "max_videos", 3)),
                                     exclude_shorts=bool(cfg.get("exclude_shorts", False)),
                                 )
                             if ok:
@@ -2929,7 +3159,7 @@ def main() -> None:
                 t_col1, t_col2 = st.columns([3.5, 1.5])
                 with t_col1:
                     del_ctx = st.selectbox(
-                        "Oder einzelnes Ziel (Video / Hashtag) gezielt entfernen",
+                        "Oder einzelnes Ziel (Video / Post / Subreddit / Hashtag) gezielt entfernen",
                         options=sorted(context_labels.keys()),
                         format_func=lambda c: context_labels.get(c, c),
                         key="delete_single_target_select",

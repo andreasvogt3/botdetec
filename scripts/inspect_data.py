@@ -272,11 +272,55 @@ def _make_safe_console(width: int = 120) -> Console:
     return Console(width=width, legacy_windows=False)
 
 
+def _inspect_reddit(console: Console, file_path: Path, data: Mapping[str, Any]) -> None:
+    """Render Rich inspection output for a Reddit raw JSON export."""
+    comments: list[dict[str, Any]] = list(data.get("comments", []))
+    users: dict[str, dict[str, Any]] = dict(data.get("users", {}))
+
+    reply_count = sum(1 for c in comments if c.get("is_reply"))
+    url_count = sum(1 for c in comments if c.get("urls"))
+    unique_authors = {c.get("author_id") for c in comments if c.get("author_id")}
+    default_avatar_users = sum(1 for u in users.values() if u.get("is_default_avatar"))
+
+    summary_table = Table(title="Datensatz-Übersicht (Reddit)", show_header=True, header_style="bold cyan")
+    summary_table.add_column("Metrik", style="bold")
+    summary_table.add_column("Wert", justify="right")
+    summary_table.add_row("Datei", _format_value(file_path))
+    summary_table.add_row("Subreddit", f"r/{_format_value(data.get('subreddit'))}")
+    summary_table.add_row("Ziel", f"{_format_value(data.get('target_kind'))}:{_format_value(data.get('target_value'))}")
+    summary_table.add_row("Datenquelle", _format_value(data.get("source")))
+    summary_table.add_row("Abgerufen am (UTC)", _format_value(data.get("fetched_at")))
+    summary_table.add_row("Kommentare gesamt", str(len(comments)))
+    summary_table.add_row("Antworten (Replies)", str(reply_count))
+    summary_table.add_row("Kommentare mit URLs", str(url_count))
+    summary_table.add_row("Einzigartige User", str(len(unique_authors)))
+    summary_table.add_row("User-Profile abgerufen", str(len(users)))
+    summary_table.add_row("Default-Avatar", str(default_avatar_users))
+    console.print(summary_table)
+
+    for idx, c in enumerate(comments[:3], start=1):
+        aid = c.get("author_id")
+        u = users.get(str(aid), {}) if aid else {}
+        text = (c.get("text") or "").strip()
+        preview = escape(text if len(text) <= 260 else f"{text[:257]}...")
+        body = (
+            f"[bold]Comment-ID:[/bold] {_format_value(c.get('comment_id'))}  |  "
+            f"[bold]Score:[/bold] {_format_value(c.get('score'))}  |  "
+            f"[bold]Reply:[/bold] {_format_value(c.get('is_reply'))}\n"
+            f"[bold]Erstellt:[/bold] {_format_value(c.get('created_at'))}\n"
+            f"[bold]Text:[/bold] {preview}\n\n"
+            f"[bold cyan]User:[/bold cyan] u/{_format_value(u.get('username'))} | "
+            f"Karma (Link/Komm): {_format_value(u.get('link_karma'))}/{_format_value(u.get('comment_karma'))} | "
+            f"Erstellt: {_format_value(u.get('created_at'))}"
+        )
+        console.print(Panel(body, title=f"Beispiel #{idx}", border_style="green"))
+
+
 def inspect_raw_file(file_path: Path) -> None:
-    """Auto-detect YouTube or X raw JSON export and display a Rich summary.
+    """Auto-detect YouTube, X, or Reddit raw JSON export and display a Rich summary.
 
     Args:
-        file_path: Path to a raw JSON export (``youtube_*.json`` or ``x_*.json``)
+        file_path: Path to a raw JSON export (``youtube_*.json``, ``x_*.json``, or ``reddit_*.json``)
             under ``data/raw/``.
     """
     console = _make_safe_console(width=120)
@@ -286,13 +330,15 @@ def inspect_raw_file(file_path: Path) -> None:
 
     data = json.loads(file_path.read_text(encoding="utf-8"))
 
-    if "tweets" in data or file_path.name.startswith("x_"):
+    if data.get("platform") == "reddit" or file_path.name.startswith("reddit_"):
+        _inspect_reddit(console, file_path, data)
+    elif "tweets" in data or file_path.name.startswith("x_"):
         _inspect_x(console, file_path, data)
     elif "comments" in data or file_path.name.startswith("youtube_"):
         _inspect_youtube(console, file_path, data)
     else:
         raise ValueError(
-            f"Unrecognized raw export schema in '{file_path}'. Expected YouTube ('comments') or X ('tweets') data."
+            f"Unrecognized raw export schema in '{file_path}'. Expected YouTube, X, or Reddit data."
         )
 
 
