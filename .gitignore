@@ -1,0 +1,9 @@
+.neon
+.env
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/raw/*
+!data/raw/.gitkeep
