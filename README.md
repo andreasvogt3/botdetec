@@ -18,7 +18,7 @@
 4. [Konfiguration (.env)](#konfiguration-env)
 5. [Dashboard-Anleitung (5 Arbeitsbereiche)](#dashboard-anleitung-5-arbeitsbereiche)
 6. [CLI-Referenz (Kommandozeile)](#cli-referenz-kommandozeile)
-7. [Methodik: Scoring, False-Positive- & Duplikat-Schutz](#methodik-scoring-false-positive---duplikat-schutz)
+7. [Methodik: Bot-Score-Vergabe, False-Positive- & Duplikat-Schutz](#methodik-bot-score-vergabe-false-positive---duplikat-schutz)
 
 ---
 
@@ -262,13 +262,100 @@ python3 main.py clear-db --yes --target "video:<VIDEO_ID>"
 
 ---
 
-## Methodik: Scoring, False-Positive- & Duplikat-Schutz
+## Methodik: Bot-Score-Vergabe, False-Positive- & Duplikat-Schutz
 
-- **Strenger Multi-Signal-False-Positive-Schutz:** Ein einzelnes schwaches oder isoliertes Merkmal (z. B. ein junger Account, ein auto-generiertes Reddit-Handle, Ironie, scharfe Gegenrede oder ein einzelnes Sonderzeichen) führt niemals zu einem hohen Bot-Score:
-  - `0` starke Signale → Deckel bei **20**
-  - `1` starkes Signal → Deckel bei **35**
-  - `2` starke Signale → Deckel bei **64**
-  - `>= 3` starke Signale → bis **100** (zusätzliche Dämpfung für etablierte, organische Accounts sowie langjährige Reddit-Nutzer mit hohem Karma bzw. Moderatoren)
+Jeder Account erhält einen kalibrierten **Bot-Score zwischen `0` und `100`**, der im Dashboard (Arbeitsbereich *Ermittlung → Explainable-AI-Dossier*) für jeden einzelnen Account transparent aufgeschlüsselt wird.
+
+### 1. Ablauf der Score-Berechnung (4 Stufen)
+
+1. **Indikator-Prüfung & Roh-Score:** Alle ausgelösten Profil-, Inhalts-, NLP- und Koordinations-Signale (siehe Tabellen unten) werden zu einem Roh-Score aufsummiert (`raw_score = Summe der Gewichte`). Jedes Signal ist dabei klar als **Stark** oder **Schwach** klassifiziert.
+2. **Dämpfung etablierter, organischer Accounts (`× 0,35`):** Hat ein Account höchstens **1 starkes Signal** und **keinerlei Hochrisiko-Merkmale** (keine verdächtige URL/Scam-CTA, kein numerisches Bot-Handle, kein auffälliges Follower-Verhältnis, kein Sync-Burst, Hashtag-Hijacking `< 0,45`), wird der Roh-Score mit **`0,35`** multipliziert, sobald eine der beiden Bedingungen zutrifft:
+   - Account-Alter `>= 365` Tage ohne Default-Avatar, **oder**
+   - etablierter Reddit-Account (Subreddit-Moderator **oder** `>= 180` Tage alt mit `>= 500` Comment-Karma).
+3. **Strenger Multi-Signal-False-Positive-Deckel:** Kein einzelnes isoliertes Merkmal (z. B. ein neuer Account, Ironie, scharfe Gegenrede oder fehlende YouTube-Uploads) kann allein einen hohen Bot-Score auslösen. Der finale Score wird anhand der Anzahl **starker** Signale gedeckelt (`final_score = min(raw_score, Deckel)`, begrenzt auf `0–100`):
+
+| Anzahl starker Signale | Maximal möglicher Bot-Score | Wirkung |
+| :---: | :---: | :--- |
+| **0** | **20** | Bleibt immer im unauffälligen Bereich (`< 40`) |
+| **1** | **35** | Bleibt unterhalb der Verdachtsschwelle (`< 40`) |
+| **2** | **64** | Maximal mittleres Risiko (`40–69`), niemals Hochrisiko (`>= 70`) |
+| **>= 3** | **100** | Voller Risiko-Bereich ab `70` freigeschaltet |
+
+4. **Risikostufen im Dashboard:**
+   - **`< 40`** (Petrol/Grün): Unauffällig
+   - **`40 – 69`** (Orange): Mittleres Risiko / Auffällig
+   - **`>= 70`** (Rot): Hohes Risiko / Bot-Verdacht
+
+---
+
+### 2. Alle Scoring-Indikatoren & Punktwerte im Detail
+
+#### Plattformübergreifende Signale (YouTube, X & Reddit)
+
+| Indikator-Key | Punkte | Stärke | Auslöse-Bedingung |
+| :--- | :---: | :---: | :--- |
+| `suspicious_url_or_scam_cta` | **+22** | Stark | Verdächtige TLD (`.xyz`, `.top`, `.click`, `.vip`, `.icu`, …), URL-Shortener (`bit.ly`, `tinyurl.com`, …), Scam-URL-Keywords (`airdrop`, `claim`, `usdt`, `wallet`, `giveaway`, …) oder typische Scam-CTAs (z. B. Wallet-Connect, Instant-Payout, WhatsApp-/Telegram-Kontaktdaten) |
+| `very_young_account` | **+18** | Stark | Account-Alter `< 14` Tage *(alternativ zu `young_account`)* |
+| `text_cluster_coordination` | **+18** | Stark | Mindestens 2 verschiedene Accounts posten semantisch nahezu identische / Spintax-Texte (DBSCAN auf MiniLM-Embeddings mit Kosinus-Distanz `eps = 0,22`, `min_samples = 2`) |
+| `scam_reply_chain` | **+16** | Stark | Teilnahme an einer YouTube- oder Reddit-Antwortkette, in der verdächtige URLs, Scam-CTAs oder Unicode-Obfuskation auftreten |
+| `unicode_obfuscation` | **+15** | Stark | Unsichtbare Zero-Width-Zeichen innerhalb von Wörtern, `>= 3` mathematische Zierzeichen (Fancy-Font) oder gemischte Schriftsysteme (z. B. Latein + Kyrillisch) im selben Wort — **ausdrücklich ohne** Fehlalarme bei Emojis (ZWJ) oder rein kyrillischen Texten |
+| `numeric_handle` | **+14** | Stark | Typisches Bot-Präfix mit Ziffern (`user_`, `crypto_`, `wallet_`, `trader_`, …), `>= 5` angehängte Ziffern, `>= 4` angehängte Ziffern bei `>= 30 %` Ziffernanteil oder `>= 6` Ziffern bei `>= 45 %` Ziffernanteil |
+| `temporal_sync_burst` | **+14** | Stark | Zeitlich synchrones Posten innerhalb von `<= 60` Sekunden mit `>= 2` anderen Accounts im selben Text-Cluster, mit `>= 2` gemeinsamen Hashtags, beidseitigen Scam-URLs/CTAs oder im selben Antwort-Thread |
+| `young_account` | **+10** | Stark | Account-Alter `14` bis `< 30` Tage *(greift nur, wenn `very_young_account` nicht aktiv ist)* |
+
+#### X-spezifische Signale
+
+| Indikator-Key | Punkte | Stärke | Auslöse-Bedingung |
+| :--- | :---: | :---: | :--- |
+| `hashtag_hijacking` | **+18** | Stark | Semantischer Hashtag-Hijacking-Score `>= 0,50` (geringe Ähnlichkeit zwischen Text und Ziel-Hashtag kombiniert mit hoher thematischer Streuung der Hashtags) |
+| `suspicious_follow_ratio` | **+16** | Stark | `following >= 200` und Verhältnis `followers / following < 0,05` |
+| `default_avatar` | **+14** | Stark | Standard-Profilbild (Default-Avatar) auf X aktiv |
+| `moderate_hashtag_hijacking` | **+10** | Stark | Hijacking-Score `0,35` bis `< 0,50` bei gleichzeitig `>= 4` Hashtags *(nur wenn `hashtag_hijacking` nicht greift)* |
+| `hashtag_stuffing` | **+10** | Stark | `>= 5` Hashtags in einem Post bei semantischer Heterogenität `>= 0,45` |
+
+#### YouTube-spezifische Signale
+
+> Alle reinen YouTube-Kanal-Signale sind bewusst **Schwach** gewichtet, da die große Mehrheit echter Zuschauer keine eigenen Videos hochlädt.
+
+| Indikator-Key | Punkte | Stärke | Auslöse-Bedingung |
+| :--- | :---: | :---: | :--- |
+| `yt_burner_channel` | **+12** | Schwach | Kanal `< 60` Tage alt, `0` eigene Videos und versteckte oder `<= 5` Abonnenten |
+| `yt_zero_videos_hidden_subs` | **+10** | Schwach | `0` eigene Videos und versteckte Abonnentenzahl *(alternativ zu `yt_burner_channel`)* |
+| `yt_zero_videos_only` | **+4** | Schwach | `0` eigene Videos *(alternativ zu den beiden oberen Signalen)* |
+
+#### Reddit-spezifische Signale
+
+| Indikator-Key | Punkte | Stärke | Auslöse-Bedingung |
+| :--- | :---: | :---: | :--- |
+| `reddit_low_karma_new` | **+16** | Stark | Account `< 30` Tage alt mit minimalem/negativem Gesamt-Karma (`<= 10`) |
+| `reddit_sleeper_account` | **+12** | Schwach | Möglicher Sleeper-Account (`>= 180` Tage alt, aber `<= 25` Gesamt-Karma) *(alternativ zu `reddit_low_karma_new`)* |
+| `reddit_auto_handle` | **+10** | Schwach | Auto-generiertes Reddit-Standard-Handle (`Wort-Wort-1234`) — **entfällt** für etablierte Nutzer (`>= 180` Tage & `>= 500` Comment-Karma oder Moderator) |
+| `default_avatar` | **+8** | Schwach | Standard-Snoo-Avatar — **entfällt** ebenfalls für etablierte Reddit-Nutzer |
+
+---
+
+### 3. Zuordnung der 5 Bot-Typen
+
+Ein Account wird erst als Bot-Typ klassifiziert, wenn **`Bot-Score >= 45`** **und** mindestens **`2` starke Signale** vorliegen (andernfalls immer **`Unauffällig`**). Die Zuweisung erfolgt in fester Prioritätsreihenfolge:
+
+1. **`Krypto/Phishing-Spam`** — Scam-CTA erkannt **oder** verdächtige URL in Kombination mit Hashtag-Hijacking (`>= 0,45`) bzw. einer Scam-Antwortkette.
+2. **`Klick-Bait/Malware`** — Verdächtige URL, Unicode-Obfuskation oder Teilnahme an einer Scam-Antwortkette.
+3. **`Koordinierte Kampagne / Astroturfing`** — Mitglied eines Multi-Account-Text-Clusters (mit oder ohne zeitlichen Sync-Burst).
+4. **`Engagement-Farming`** — Auffälliges Follower/Following-Verhältnis oder zeitlicher Sync-Burst.
+5. **`Unauffällig`** — Alle übrigen Accounts unterhalb der Schwelle.
+
+---
+
+### 4. Rechenbeispiele
+
+- **Regulärer Zuschauer (YouTube):** 3 Jahre alter Account, eigenes Profilbild, 0 eigene Videos, sachlicher Kommentar → `+4` (`yt_zero_videos_only`, Schwach), `0` starke Signale → organische Dämpfung `4 × 0,35` = **`1,4` (`Unauffällig`)**.
+- **Neuer, aber harmloser Nutzer (Reddit):** 5 Tage altes Konto (`+18`), auto-generiertes Handle (`+10`), Standard-Avatar (`+8`), aber normales Karma und normaler Kommentar → `1` starkes Signal, Roh-Score `36` → Multi-Signal-Deckel greift bei `35` → **`35,0` (`Unauffällig`)**.
+- **Koordinierter Spam-Bot:** 2 Tage alt (`+18`), numerisches Handle (`+14`), Scam-URL (`+22`), DBSCAN-Text-Cluster (`+18`), Sync-Burst (`+14`) → `5` starke Signale, kein Deckel, Roh-Score `86` → **`86,0` (`Krypto/Phishing-Spam`)**.
+
+---
+
+### 5. Duplikat-Schutz & Datensparsamkeit
+
 - **Automatischer Duplikat-Schutz in Neon:**
   - `accounts` und `posts` nutzen `PRIMARY KEY` + `UNIQUE (platform, platform_*_id)` mit atomarem `ON CONFLICT DO UPDATE` (Upsert).
   - `campaigns` werden pro analysiertem `target_context` transaktional ersetzt.
