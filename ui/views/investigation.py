@@ -1,0 +1,357 @@
+"""Workspace 3: Investigation — Master-Detail Account Dossier and Suspicious Posts Feed."""
+
+from __future__ import annotations
+
+import html
+from urllib.parse import quote
+
+import streamlit as st
+
+from ui.dashboard_data import (
+    INVESTIGATION_MODE_ACCOUNTS,
+    INVESTIGATION_MODE_POSTS,
+    build_export_csv,
+    build_export_json,
+    build_suspicious_posts_dataframe,
+    sort_accounts_dataframe,
+)
+from ui.dossier import render_account_dossier
+from ui.sidebar import DashboardData, FilterState, ScopedData
+from ui.theme import render_empty_state, render_evidence_card, render_header_bar
+
+_ACCOUNT_TABLE_COLS: list[str] = [
+    "Handle",
+    "Plattform",
+    "Land",
+    "Bot-Score",
+    "Bot-Typ",
+    "Verdächtige Posts",
+    "Quellen / Ziele",
+    "Alter (Tage)",
+    "Top-3-Indikatoren",
+]
+
+_GROUP_COL_MAP: dict[str, str] = {
+    "Bot-Typ": "Bot-Typ",
+    "Quelle / Ziel": "Quellen / Ziele",
+    "Land": "Land",
+    "Plattform": "Plattform",
+}
+
+_EVIDENCE_CARD_LIMIT = 40
+
+
+def _render_accounts_master_detail(
+    data: DashboardData,
+    filters: FilterState,
+    scoped: ScopedData,
+) -> None:
+    """Render Mode A: filterable suspicious accounts table linked to inline XAI Dossier."""
+    thresh_col, sort_col, group_col, csv_col, json_col = st.columns([2.0, 2.0, 1.8, 1.1, 1.1])
+    with thresh_col:
+        acc_threshold = st.slider(
+            "Schwellenwert (Bot-Score)",
+            min_value=0,
+            max_value=100,
+            value=0 if filters.min_score > 0 else 50,
+            step=5,
+            key="inv_acc_threshold",
+            help="Setze auf 0, um auch unauffällige Accounts im Dossier zu prüfen.",
+        )
+    with sort_col:
+        acc_sort = st.selectbox(
+            "Sortierung",
+            options=[
+                "Bot-Score (absteigend)",
+                "Anzahl verdächtiger Kommentare",
+                "Quelle / Ziel",
+                "Neueste Aktivität",
+            ],
+            key="inv_acc_sort",
+        )
+    with group_col:
+        acc_group = st.selectbox(
+            "Gruppierung",
+            options=["Keine", "Bot-Typ", "Quelle / Ziel", "Land", "Plattform"],
+            key="inv_acc_group",
+        )
+
+    view_df = (
+        scoped.accounts_df[scoped.accounts_df["Bot-Score"] >= float(acc_threshold)].copy()
+        if not scoped.accounts_df.empty and "Bot-Score" in scoped.accounts_df.columns
+        else scoped.accounts_df.copy()
+    )
+    view_df = sort_accounts_dataframe(view_df, sort_mode=acc_sort).reset_index(drop=True)
+    view_accounts = [
+        data.accounts_by_id[aid] for aid in view_df["account_id"].tolist() if aid in data.accounts_by_id
+    ]
+
+    with csv_col:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.download_button(
+            label="CSV",
+            data=build_export_csv(view_df),
+            file_name=f"botdetec_accounts_{scoped.timestamp_tag}.csv",
+            mime="text/csv",
+            width="stretch",
+            disabled=view_df.empty,
+        )
+    with json_col:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.download_button(
+            label="JSON",
+            data=build_export_json(view_accounts),
+            file_name=f"botdetec_accounts_{scoped.timestamp_tag}.json",
+            mime="application/json",
+            width="stretch",
+            disabled=not view_accounts,
+        )
+
+    if view_df.empty:
+        st.info(
+            f"Keine Accounts mit Bot-Score >= {acc_threshold} in der aktuellen Auswahl. "
+            "Regle den Schwellenwert links herunter, um alle Accounts anzuzeigen."
+        )
+        return
+
+    col_cfg = {
+        "Bot-Score": st.column_config.ProgressColumn(
+            "Bot-Score", min_value=0, max_value=100, format="%.1f"
+        ),
+        "Alter (Tage)": st.column_config.NumberColumn(format="%.1f"),
+    }
+
+    if acc_group == "Keine":
+        st.caption(
+            "Tipp: Klicke links auf eine Zeile, um direkt darunter das vollständige Explainable-AI-Dossier zu laden."
+        )
+        event = st.dataframe(
+            view_df[_ACCOUNT_TABLE_COLS],
+            width="stretch",
+            hide_index=True,
+            column_config=col_cfg,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="inv_accounts_table",
+        )
+        selected_rows = event.selection.rows if event and hasattr(event, "selection") else []
+        if selected_rows:
+            chosen_aid = str(view_df.iloc[selected_rows[0]]["account_id"])
+            st.session_state["dossier_account_id"] = chosen_aid
+    else:
+        group_col_name = _GROUP_COL_MAP[acc_group]
+        for group_val, group_df in view_df.groupby(group_col_name, sort=False):
+            with st.expander(
+                f"{group_val} — {len(group_df)} Accounts · Ø Score {group_df['Bot-Score'].mean():.1f}",
+                expanded=True,
+            ):
+                st.dataframe(
+                    group_df[_ACCOUNT_TABLE_COLS],
+                    width="stretch",
+                    hide_index=True,
+                    column_config=col_cfg,
+                )
+
+    # Master-Detail Dossier section compactly connected right below the table
+    selectable_aids = view_df["account_id"].tolist()
+    preselected = st.session_state.get("dossier_account_id")
+    if preselected and preselected in data.accounts_by_id and preselected not in selectable_aids:
+        selectable_aids = [preselected, *selectable_aids]
+    default_idx = selectable_aids.index(preselected) if preselected in selectable_aids else 0
+
+    st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+    label_col, select_col, link_col = st.columns([1.6, 3.2, 1.5])
+    with label_col:
+        st.markdown(
+            "<div style='padding-top: 0.42rem; font-weight: 600; color: #F8FAFC; font-size: 0.96rem;'>"
+            "Aktives Account-Dossier</div>",
+            unsafe_allow_html=True,
+        )
+    with select_col:
+        chosen_dossier_aid = st.selectbox(
+            "Aktives Account-Dossier",
+            options=selectable_aids,
+            index=default_idx,
+            format_func=lambda aid: (
+                f"[{data.accounts_by_id[aid]['platform'].upper()}] "
+                f"{data.accounts_by_id[aid].get('handle') or aid} — "
+                f"Score {float(data.accounts_by_id[aid].get('bot_score') or 0):.1f} "
+                f"({data.accounts_by_id[aid].get('bot_type')})"
+            ),
+            label_visibility="collapsed",
+            key="inv_dossier_select",
+        )
+        st.session_state["dossier_account_id"] = chosen_dossier_aid
+    with link_col:
+        st.markdown(
+            f"<div style='padding-top: 0.48rem; text-align: right; font-size: 0.76rem; color: #94A3B8;' class='mono'>"
+            f"Link: <code>?dossier={html.escape(quote(chosen_dossier_aid, safe=''))}</code></div>",
+            unsafe_allow_html=True,
+        )
+
+    render_account_dossier(
+        acc=data.accounts_by_id[chosen_dossier_aid],
+        account_posts=data.posts_by_account_all.get(chosen_dossier_aid, []),
+        context_labels=data.context_labels,
+        account_labels=data.account_labels,
+    )
+
+
+def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> None:
+    """Render Mode B: searchable Evidence Cards or compact table of suspicious posts."""
+    thresh_col, search_col, sort_col, layout_col, export_col = st.columns([1.8, 2.8, 1.8, 1.4, 1.2])
+    with thresh_col:
+        post_thresh = st.slider(
+            "Min. Account-Score",
+            min_value=0,
+            max_value=100,
+            value=50,
+            step=5,
+            key="ev_post_thresh",
+        )
+    with search_col:
+        search_q = st.text_input(
+            "Volltextsuche",
+            placeholder="Text, Handle, Land, Quelle, Signal...",
+            key="ev_post_search",
+        ).strip()
+    with sort_col:
+        post_sort = st.selectbox(
+            "Sortierung",
+            options=[
+                "Bot-Score (absteigend)",
+                "Neueste zuerst",
+                "Likes (absteigend)",
+                "Quelle",
+            ],
+            key="ev_post_sort",
+        )
+    with layout_col:
+        post_layout = st.selectbox(
+            "Darstellung",
+            options=["Evidence Cards", "Kompakte Tabelle"],
+            key="ev_post_layout",
+        )
+
+    susp_posts_df = build_suspicious_posts_dataframe(
+        posts=scoped.posts_by_selected_accounts,
+        accounts_by_id=data.accounts_by_id,
+        context_labels=data.context_labels,
+        score_threshold=float(post_thresh),
+    )
+
+    if search_q and not susp_posts_df.empty:
+        ql = search_q.lower()
+        mask = (
+            susp_posts_df["Text"].str.lower().str.contains(ql, regex=False)
+            | susp_posts_df["Autor"].str.lower().str.contains(ql, regex=False)
+            | susp_posts_df["Land"].str.lower().str.contains(ql, regex=False)
+            | susp_posts_df["Quelle"].str.lower().str.contains(ql, regex=False)
+            | susp_posts_df["Verdachtsgrund"].str.lower().str.contains(ql, regex=False)
+        )
+        susp_posts_df = susp_posts_df[mask]
+
+    if not susp_posts_df.empty:
+        if post_sort == "Neueste zuerst":
+            susp_posts_df = susp_posts_df.sort_values(by=["_published_ts", "Bot-Score"], ascending=[False, False])
+        elif post_sort == "Likes (absteigend)":
+            susp_posts_df = susp_posts_df.sort_values(by=["Likes", "Bot-Score"], ascending=[False, False])
+        elif post_sort == "Quelle":
+            susp_posts_df = susp_posts_df.sort_values(by=["Quelle", "Bot-Score"], ascending=[True, False])
+        else:
+            susp_posts_df = susp_posts_df.sort_values(by=["Bot-Score", "_published_ts"], ascending=[False, False])
+
+    with export_col:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.download_button(
+            label=f"CSV ({len(susp_posts_df)})",
+            data=build_export_csv(susp_posts_df) if not susp_posts_df.empty else b"",
+            file_name=f"botdetec_suspicious_posts_{scoped.timestamp_tag}.csv",
+            mime="text/csv",
+            width="stretch",
+            disabled=susp_posts_df.empty,
+        )
+
+    if susp_posts_df.empty:
+        st.info("Keine verdächtigen Kommentare oder Posts für die aktuellen Filter gefunden.")
+    elif post_layout == "Kompakte Tabelle":
+        st.dataframe(
+            susp_posts_df[
+                [
+                    "Plattform",
+                    "Autor",
+                    "Land",
+                    "Bot-Score",
+                    "Quelle",
+                    "Verdachtsgrund",
+                    "Text",
+                    "Veröffentlicht",
+                    "Likes",
+                    "Link",
+                ]
+            ],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Bot-Score": st.column_config.ProgressColumn(
+                    "Bot-Score", min_value=0, max_value=100, format="%.1f"
+                ),
+                "Link": st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗"),
+            },
+        )
+    else:
+        st.caption(f"Zeige {min(len(susp_posts_df), _EVIDENCE_CARD_LIMIT)} von {len(susp_posts_df)} verdächtigen Posts")
+        for _, row in susp_posts_df.head(_EVIDENCE_CARD_LIMIT).iterrows():
+            render_evidence_card(
+                author=str(row["Autor"]),
+                platform=str(row["Plattform"]),
+                score=float(row["Bot-Score"]),
+                bot_type=str(row["Bot-Typ"]),
+                source=str(row["Quelle"]),
+                published_at=str(row["Veröffentlicht"]),
+                likes=int(row["Likes"]),
+                text=str(row["Text"]),
+                reasons_chips=(
+                    list(row["_chips"])
+                    if isinstance(row["_chips"], list)
+                    else [str(row["Verdachtsgrund"])]
+                ),
+                url=str(row["Link"]) or None,
+                country_label=str(row.get("Land") or ""),
+            )
+
+
+def render_investigation_workspace(
+    data: DashboardData,
+    filters: FilterState,
+    scoped: ScopedData,
+) -> None:
+    """Render Workspace 3: Investigation (Accounts/Dossier + Suspicious Posts)."""
+    render_header_bar(
+        title="Ermittlung",
+        subtitle="Accounts nach Risiko filtern, per Zeilenklick sofort im Explainable-AI-Dossier prüfen oder verdächtige Kommentare durchsuchen.",
+        context_pills=scoped.active_pills,
+    )
+
+    if not data.accounts:
+        render_empty_state(
+            title="Keine Daten für die Ermittlung vorhanden",
+            subtitle="Wechsle zu «Scans & Watchlist», um YouTube-Kanäle, X-Hashtags oder Reddit-Subreddits zu analysieren.",
+        )
+        return
+
+    default_mode = st.session_state.get("investigation_mode", INVESTIGATION_MODE_ACCOUNTS)
+    mode_options = [INVESTIGATION_MODE_ACCOUNTS, INVESTIGATION_MODE_POSTS]
+    inv_mode = st.radio(
+        "Ansicht",
+        options=mode_options,
+        index=mode_options.index(default_mode) if default_mode in mode_options else 0,
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    st.session_state["investigation_mode"] = inv_mode
+
+    if inv_mode == INVESTIGATION_MODE_ACCOUNTS:
+        _render_accounts_master_detail(data, filters, scoped)
+    else:
+        _render_suspicious_posts_feed(data, scoped)

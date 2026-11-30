@@ -10,11 +10,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
-from dotenv import load_dotenv
+from core.env import PROJECT_ROOT, load_project_env
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SESSION_FILE = "data/x_session.json"
 VALID_X_SOURCES = ("auto", "api", "playwright", "sample")
 
@@ -42,14 +40,9 @@ class XSourceStatus:
         return SOURCE_LABELS.get(self.resolved, self.resolved)
 
 
-def _load_env() -> None:
-    load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-    load_dotenv()
-
-
-def resolve_session_file(session_file: Optional[str | Path] = None) -> Path:
+def resolve_session_file(session_file: str | Path | None = None) -> Path:
     """Return the absolute session file path (relative paths resolve against the project root)."""
-    _load_env()
+    load_project_env()
     raw = str(session_file or os.getenv("X_SESSION_FILE") or DEFAULT_SESSION_FILE).strip()
     path = Path(raw).expanduser()
     if not path.is_absolute():
@@ -57,7 +50,7 @@ def resolve_session_file(session_file: Optional[str | Path] = None) -> Path:
     return path
 
 
-def normalize_source(source: Optional[str]) -> str:
+def normalize_source(source: str | None) -> str:
     """Validate an ``X_DATA_SOURCE`` value; unknown/empty values map to ``auto``."""
     value = (source or "").strip().lower()
     if not value:
@@ -70,15 +63,15 @@ def normalize_source(source: Optional[str]) -> str:
 
 
 def resolve_x_source(
-    source: Optional[str] = None,
-    session_file: Optional[str | Path] = None,
+    source: str | None = None,
+    session_file: str | Path | None = None,
 ) -> XSourceStatus:
     """Resolve which X data source will be used.
 
     Fallback chain for ``auto``: ``X_BEARER_TOKEN`` -> Playwright session file -> sample data.
     Explicit values (``api``, ``playwright``, ``sample``) are returned unchanged.
     """
-    _load_env()
+    load_project_env()
     requested = normalize_source(source if source is not None else os.getenv("X_DATA_SOURCE"))
     session_path = resolve_session_file(session_file)
     has_token = bool((os.getenv("X_BEARER_TOKEN") or "").strip())

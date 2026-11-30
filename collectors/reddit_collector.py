@@ -7,6 +7,7 @@ optional networking clients at dashboard startup.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 import re
@@ -16,29 +17,78 @@ import urllib.parse
 import urllib.request
 import zlib
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
-
-from dotenv import load_dotenv
+from typing import Any
 
 from collectors.reddit_source import (
     DEFAULT_USER_AGENT,
-    PROJECT_ROOT,
     parse_reddit_target,
     resolve_reddit_source,
 )
+from core.env import RAW_DATA_DIR, load_project_env, write_json_export
+from core.text import safe_filename_tag as _safe_filename_part
 
-RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
+logger = logging.getLogger(__name__)
+
 _URL_RE = re.compile(r"https?://[^\s\)\]>\"']+", re.IGNORECASE)
-_DEFAULT_SNOO_MARKERS = ("snoovatar", "avatar_default", "default_avatar", "styles.redditmedia.com")
+_REDDIT_USER_PREFIX_RE = re.compile(r"^u/", re.IGNORECASE)
+_BASE36_USER_ID_RE = re.compile(r"^[a-z0-9]{4,16}$", re.IGNORECASE)
+
+_IGNORED_AUTHORS = frozenset({"[deleted]", "AutoModerator"})
+_REMOVED_BODIES = frozenset({"[deleted]", "[removed]"})
+
+# Static sample-fallback user & content pools
+_SAMPLE_NORMAL_USERS: tuple[tuple[str, int, int, int, bool, bool, str], ...] = (
+    ("KaffeeUndCode", 2450, 9820, 1850, False, True, "Softwareentwickler & Hobbykoch."),
+    ("Nordlicht_HH", 890, 4310, 1420, False, True, "Aus dem Norden. Politik, Bahn, Technik."),
+    ("Dr_Lesezeichen", 3120, 15400, 2680, True, True, "Wissenschaft & Medienkompetenz."),
+    ("RadwegPlaner", 410, 2890, 1190, False, True, "Verkehrswende & Stadtplanung."),
+    ("AlpenWanderer88", 620, 3450, 1640, False, True, ""),
+    ("DatenschutzNerd", 1540, 7210, 2110, False, True, "Open Source, Linux, Privacy."),
+    ("AlltagsPhysik", 780, 5120, 1340, False, True, "Erkläre gerne komplizierte Dinge einfach."),
+    ("MittelstandPM", 340, 1980, 980, False, True, ""),
+)
+
+_SAMPLE_IRONY_USERS: tuple[tuple[str, int, int, int, bool, bool, str], ...] = (
+    ("SarkasmusDetektor", 1920, 12300, 2240, False, True, "Kein /s nötig."),
+    ("ZynischerRealist", 540, 6480, 1790, False, True, "Kritische Einordnung seit 2019."),
+    ("BuerokratieFan", 1180, 8920, 1510, False, True, "Faxgerät läuft noch."),
+    ("Gegenwind_DE", 430, 3910, 1120, False, True, "Immer skeptisch bleiben."),
+)
+
+# Realistic Reddit bot archetypes: auto-generated Word-Word-1234 handles, low karma, young/sleeper
+_SAMPLE_BOT_TEMPLATES: tuple[tuple[str, int, int, int, bool, bool, str], ...] = (
+    ("Silent-Signal-", 1, -2, 3, False, False, ""),
+    ("Rapid_Drop_", 0, 1, 2, False, False, "DM for exclusive crypto signals"),
+    ("Lucky-Vault-", 2, 0, 5, False, False, ""),
+    ("Calm_Trader_", 1, 3, 240, False, False, ""),  # Sleeper account
+    ("Fast-Claim-", 0, -4, 1, False, False, "Verified Airdrop Alerts"),
+    ("Auto_Mint_", 3, 2, 4, False, False, ""),
+)
+
+_SAMPLE_IRONY_TEXTS: tuple[str, ...] = (
+    "Klar, das lösen wir bestimmt einfach mit noch einem Arbeitskreis und drei neuen Formularen per Fax. Funktioniert seit 1998 tadellos.",
+    "Unpopuläre Meinung: Bevor wir alle sechs Monate die nächste Sau durchs Dorf treiben, könnten wir vielleicht erstmal die Grundlagen reparieren.",
+    "Ich warte schon auf den Moment, in dem das als 'historischer Durchbruch' verkauft wird, obwohl sich am Ende genau gar nichts ändert.",
+    "Widerspruch zu dem Hype-Kommentar oben: Kritische Nachfragen sind keine Panikmache, sondern genau das, wofür solche Threads da sind.",
+)
+
+_SAMPLE_BOT_SPAM_TEXTS: tuple[str, ...] = (
+    "🚀 Instant crypto bonus live right now! Verified payout for new wallets 👉 https://claim-airdrop-bonus.xyz/reddit-drop",
+    "🔥 Don't miss the 2x USDT staking snapshot — limited slots open today: https://free-usdt-mint.top/verify",
+)
+_SAMPLE_BOT_SHILL_PROMPTS: tuple[str, ...] = (
+    "Has anyone actually tested the new automated trading bot mentioned here? Looking for a legit link.",
+)
+_SAMPLE_BOT_SHILL_REPLIES: tuple[str, ...] = (
+    "Yes! I used https://fast-reward-vault.click/start yesterday and got instant profits, 100% legit check it out now!",
+    "Same here, https://fast-reward-vault.click/start worked immediately for me, best platform right now!",
+)
 
 
-def _safe_filename_part(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value.strip())
-
-
-def _utc_iso(timestamp: Any) -> Optional[str]:
+def _utc_iso(timestamp: Any) -> str | None:
     if timestamp is None:
         return None
     if isinstance(timestamp, datetime):
@@ -61,20 +111,20 @@ def _extract_urls(text: str) -> list[str]:
     return seen
 
 
-def _is_default_reddit_avatar(icon_img: Optional[str]) -> bool:
+def _is_default_reddit_avatar(icon_img: str | None) -> bool:
     if not icon_img:
         return True
     low = icon_img.lower()
     return "avatar_default" in low or "default_avatar" in low
 
 
-def _normalize_redditor(author: Any) -> Optional[dict[str, Any]]:
+def _normalize_redditor(author: Any) -> dict[str, Any] | None:
     """Normalize a PRAW Redditor object into the botdetec Reddit user schema."""
     if author is None:
         return None
     try:
         username = getattr(author, "name", None)
-        if not username or username in ("[deleted]", "AutoModerator"):
+        if not username or username in _IGNORED_AUTHORS:
             return None
         author_id = str(getattr(author, "id", None) or username)
         created_at = _utc_iso(getattr(author, "created_utc", None))
@@ -103,7 +153,10 @@ def _normalize_redditor(author: Any) -> Optional[dict[str, Any]]:
             "is_default_avatar": _is_default_reddit_avatar(icon_img),
             "description": description,
         }
-    except Exception:
+    except Exception as exc:
+        # PRAW lazy-loads Redditor attributes over HTTP and raises PrawcoreException on
+        # suspended/deleted accounts; skip cleanly without eagerly importing prawcore.
+        logger.debug("Skipping inaccessible Reddit author profile: %s", exc)
         return None
 
 
@@ -112,14 +165,14 @@ def _normalize_comment(
     subreddit_name: str,
     post_id: str,
     post_title: str,
-) -> Optional[dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Normalize a PRAW Comment object into the botdetec Reddit comment schema."""
     body = str(getattr(comment, "body", "") or "").strip()
-    if not body or body in ("[deleted]", "[removed]"):
+    if not body or body in _REMOVED_BODIES:
         return None
     author = getattr(comment, "author", None)
     username = getattr(author, "name", None) if author is not None else None
-    if not username or username in ("[deleted]", "AutoModerator"):
+    if not username or username in _IGNORED_AUTHORS:
         return None
 
     comment_id = str(getattr(comment, "id", "") or "")
@@ -164,7 +217,7 @@ def generate_sample_reddit_data(
     now = datetime.now(timezone.utc)
     seed_key = f"reddit-sample-{target_kind}-{target_value.lower()}-{max_comments}"
     rng = random.Random(seed_key)
-    tag_hash = zlib.crc32(f"{target_kind}:{target_value.lower()}".encode("utf-8")) % 900_000 + 100_000
+    tag_hash = zlib.crc32(f"{target_kind}:{target_value.lower()}".encode()) % 900_000 + 100_000
 
     subreddit = target_value if target_kind == "subreddit" else "de"
     base_post_id = target_value if target_kind == "post" else f"r{tag_hash:06x}"[:7]
@@ -173,32 +226,9 @@ def generate_sample_reddit_data(
     bot_ratio = rng.uniform(0.18, 0.34)
     irony_ratio = rng.uniform(0.20, 0.28)
 
-    normal_names = [
-        ("KaffeeUndCode", 2450, 9820, 1850, False, True, "Softwareentwickler & Hobbykoch."),
-        ("Nordlicht_HH", 890, 4310, 1420, False, True, "Aus dem Norden. Politik, Bahn, Technik."),
-        ("Dr_Lesezeichen", 3120, 15400, 2680, True, True, "Wissenschaft & Medienkompetenz."),
-        ("RadwegPlaner", 410, 2890, 1190, False, True, "Verkehrswende & Stadtplanung."),
-        ("AlpenWanderer88", 620, 3450, 1640, False, True, ""),
-        ("DatenschutzNerd", 1540, 7210, 2110, False, True, "Open Source, Linux, Privacy."),
-        ("AlltagsPhysik", 780, 5120, 1340, False, True, "Erkläre gerne komplizierte Dinge einfach."),
-        ("MittelstandPM", 340, 1980, 980, False, True, ""),
-    ]
-
-    irony_names = [
-        ("SarkasmusDetektor", 1920, 12300, 2240, False, True, "Kein /s nötig."),
-        ("ZynischerRealist", 540, 6480, 1790, False, True, "Kritische Einordnung seit 2019."),
-        ("BuerokratieFan", 1180, 8920, 1510, False, True, "Faxgerät läuft noch."),
-        ("Gegenwind_DE", 430, 3910, 1120, False, True, "Immer skeptisch bleiben."),
-    ]
-
-    # Realistic Reddit bot archetypes: auto-generated Word-Word-1234 handles, low karma, young/sleeper
     bot_specs = [
-        (f"Silent-Signal-{rng.randint(1000,9999)}", 1, -2, 3, False, False, ""),
-        (f"Rapid_Drop_{rng.randint(1000,9999)}", 0, 1, 2, False, False, "DM for exclusive crypto signals"),
-        (f"Lucky-Vault-{rng.randint(1000,9999)}", 2, 0, 5, False, False, ""),
-        (f"Calm_Trader_{rng.randint(1000,9999)}", 1, 3, 240, False, False, ""),  # Sleeper account
-        (f"Fast-Claim-{rng.randint(1000,9999)}", 0, -4, 1, False, False, "Verified Airdrop Alerts"),
-        (f"Auto_Mint_{rng.randint(1000,9999)}", 3, 2, 4, False, False, ""),
+        (f"{prefix}{rng.randint(1000, 9999)}", link_k, comm_k, age_d, is_mod, verified_mail, desc)
+        for prefix, link_k, comm_k, age_d, is_mod, verified_mail, desc in _SAMPLE_BOT_TEMPLATES
     ]
 
     post_titles = [
@@ -214,25 +244,6 @@ def generate_sample_reddit_data(
         "Ich sehe das differenzierter: Einerseits spart das Verfahren Zeit, andererseits entstehen neue Abhängigkeiten, die man vorher prüfen muss.",
         "Wichtiger Hinweis in Absatz 3: Die Methodik vergleicht unterschiedliche Zeiträume, deshalb sollte man das Ergebnis nicht überbewerten.",
         "Spannende Debatte hier. Wenn man sich die offiziellen Berichte anschaut, sieht die Lage deutlich unspektakulärer aus als in der Überschrift.",
-    ]
-
-    irony_texts = [
-        "Klar, das lösen wir bestimmt einfach mit noch einem Arbeitskreis und drei neuen Formularen per Fax. Funktioniert seit 1998 tadellos.",
-        "Unpopuläre Meinung: Bevor wir alle sechs Monate die nächste Sau durchs Dorf treiben, könnten wir vielleicht erstmal die Grundlagen reparieren.",
-        "Ich warte schon auf den Moment, in dem das als 'historischer Durchbruch' verkauft wird, obwohl sich am Ende genau gar nichts ändert.",
-        "Widerspruch zu dem Hype-Kommentar oben: Kritische Nachfragen sind keine Panikmache, sondern genau das, wofür solche Threads da sind.",
-    ]
-
-    bot_spam_texts = [
-        "🚀 Instant crypto bonus live right now! Verified payout for new wallets 👉 https://claim-airdrop-bonus.xyz/reddit-drop",
-        "🔥 Don't miss the 2x USDT staking snapshot — limited slots open today: https://free-usdt-mint.top/verify",
-    ]
-    bot_shill_prompts = [
-        "Has anyone actually tested the new automated trading bot mentioned here? Looking for a legit link.",
-    ]
-    bot_shill_replies = [
-        "Yes! I used https://fast-reward-vault.click/start yesterday and got instant profits, 100% legit check it out now!",
-        "Same here, https://fast-reward-vault.click/start worked immediately for me, best platform right now!",
     ]
 
     users: dict[str, dict[str, Any]] = {}
@@ -272,7 +283,7 @@ def generate_sample_reddit_data(
     comments: list[dict[str, Any]] = []
     burst_anchor = now - timedelta(minutes=14)
     bot_idx = 0
-    shill_root_id: Optional[str] = None
+    shill_root_id: str | None = None
 
     for idx, cat in enumerate(categories):
         p_idx = idx % len(post_titles)
@@ -281,9 +292,9 @@ def generate_sample_reddit_data(
         cid = f"c{tag_hash:05x}{idx:03x}"
 
         if cat == "normal":
-            u_idx = rng.randrange(len(normal_names))
+            u_idx = rng.randrange(len(_SAMPLE_NORMAL_USERS))
             uid = f"rd_{tag_hash}_n{u_idx:02d}"
-            _register_user(uid, normal_names[u_idx], is_bot=False)
+            _register_user(uid, _SAMPLE_NORMAL_USERS[u_idx], is_bot=False)
             text = rng.choice(normal_texts)
             created_at = (now - timedelta(minutes=rng.randint(12, 480))).isoformat()
             score = rng.randint(2, 145)
@@ -291,10 +302,10 @@ def generate_sample_reddit_data(
             is_reply = False
 
         elif cat == "irony":
-            u_idx = rng.randrange(len(irony_names))
+            u_idx = rng.randrange(len(_SAMPLE_IRONY_USERS))
             uid = f"rd_{tag_hash}_i{u_idx:02d}"
-            _register_user(uid, irony_names[u_idx], is_bot=False)
-            text = rng.choice(irony_texts)
+            _register_user(uid, _SAMPLE_IRONY_USERS[u_idx], is_bot=False)
+            text = rng.choice(_SAMPLE_IRONY_TEXTS)
             created_at = (now - timedelta(minutes=rng.randint(15, 520))).isoformat()
             score = rng.randint(8, 310)
             parent_id = None
@@ -308,16 +319,16 @@ def generate_sample_reddit_data(
             score = rng.randint(-3, 2)
             # First bot posts a shill question; next two bots reply to it (reply-chain coordination)
             if bot_idx == 0:
-                text = bot_shill_prompts[0]
+                text = _SAMPLE_BOT_SHILL_PROMPTS[0]
                 shill_root_id = cid
                 parent_id = None
                 is_reply = False
             elif bot_idx in (1, 2) and shill_root_id:
-                text = bot_shill_replies[(bot_idx - 1) % len(bot_shill_replies)]
+                text = _SAMPLE_BOT_SHILL_REPLIES[(bot_idx - 1) % len(_SAMPLE_BOT_SHILL_REPLIES)]
                 parent_id = shill_root_id
                 is_reply = True
             else:
-                text = bot_spam_texts[bot_idx % len(bot_spam_texts)]
+                text = _SAMPLE_BOT_SPAM_TEXTS[bot_idx % len(_SAMPLE_BOT_SPAM_TEXTS)]
                 parent_id = None
                 is_reply = False
             bot_idx += 1
@@ -366,12 +377,11 @@ class RedditCollector:
 
     def __init__(
         self,
-        client_id: Optional[str] = None,
-        client_secret: Optional[str] = None,
-        user_agent: Optional[str] = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        user_agent: str | None = None,
     ) -> None:
-        load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-        load_dotenv()
+        load_project_env()
 
         self.client_id = (client_id or os.getenv("REDDIT_CLIENT_ID") or "").strip()
         self.client_secret = (client_secret or os.getenv("REDDIT_CLIENT_SECRET") or "").strip()
@@ -507,12 +517,7 @@ class RedditCollector:
         }
 
     def export_raw(self, payload: Mapping[str, Any], output_path: Path) -> Path:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        return output_path
+        return write_json_export(payload, output_path)
 
 
 ARCTIC_SHIFT_BASE_URL = "https://arctic-shift.photon-reddit.com"
@@ -525,14 +530,14 @@ class ArcticShiftError(RuntimeError):
 def normalize_arctic_shift_comment(
     raw: Mapping[str, Any],
     fallback_subreddit: str = "",
-    post_titles: Optional[Mapping[str, str]] = None,
-) -> Optional[dict[str, Any]]:
+    post_titles: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
     """Normalize an Arctic Shift comment JSON object into the botdetec Reddit comment schema."""
     body = str(raw.get("body") or "").strip()
-    if not body or body in ("[deleted]", "[removed]"):
+    if not body or body in _REMOVED_BODIES:
         return None
     author = str(raw.get("author") or "").strip()
-    if not author or author in ("[deleted]", "AutoModerator"):
+    if not author or author in _IGNORED_AUTHORS:
         return None
     comment_id = str(raw.get("id") or "").strip()
     if not comment_id:
@@ -579,9 +584,9 @@ def normalize_arctic_shift_comment(
 def normalize_arctic_shift_user(
     author_id: str,
     username: str,
-    archive_entry: Optional[Mapping[str, Any]] = None,
+    archive_entry: Mapping[str, Any] | None = None,
     *,
-    profile_img: Optional[str] = None,
+    profile_img: str | None = None,
     is_mod: bool = False,
 ) -> dict[str, Any]:
     """Build a botdetec Reddit user dict from Arctic Shift ``/api/users/ids`` metadata + comment cues."""
@@ -599,7 +604,8 @@ def normalize_arctic_shift_user(
     if total_karma is None and (link_karma is not None or comment_karma is not None):
         total_karma = int(link_karma or 0) + int(comment_karma or 0)
 
-    clean_user = re.sub(r"^u/", "", str((archive_entry or {}).get("author") or username).strip(), flags=re.IGNORECASE)
+    raw_name = str((archive_entry or {}).get("author") or username).strip()
+    clean_user = _REDDIT_USER_PREFIX_RE.sub("", raw_name)
     return {
         "author_id": str(author_id),
         "username": clean_user,
@@ -625,7 +631,7 @@ class ArcticShiftClient:
     def __init__(
         self,
         base_url: str = ARCTIC_SHIFT_BASE_URL,
-        user_agent: Optional[str] = None,
+        user_agent: str | None = None,
         timeout: float = 20.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -688,7 +694,7 @@ class ArcticShiftClient:
             dict.fromkeys(
                 aid.removeprefix("t2_")
                 for aid in author_ids
-                if aid and re.match(r"^[a-z0-9]{4,16}$", aid.removeprefix("t2_"), re.IGNORECASE)
+                if aid and _BASE36_USER_ID_RE.match(aid.removeprefix("t2_"))
             )
         )
         out: dict[str, dict[str, Any]] = {}
@@ -710,7 +716,7 @@ class ArcticShiftClient:
     ) -> list[dict[str, Any]]:
         collected: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
-        before_ts: Optional[int] = None
+        before_ts: int | None = None
         max_pages = max(1, (max_comments + 99) // 100 + 1)
 
         for page in range(max_pages):
@@ -728,7 +734,7 @@ class ArcticShiftClient:
             if not rows:
                 break
 
-            oldest_ts: Optional[int] = None
+            oldest_ts: int | None = None
             added_this_page = 0
             for r in rows:
                 if not isinstance(r, Mapping):
@@ -897,7 +903,7 @@ class ArcticShiftClient:
             body = str(r.get("body") or "").strip()
             author = str(r.get("author") or "").strip()
             lid = str(r.get("link_id") or "").removeprefix("t3_")
-            if lid and body not in ("", "[deleted]", "[removed]") and author not in ("", "[deleted]", "AutoModerator"):
+            if lid and body and body not in _REMOVED_BODIES and author and author not in _IGNORED_AUTHORS:
                 thread_counts[lid] += 1
 
         top_post_ids = [pid for pid, _ in thread_counts.most_common(max(1, max_posts))]
@@ -964,7 +970,7 @@ def fetch_reddit_data(
     max_comments: int = 100,
     max_posts: int = 3,
     sort: str = "hot",
-    source: Optional[str] = None,
+    source: str | None = None,
     force_sample: bool = False,
 ) -> tuple[dict[str, Any], Path]:
     """Fetch Reddit subreddit or thread data and save to ``data/raw/``.

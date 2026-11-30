@@ -6,436 +6,35 @@ dashboard renders offline with zero heavy geo dependencies.
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
-from typing import Any, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import pandas as pd
 import plotly.graph_objects as go
 
+from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD, RISK_WARNING_THRESHOLD
+from core.geo_codes import (
+    ISO2_TO_COUNTRY,
+    ISO3_TO_ISO2,
+    LOCATION_KEYWORD_TO_ISO2,
+    normalize_country_code,
+)
+
 from .theme import PALETTE
 
-# ISO 3166-1 alpha-2 -> (ISO 3166-1 alpha-3, German display name)
-ISO2_TO_COUNTRY: dict[str, tuple[str, str]] = {
-    "AD": ("AND", "Andorra"),
-    "AE": ("ARE", "Vereinigte Arabische Emirate"),
-    "AF": ("AFG", "Afghanistan"),
-    "AG": ("ATG", "Antigua und Barbuda"),
-    "AL": ("ALB", "Albanien"),
-    "AM": ("ARM", "Armenien"),
-    "AO": ("AGO", "Angola"),
-    "AR": ("ARG", "Argentinien"),
-    "AT": ("AUT", "Österreich"),
-    "AU": ("AUS", "Australien"),
-    "AZ": ("AZE", "Aserbaidschan"),
-    "BA": ("BIH", "Bosnien und Herzegowina"),
-    "BB": ("BRB", "Barbados"),
-    "BD": ("BGD", "Bangladesch"),
-    "BE": ("BEL", "Belgien"),
-    "BF": ("BFA", "Burkina Faso"),
-    "BG": ("BGR", "Bulgarien"),
-    "BH": ("BHR", "Bahrain"),
-    "BI": ("BDI", "Burundi"),
-    "BJ": ("BEN", "Benin"),
-    "BN": ("BRN", "Brunei"),
-    "BO": ("BOL", "Bolivien"),
-    "BR": ("BRA", "Brasilien"),
-    "BS": ("BHS", "Bahamas"),
-    "BT": ("BTN", "Bhutan"),
-    "BW": ("BWA", "Botswana"),
-    "BY": ("BLR", "Belarus"),
-    "BZ": ("BLZ", "Belize"),
-    "CA": ("CAN", "Kanada"),
-    "CD": ("COD", "DR Kongo"),
-    "CF": ("CAF", "Zentralafrikanische Republik"),
-    "CG": ("COG", "Republik Kongo"),
-    "CH": ("CHE", "Schweiz"),
-    "CI": ("CIV", "Elfenbeinküste"),
-    "CL": ("CHL", "Chile"),
-    "CM": ("CMR", "Kamerun"),
-    "CN": ("CHN", "China"),
-    "CO": ("COL", "Kolumbien"),
-    "CR": ("CRI", "Costa Rica"),
-    "CU": ("CUB", "Kuba"),
-    "CV": ("CPV", "Kap Verde"),
-    "CY": ("CYP", "Zypern"),
-    "CZ": ("CZE", "Tschechien"),
-    "DE": ("DEU", "Deutschland"),
-    "DJ": ("DJI", "Dschibuti"),
-    "DK": ("DNK", "Dänemark"),
-    "DM": ("DMA", "Dominica"),
-    "DO": ("DOM", "Dominikanische Republik"),
-    "DZ": ("DZA", "Algerien"),
-    "EC": ("ECU", "Ecuador"),
-    "EE": ("EST", "Estland"),
-    "EG": ("EGY", "Ägypten"),
-    "ER": ("ERI", "Eritrea"),
-    "ES": ("ESP", "Spanien"),
-    "ET": ("ETH", "Äthiopien"),
-    "FI": ("FIN", "Finnland"),
-    "FJ": ("FJI", "Fidschi"),
-    "FR": ("FRA", "Frankreich"),
-    "GA": ("GAB", "Gabun"),
-    "GB": ("GBR", "Vereinigtes Königreich"),
-    "GD": ("GRD", "Grenada"),
-    "GE": ("GEO", "Georgien"),
-    "GH": ("GHA", "Ghana"),
-    "GM": ("GMB", "Gambia"),
-    "GN": ("GIN", "Guinea"),
-    "GQ": ("GNQ", "Äquatorialguinea"),
-    "GR": ("GRC", "Griechenland"),
-    "GT": ("GTM", "Guatemala"),
-    "GW": ("GNB", "Guinea-Bissau"),
-    "GY": ("GUY", "Guyana"),
-    "HK": ("HKG", "Hongkong"),
-    "HN": ("HND", "Honduras"),
-    "HR": ("HRV", "Kroatien"),
-    "HT": ("HTI", "Haiti"),
-    "HU": ("HUN", "Ungarn"),
-    "ID": ("IDN", "Indonesien"),
-    "IE": ("IRL", "Irland"),
-    "IL": ("ISR", "Israel"),
-    "IN": ("IND", "Indien"),
-    "IQ": ("IRQ", "Irak"),
-    "IR": ("IRN", "Iran"),
-    "IS": ("ISL", "Island"),
-    "IT": ("ITA", "Italien"),
-    "JM": ("JAM", "Jamaika"),
-    "JO": ("JOR", "Jordanien"),
-    "JP": ("JPN", "Japan"),
-    "KE": ("KEN", "Kenia"),
-    "KG": ("KGZ", "Kirgisistan"),
-    "KH": ("KHM", "Kambodscha"),
-    "KP": ("PRK", "Nordkorea"),
-    "KR": ("KOR", "Südkorea"),
-    "KW": ("KWT", "Kuwait"),
-    "KZ": ("KAZ", "Kasachstan"),
-    "LA": ("LAO", "Laos"),
-    "LB": ("LBN", "Libanon"),
-    "LI": ("LIE", "Liechtenstein"),
-    "LK": ("LKA", "Sri Lanka"),
-    "LR": ("LBR", "Liberia"),
-    "LS": ("LSO", "Lesotho"),
-    "LT": ("LTU", "Litauen"),
-    "LU": ("LUX", "Luxemburg"),
-    "LV": ("LVA", "Lettland"),
-    "LY": ("LBY", "Libyen"),
-    "MA": ("MAR", "Marokko"),
-    "MC": ("MCO", "Monaco"),
-    "MD": ("MDA", "Moldau"),
-    "ME": ("MNE", "Montenegro"),
-    "MG": ("MDG", "Madagaskar"),
-    "MK": ("MKD", "Nordmazedonien"),
-    "ML": ("MLI", "Mali"),
-    "MM": ("MMR", "Myanmar"),
-    "MN": ("MNG", "Mongolei"),
-    "MR": ("MRT", "Mauretanien"),
-    "MT": ("MLT", "Malta"),
-    "MU": ("MUS", "Mauritius"),
-    "MV": ("MDV", "Malediven"),
-    "MW": ("MWI", "Malawi"),
-    "MX": ("MEX", "Mexiko"),
-    "MY": ("MYS", "Malaysia"),
-    "MZ": ("MOZ", "Mosambik"),
-    "NA": ("NAM", "Namibia"),
-    "NE": ("NER", "Niger"),
-    "NG": ("NGA", "Nigeria"),
-    "NI": ("NIC", "Nicaragua"),
-    "NL": ("NLD", "Niederlande"),
-    "NO": ("NOR", "Norwegen"),
-    "NP": ("NPL", "Nepal"),
-    "NZ": ("NZL", "Neuseeland"),
-    "OM": ("OMN", "Oman"),
-    "PA": ("PAN", "Panama"),
-    "PE": ("PER", "Peru"),
-    "PG": ("PNG", "Papua-Neuguinea"),
-    "PH": ("PHL", "Philippinen"),
-    "PK": ("PAK", "Pakistan"),
-    "PL": ("POL", "Polen"),
-    "PR": ("PRI", "Puerto Rico"),
-    "PS": ("PSE", "Palästina"),
-    "PT": ("PRT", "Portugal"),
-    "PY": ("PRY", "Paraguay"),
-    "QA": ("QAT", "Katar"),
-    "RO": ("ROU", "Rumänien"),
-    "RS": ("SRB", "Serbien"),
-    "RU": ("RUS", "Russland"),
-    "RW": ("RWA", "Ruanda"),
-    "SA": ("SAU", "Saudi-Arabien"),
-    "SD": ("SDN", "Sudan"),
-    "SE": ("SWE", "Schweden"),
-    "SG": ("SGP", "Singapur"),
-    "SI": ("SVN", "Slowenien"),
-    "SK": ("SVK", "Slowakei"),
-    "SL": ("SLE", "Sierra Leone"),
-    "SN": ("SEN", "Senegal"),
-    "SO": ("SOM", "Somalia"),
-    "SR": ("SUR", "Suriname"),
-    "SS": ("SSD", "Südsudan"),
-    "SV": ("SLV", "El Salvador"),
-    "SY": ("SYR", "Syrien"),
-    "SZ": ("SWZ", "Eswatini"),
-    "TD": ("TCD", "Tschad"),
-    "TG": ("TGO", "Togo"),
-    "TH": ("THA", "Thailand"),
-    "TJ": ("TJK", "Tadschikistan"),
-    "TL": ("TLS", "Osttimor"),
-    "TM": ("TKM", "Turkmenistan"),
-    "TN": ("TUN", "Tunesien"),
-    "TR": ("TUR", "Türkei"),
-    "TT": ("TTO", "Trinidad und Tobago"),
-    "TW": ("TWN", "Taiwan"),
-    "TZ": ("TZA", "Tansania"),
-    "UA": ("UKR", "Ukraine"),
-    "UG": ("UGA", "Uganda"),
-    "US": ("USA", "USA"),
-    "UY": ("URY", "Uruguay"),
-    "UZ": ("UZB", "Usbekistan"),
-    "VE": ("VEN", "Venezuela"),
-    "VN": ("VNM", "Vietnam"),
-    "YE": ("YEM", "Jemen"),
-    "ZA": ("ZAF", "Südafrika"),
-    "ZM": ("ZMB", "Sambia"),
-    "ZW": ("ZWE", "Simbabwe"),
-    "XK": ("XKX", "Kosovo"),
-}
-
-ISO3_TO_ISO2: dict[str, str] = {iso3: iso2 for iso2, (iso3, _) in ISO2_TO_COUNTRY.items()}
-
-# Common free-text location / country keywords (lowercase) -> ISO-2
-LOCATION_KEYWORD_TO_ISO2: dict[str, str] = {
-    # DACH
-    "germany": "DE",
-    "deutschland": "DE",
-    "berlin": "DE",
-    "münchen": "DE",
-    "munich": "DE",
-    "hamburg": "DE",
-    "köln": "DE",
-    "cologne": "DE",
-    "frankfurt": "DE",
-    "stuttgart": "DE",
-    "düsseldorf": "DE",
-    "leipzig": "DE",
-    "austria": "AT",
-    "österreich": "AT",
-    "wien": "AT",
-    "vienna": "AT",
-    "graz": "AT",
-    "salzburg": "AT",
-    "switzerland": "CH",
-    "schweiz": "CH",
-    "suisse": "CH",
-    "zürich": "CH",
-    "zurich": "CH",
-    "basel": "CH",
-    "bern": "CH",
-    "geneva": "CH",
-    "genf": "CH",
-    # Europe
-    "united kingdom": "GB",
-    "england": "GB",
-    "london": "GB",
-    "scotland": "GB",
-    "france": "FR",
-    "frankreich": "FR",
-    "paris": "FR",
-    "spain": "ES",
-    "spanien": "ES",
-    "madrid": "ES",
-    "barcelona": "ES",
-    "italy": "IT",
-    "italien": "IT",
-    "rome": "IT",
-    "milan": "IT",
-    "netherlands": "NL",
-    "niederlande": "NL",
-    "amsterdam": "NL",
-    "belgium": "BE",
-    "belgien": "BE",
-    "brussels": "BE",
-    "poland": "PL",
-    "polen": "PL",
-    "warsaw": "PL",
-    "ukraine": "UA",
-    "kyiv": "UA",
-    "kiev": "UA",
-    "russia": "RU",
-    "russland": "RU",
-    "moscow": "RU",
-    "moskau": "RU",
-    "st. petersburg": "RU",
-    "saint petersburg": "RU",
-    "belarus": "BY",
-    "minsk": "BY",
-    "sweden": "SE",
-    "schweden": "SE",
-    "stockholm": "SE",
-    "norway": "NO",
-    "oslo": "NO",
-    "denmark": "DK",
-    "copenhagen": "DK",
-    "finland": "FI",
-    "helsinki": "FI",
-    "czechia": "CZ",
-    "czech republic": "CZ",
-    "prague": "CZ",
-    "hungary": "HU",
-    "budapest": "HU",
-    "romania": "RO",
-    "bucharest": "RO",
-    "greece": "GR",
-    "athens": "GR",
-    "turkey": "TR",
-    "türkei": "TR",
-    "türkiye": "TR",
-    "istanbul": "TR",
-    "ankara": "TR",
-    "portugal": "PT",
-    "lisbon": "PT",
-    "ireland": "IE",
-    "dublin": "IE",
-    "luxembourg": "LU",
-    "luxemburg": "LU",
-    # Americas
-    "united states": "US",
-    "usa": "US",
-    "u.s.a": "US",
-    "new york": "US",
-    "san francisco": "US",
-    "los angeles": "US",
-    "california": "US",
-    "texas": "US",
-    "miami": "US",
-    "chicago": "US",
-    "washington": "US",
-    "canada": "CA",
-    "kanada": "CA",
-    "toronto": "CA",
-    "vancouver": "CA",
-    "mexico": "MX",
-    "mexiko": "MX",
-    "brazil": "BR",
-    "brasilien": "BR",
-    "brasil": "BR",
-    "são paulo": "BR",
-    "sao paulo": "BR",
-    "rio de janeiro": "BR",
-    "argentina": "AR",
-    "buenos aires": "AR",
-    "colombia": "CO",
-    "venezuela": "VE",
-    "paraguay": "PY",
-    # Asia / Africa / Oceania
-    "india": "IN",
-    "indien": "IN",
-    "mumbai": "IN",
-    "bangalore": "IN",
-    "bengaluru": "IN",
-    "delhi": "IN",
-    "new delhi": "IN",
-    "china": "CN",
-    "beijing": "CN",
-    "shanghai": "CN",
-    "shenzhen": "CN",
-    "japan": "JP",
-    "tokyo": "JP",
-    "south korea": "KR",
-    "seoul": "KR",
-    "vietnam": "VN",
-    "hanoi": "VN",
-    "ho chi minh": "VN",
-    "philippines": "PH",
-    "manila": "PH",
-    "indonesia": "ID",
-    "jakarta": "ID",
-    "thailand": "TH",
-    "bangkok": "TH",
-    "singapore": "SG",
-    "singapur": "SG",
-    "malaysia": "MY",
-    "pakistan": "PK",
-    "bangladesh": "BD",
-    "iran": "IR",
-    "tehran": "IR",
-    "israel": "IL",
-    "tel aviv": "IL",
-    "united arab emirates": "AE",
-    "dubai": "AE",
-    "abu dhabi": "AE",
-    "saudi arabia": "SA",
-    "nigeria": "NG",
-    "lagos": "NG",
-    "abuja": "NG",
-    "egypt": "EG",
-    "ägypten": "EG",
-    "cairo": "EG",
-    "south africa": "ZA",
-    "kenya": "KE",
-    "nairobi": "KE",
-    "ghana": "GH",
-    "morocco": "MA",
-    "australia": "AU",
-    "australien": "AU",
-    "sydney": "AU",
-    "melbourne": "AU",
-    "new zealand": "NZ",
-    "azerbaijan": "AZ",
-    "aserbaidschan": "AZ",
-}
-
-# Also allow German country names themselves as direct matches
-for _iso2, (_, _de_name) in ISO2_TO_COUNTRY.items():
-    LOCATION_KEYWORD_TO_ISO2.setdefault(_de_name.lower(), _iso2)
+__all__ = [
+    "ISO2_TO_COUNTRY",
+    "ISO3_TO_ISO2",
+    "LOCATION_KEYWORD_TO_ISO2",
+    "build_country_stats_dataframe",
+    "build_world_map_figure",
+    "extract_account_country",
+    "normalize_country_code",
+]
 
 
-def normalize_country_code(
-    raw_country: Optional[str] = None,
-    location: Optional[str] = None,
-) -> Optional[str]:
-    """Normalize a raw ISO-2/ISO-3 code or free-text profile location into ISO 3166-1 alpha-2."""
-    for candidate in (raw_country, location):
-        if not candidate:
-            continue
-        cleaned = str(candidate).strip()
-        if not cleaned:
-            continue
-
-        upper = cleaned.upper()
-        if upper == "UK":
-            return "GB"
-        if upper in ISO2_TO_COUNTRY:
-            return upper
-        if upper in ISO3_TO_ISO2:
-            return ISO3_TO_ISO2[upper]
-
-        lower = cleaned.lower()
-        if lower in LOCATION_KEYWORD_TO_ISO2:
-            return LOCATION_KEYWORD_TO_ISO2[lower]
-
-        # Split comma/slash/pipe separated location strings (e.g. "Lagos, Nigeria")
-        parts = [p.strip() for p in re.split(r"[,/|·\-]+", cleaned) if p.strip()]
-        for part in reversed(parts):
-            p_upper = part.upper()
-            if p_upper == "UK":
-                return "GB"
-            if p_upper in ISO2_TO_COUNTRY:
-                return p_upper
-            if p_upper in ISO3_TO_ISO2:
-                return ISO3_TO_ISO2[p_upper]
-            p_lower = part.lower()
-            if p_lower in LOCATION_KEYWORD_TO_ISO2:
-                return LOCATION_KEYWORD_TO_ISO2[p_lower]
-
-        # Substring word-boundary scan for multi-word places (e.g. "Living in New York City")
-        for kw, code in LOCATION_KEYWORD_TO_ISO2.items():
-            if len(kw) >= 4 and re.search(rf"\b{re.escape(kw)}\b", lower):
-                return code
-
-    return None
-
-
-def extract_account_country(account: Mapping[str, Any]) -> tuple[Optional[str], Optional[str], str]:
+def extract_account_country(account: Mapping[str, Any]) -> tuple[str | None, str | None, str]:
     """Extract normalized (ISO-2, ISO-3, German name) from an account's profile_metadata."""
     meta = account.get("profile_metadata") or {}
     iso2 = normalize_country_code(
@@ -452,8 +51,8 @@ def build_country_stats_dataframe(
     accounts: Sequence[Mapping[str, Any]],
     *,
     min_score: float = 0.0,
-    suspicious_cutoff: float = 40.0,
-    high_risk_cutoff: float = 70.0,
+    suspicious_cutoff: float = RISK_WARNING_THRESHOLD,
+    high_risk_cutoff: float = RISK_CRITICAL_THRESHOLD,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """Aggregate geographic bot statistics per country for accounts >= min_score.
 
@@ -482,10 +81,10 @@ def build_country_stats_dataframe(
         high_cnt = sum(1 for s in scores if s >= high_risk_cutoff)
         bot_rate = (susp_cnt / len(acc_list) * 100.0) if acc_list else 0.0
 
-        type_counts = Counter(str(a.get("bot_type") or "Unauffällig") for a in acc_list)
+        type_counts = Counter(str(a.get("bot_type") or BOT_TYPE_BENIGN) for a in acc_list)
         # Prefer showing the dominant non-benign bot type if any suspicious accounts exist
         susp_types = Counter(
-            str(a.get("bot_type") or "Unauffällig")
+            str(a.get("bot_type") or BOT_TYPE_BENIGN)
             for a in acc_list
             if float(a.get("bot_score") or 0.0) >= suspicious_cutoff
         )
@@ -538,6 +137,60 @@ def build_country_stats_dataframe(
     return df, coverage
 
 
+WORLD_MAP_METRIC_CONFIG: dict[str, tuple[str, list[list[Any]], float | None, float | None, bool]] = {
+    "Accounts": (
+        "Accounts",
+        [
+            [0.0, "#134E4A"],
+            [0.40, "#14B8A6"],
+            [0.72, "#38BDF8"],
+            [1.0, "#3B82F6"],
+        ],
+        None,
+        None,
+        True,
+    ),
+    "Verdächtig (>= 40)": (
+        "Verdächtig",
+        [
+            [0.0, "#1E293B"],
+            [0.35, "#F59E0B"],
+            [0.70, "#FB923C"],
+            [1.0, "#EF4444"],
+        ],
+        None,
+        None,
+        True,
+    ),
+    "Ø Bot-Score": (
+        "Ø Score",
+        [
+            [0.0, "#115E59"],
+            [0.39, "#14B8A6"],
+            [0.55, "#F59E0B"],
+            [0.70, "#EF4444"],
+            [1.0, "#DC2626"],
+        ],
+        0.0,
+        100.0,
+        False,
+    ),
+    "Bot-Anteil (%)": (
+        "Bot-Anteil %",
+        [
+            [0.0, "#115E59"],
+            [0.39, "#14B8A6"],
+            [0.55, "#F59E0B"],
+            [0.70, "#EF4444"],
+            [1.0, "#DC2626"],
+        ],
+        0.0,
+        100.0,
+        False,
+    ),
+}
+
+
 def build_world_map_figure(
     country_df: pd.DataFrame,
     *,
@@ -546,61 +199,8 @@ def build_world_map_figure(
     height: int = 440,
 ) -> go.Figure:
     """Build a dark-slate Threat-Intelligence Choropleth world map via Plotly."""
-    metric_meta: dict[str, tuple[str, list[list[Any]], Optional[float], Optional[float], bool]] = {
-        "Accounts": (
-            "Accounts",
-            [
-                [0.0, "#134E4A"],
-                [0.40, "#14B8A6"],
-                [0.72, "#38BDF8"],
-                [1.0, "#3B82F6"],
-            ],
-            None,
-            None,
-            True,
-        ),
-        "Verdächtig (>= 40)": (
-            "Verdächtig",
-            [
-                [0.0, "#1E293B"],
-                [0.35, "#F59E0B"],
-                [0.70, "#FB923C"],
-                [1.0, "#EF4444"],
-            ],
-            None,
-            None,
-            True,
-        ),
-        "Ø Bot-Score": (
-            "Ø Score",
-            [
-                [0.0, "#115E59"],
-                [0.39, "#14B8A6"],
-                [0.55, "#F59E0B"],
-                [0.70, "#EF4444"],
-                [1.0, "#DC2626"],
-            ],
-            0.0,
-            100.0,
-            False,
-        ),
-        "Bot-Anteil (%)": (
-            "Bot-Anteil %",
-            [
-                [0.0, "#115E59"],
-                [0.39, "#14B8A6"],
-                [0.55, "#F59E0B"],
-                [0.70, "#EF4444"],
-                [1.0, "#DC2626"],
-            ],
-            0.0,
-            100.0,
-            False,
-        ),
-    }
-
-    bar_title, colorscale, zmin, zmax, is_int_metric = metric_meta.get(
-        metric, metric_meta["Accounts"]
+    bar_title, colorscale, zmin, zmax, is_int_metric = WORLD_MAP_METRIC_CONFIG.get(
+        metric, WORLD_MAP_METRIC_CONFIG["Accounts"]
     )
     col_key = metric if metric in country_df.columns else "Accounts"
 
@@ -644,7 +244,7 @@ def build_world_map_figure(
             min_z = int(min(z_values))
             span = max(1, max_z - min_z)
             colorbar_cfg["tickformat"] = "d"
-            colorbar_cfg["dtick"] = 1 if span <= 12 else max(1, int(round(span / 6)))
+            colorbar_cfg["dtick"] = 1 if span <= 12 else max(1, round(span / 6))
             if zmin is None:
                 zmin = float(min_z)
             if zmax is None:

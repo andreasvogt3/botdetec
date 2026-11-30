@@ -82,7 +82,7 @@ class RedditPipelineCompatibilityTest(unittest.TestCase):
         self.assertEqual(len(posts), 36)
         self.assertTrue(all(a["platform"] == "reddit" for a in accounts.values()))
 
-        nlp_stub = {str(p["post_id"]): {} for p in posts}
+        nlp_stub: dict[str, dict[str, object]] = {str(p["post_id"]): {} for p in posts}
         acc_beh, post_beh = BehaviorFeatureExtractor().analyze_dataset(
             accounts=accounts,
             posts=posts,
@@ -179,7 +179,7 @@ class ArcticShiftParserTest(unittest.TestCase):
             author_id="aoqws457",
             username="IWant2rideMyBike",
             archive_entry=archive_entry,
-            profile_img=raw_comment["profile_img"],
+            profile_img=str(raw_comment["profile_img"]),
             is_mod=False,
         )
         self.assertEqual(norm_u["username"], "IWant2rideMyBike")

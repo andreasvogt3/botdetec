@@ -46,14 +46,8 @@ class TestSemanticNarrativeClustering(unittest.TestCase):
         t3 = "Kleine Unternehmen leiden enorm unter der kommenden steuerlichen Mehrbelastung."
         t_unrelated = "Ich koche heute Abend frische Pasta mit Basilikum und Parmesan für Freunde."
 
-        v1 = [0.88, 0.47, 0.0, 0.0]
-        v2 = [0.88, -0.47, 0.0, 0.0]
-        v3 = [0.88, 0.0, 0.47, 0.0]
-        # Pairwise cosine similarities:
-        # dot(v1, v2) ≈ 0.55? Wait: 0.88^2 - 0.47^2 = 0.7744 - 0.2209 = 0.5535 -> too low!
-        # Use smaller orthogonal perturbations so pairwise sim is ~0.74 (dist ~0.26):
-        # cos(theta) = a^2 => for dist ~0.26 between v1 and v2 (opposite signs):
-        # a^2 - b^2 = 0.74 and a^2 + b^2 = 1 => a^2 = 0.87, b^2 = 0.13
+        # Pairwise cosine similarity ~0.74 (distance ~0.26 -> > cluster_eps 0.22, < narrative_eps 0.38):
+        # For opposite perturbations on dim 1: a^2 - b^2 = 0.74 and a^2 + b^2 = 1 => a^2 = 0.87, b^2 = 0.13
         a = math.sqrt(0.87)
         b = math.sqrt(0.13)
         vec_map = {
@@ -155,6 +149,7 @@ class TestTemporalEntropyAndSleepGap(unittest.TestCase):
         naive = datetime(2026, 3, 1, 12, 0, 0)
         parsed = parse_iso_datetime(naive)
         self.assertIsNotNone(parsed)
+        assert parsed is not None
         self.assertEqual(parsed.tzinfo, timezone.utc)
 
 

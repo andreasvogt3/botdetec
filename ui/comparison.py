@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
-from typing import Any, Callable, Mapping, Optional, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 import pandas as pd
 import plotly.graph_objects as go
+
+from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD, RISK_WARNING_THRESHOLD
+from core.text import strip_trailing_video_id as _strip_trailing_video_id
 
 from .geo import extract_account_country
 from .theme import BOT_TYPE_COLORS, PALETTE, apply_plotly_theme, risk_color
@@ -23,12 +26,16 @@ COMPARISON_SERIES_COLORS: list[str] = [
     "#FB923C",
 ]
 
-_TRAILING_YT_ID_RE = re.compile(r"\s*\([A-Za-z0-9_-]{11}\)\s*$")
+MODE_CONTAINERS = "Kanäle, Subreddits & Hashtags"
+MODE_ITEMS = "Videos & Reddit-Posts"
+MODE_PLATFORMS = "Plattformen"
 
-
-def _strip_trailing_video_id(label: str) -> str:
-    """Remove trailing cryptic 11-char YouTube video IDs in parentheses from display labels."""
-    return _TRAILING_YT_ID_RE.sub("", label.strip()).strip()
+_LEGACY_MODE_MAP: dict[str, str] = {
+    "YouTube-Kanäle": MODE_CONTAINERS,
+    "Videos & Hashtags": MODE_ITEMS,
+}
+_PLATFORM_LONG_NAMES: dict[str, str] = {"youtube": "YouTube", "x": "X (Twitter)", "reddit": "Reddit"}
+_PLATFORM_SHORT_NAMES: dict[str, str] = {"youtube": "YouTube", "x": "X", "reddit": "Reddit"}
 
 
 def _make_short_label(label: str, max_len: int = 22) -> str:
@@ -70,13 +77,77 @@ def _extract_reddit_post_entity(post: Mapping[str, Any]) -> tuple[str, str]:
     return f"reddit_post:{pid}", label
 
 
+def _classify_post_entity(
+    post: Mapping[str, Any],
+    mode: str,
+    context_labels: Mapping[str, str],
+    extract_yt_channel_label: Callable[[Mapping[str, Any]], str | None],
+) -> tuple[str, str, str, str] | None:
+    """Map one post to ``(entity_id, label, full_label, platform_display)`` for the given mode."""
+    ctx = str(post.get("target_context") or "")
+    plat = str(post.get("platform") or "")
+    if not ctx:
+        return None
+
+    if mode == MODE_CONTAINERS:
+        if plat == "youtube":
+            ch_label = extract_yt_channel_label(post) or "Unbekannter YouTube-Kanal"
+            lbl = f"YT · {ch_label}" if not ch_label.startswith("YT ·") else ch_label
+            return f"channel:{ch_label}", lbl, lbl, "YouTube"
+        if plat == "reddit":
+            sub = _extract_reddit_subreddit(post)
+            lbl = f"RD · r/{sub}"
+            return f"subreddit:{sub.lower()}", lbl, lbl, "Reddit"
+        if plat == "x":
+            raw_lbl = context_labels.get(ctx, f"X · #{ctx.removeprefix('hashtag:')}")
+            return ctx, raw_lbl, raw_lbl, "X"
+        return None
+
+    if mode == MODE_ITEMS:
+        if plat == "youtube":
+            raw_lbl = context_labels.get(ctx, ctx)
+            return ctx, _strip_trailing_video_id(raw_lbl), raw_lbl, "YouTube"
+        if plat == "reddit":
+            ent_id, lbl = _extract_reddit_post_entity(post)
+            return ent_id, lbl, lbl, "Reddit"
+        # X hashtags belong to 'Kanäle, Subreddits & Hashtags'
+        return None
+
+    if mode == MODE_PLATFORMS:
+        lbl = _PLATFORM_LONG_NAMES.get(plat, plat.title())
+        return f"platform:{plat}", lbl, lbl, _PLATFORM_SHORT_NAMES.get(plat, plat.title())
+
+    return None
+
+
+def _attach_campaigns_to_entities(
+    campaigns: Sequence[Mapping[str, Any]],
+    mode: str,
+    posts_by_ent: Mapping[str, Sequence[Mapping[str, Any]]],
+    ctx_to_entities: Mapping[str, set[str]],
+) -> dict[str, list[Mapping[str, Any]]]:
+    """Associate campaigns with comparison entity IDs according to the active grouping mode."""
+    camps_by_ent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for camp in campaigns:
+        ctx = str(camp.get("target_context") or "")
+        plat = str(camp.get("platform") or "")
+        if mode == MODE_PLATFORMS:
+            ent_id = f"platform:{plat}"
+            if ent_id in posts_by_ent:
+                camps_by_ent[ent_id].append(camp)
+        else:
+            for ent_id in ctx_to_entities.get(ctx, ()):
+                camps_by_ent[ent_id].append(camp)
+    return camps_by_ent
+
+
 def build_comparison_entities(
     posts: Sequence[Mapping[str, Any]],
     accounts_by_id: Mapping[str, Mapping[str, Any]],
     campaigns: Sequence[Mapping[str, Any]],
     context_labels: Mapping[str, str],
-    extract_yt_channel_label: Callable[[Mapping[str, Any]], Optional[str]],
-    entity_mode: str = "Kanäle, Subreddits & Hashtags",
+    extract_yt_channel_label: Callable[[Mapping[str, Any]], str | None],
+    entity_mode: str = MODE_CONTAINERS,
 ) -> tuple[list[str], dict[str, dict[str, Any]]]:
     """Group posts, unique accounts, and campaigns into comparable cross-platform entities.
 
@@ -85,91 +156,25 @@ def build_comparison_entities(
     - ``"Videos & Reddit-Posts"``: individual YouTube videos vs. individual Reddit posts/threads
     - ``"Plattformen"``: ``YouTube`` vs. ``X (Twitter)`` vs. ``Reddit``
     """
+    mode = _LEGACY_MODE_MAP.get(entity_mode, entity_mode)
     posts_by_ent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     ent_labels: dict[str, str] = {}
     ent_full_labels: dict[str, str] = {}
     ent_platform: dict[str, str] = {}
     ctx_to_entities: dict[str, set[str]] = defaultdict(set)
 
-    # Normalize legacy mode names if passed by older callers
-    mode = entity_mode
-    if mode == "YouTube-Kanäle":
-        mode = "Kanäle, Subreddits & Hashtags"
-    elif mode == "Videos & Hashtags":
-        mode = "Videos & Reddit-Posts"
-
-    _plat_long = {"youtube": "YouTube", "x": "X (Twitter)", "reddit": "Reddit"}
-    _plat_short = {"youtube": "YouTube", "x": "X", "reddit": "Reddit"}
-
     for post in posts:
-        ctx = str(post.get("target_context") or "")
-        plat = str(post.get("platform") or "")
-        if not ctx:
+        classified = _classify_post_entity(post, mode, context_labels, extract_yt_channel_label)
+        if classified is None:
             continue
+        ent_id, label, full_label, plat_name = classified
+        ent_labels[ent_id] = label
+        ent_full_labels[ent_id] = full_label
+        ent_platform[ent_id] = plat_name
+        ctx_to_entities[str(post.get("target_context") or "")].add(ent_id)
+        posts_by_ent[ent_id].append(post)
 
-        if mode == "Kanäle, Subreddits & Hashtags":
-            if plat == "youtube":
-                ch_label = extract_yt_channel_label(post) or "Unbekannter YouTube-Kanal"
-                ent_id = f"channel:{ch_label}"
-                lbl = f"YT · {ch_label}" if not ch_label.startswith("YT ·") else ch_label
-                ent_labels[ent_id] = lbl
-                ent_full_labels[ent_id] = lbl
-                ent_platform[ent_id] = "YouTube"
-            elif plat == "reddit":
-                sub = _extract_reddit_subreddit(post)
-                ent_id = f"subreddit:{sub.lower()}"
-                lbl = f"RD · r/{sub}"
-                ent_labels[ent_id] = lbl
-                ent_full_labels[ent_id] = lbl
-                ent_platform[ent_id] = "Reddit"
-            elif plat == "x":
-                raw_lbl = context_labels.get(ctx, f"X · #{ctx.removeprefix('hashtag:')}")
-                ent_id = ctx
-                ent_labels[ent_id] = raw_lbl
-                ent_full_labels[ent_id] = raw_lbl
-                ent_platform[ent_id] = "X"
-            else:
-                continue
-            ctx_to_entities[ctx].add(ent_id)
-            posts_by_ent[ent_id].append(post)
-
-        elif mode == "Videos & Reddit-Posts":
-            if plat == "youtube":
-                ent_id = ctx
-                raw_lbl = context_labels.get(ctx, ctx)
-                ent_full_labels[ent_id] = raw_lbl
-                ent_labels[ent_id] = _strip_trailing_video_id(raw_lbl)
-                ent_platform[ent_id] = "YouTube"
-            elif plat == "reddit":
-                ent_id, lbl = _extract_reddit_post_entity(post)
-                ent_full_labels[ent_id] = lbl
-                ent_labels[ent_id] = lbl
-                ent_platform[ent_id] = "Reddit"
-            else:
-                # X hashtags belong to 'Kanäle, Subreddits & Hashtags'
-                continue
-            ctx_to_entities[ctx].add(ent_id)
-            posts_by_ent[ent_id].append(post)
-
-        elif mode == "Plattformen":
-            ent_id = f"platform:{plat}"
-            ent_labels[ent_id] = _plat_long.get(plat, plat.title())
-            ent_full_labels[ent_id] = ent_labels[ent_id]
-            ent_platform[ent_id] = _plat_short.get(plat, plat.title())
-            ctx_to_entities[ctx].add(ent_id)
-            posts_by_ent[ent_id].append(post)
-
-    camps_by_ent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for camp in campaigns:
-        ctx = str(camp.get("target_context") or "")
-        plat = str(camp.get("platform") or "")
-        if mode == "Plattformen":
-            ent_id = f"platform:{plat}"
-            if ent_id in posts_by_ent:
-                camps_by_ent[ent_id].append(camp)
-        else:
-            for ent_id in ctx_to_entities.get(ctx, ()):
-                camps_by_ent[ent_id].append(camp)
+    camps_by_ent = _attach_campaigns_to_entities(campaigns, mode, posts_by_ent, ctx_to_entities)
 
     entity_data: dict[str, dict[str, Any]] = {}
     used_shorts: Counter[str] = Counter()
@@ -216,8 +221,8 @@ def build_comparison_summary_df(
     selected_ids: Sequence[str],
     entity_data: Mapping[str, Mapping[str, Any]],
     *,
-    suspicious_threshold: float = 40.0,
-    high_risk_threshold: float = 70.0,
+    suspicious_threshold: float = RISK_WARNING_THRESHOLD,
+    high_risk_threshold: float = RISK_CRITICAL_THRESHOLD,
 ) -> pd.DataFrame:
     """Build a side-by-side KPI comparison DataFrame ordered by highest risk first."""
     rows: list[dict[str, Any]] = []
@@ -243,11 +248,11 @@ def build_comparison_summary_df(
         max_score = max(scores) if scores else 0.0
 
         susp_types = Counter(
-            str(a.get("bot_type") or "Unauffällig")
+            str(a.get("bot_type") or BOT_TYPE_BENIGN)
             for a in accs
             if float(a.get("bot_score") or 0.0) >= suspicious_threshold
         )
-        top_bot_type = susp_types.most_common(1)[0][0] if susp_types else "Unauffällig"
+        top_bot_type = susp_types.most_common(1)[0][0] if susp_types else BOT_TYPE_BENIGN
 
         country_counts = Counter(
             de_name
@@ -395,7 +400,7 @@ def build_comparison_bot_type_mix_figure(
                 x=pct_by_type[bt],
                 orientation="h",
                 marker_color=BOT_TYPE_COLORS[bt],
-                customdata=list(zip(full_labels, cnt_by_type[bt])),
+                customdata=list(zip(full_labels, cnt_by_type[bt], strict=True)),
                 hovertemplate="<b>%{customdata[0]}</b><br>" + bt + ": %{x:.1f}% (%{customdata[1]} Acc)<extra></extra>",
             )
         )
@@ -505,7 +510,6 @@ def build_comparison_country_figure(
 
     top_countries = [name for name, _ in total_country_counts.most_common(top_n)]
     y_labels: list[str] = []
-    full_labels: list[str] = []
     z_matrix: list[list[int]] = []
     text_matrix: list[list[str]] = []
     hover_matrix: list[list[str]] = []
@@ -516,19 +520,18 @@ def build_comparison_country_figure(
             continue
         c_cnt = per_ent_counts.get(eid, Counter())
         y_labels.append(ent["short_label"])
-        full_labels.append(ent["label"])
         row_vals = [int(c_cnt.get(country, 0)) for country in top_countries]
         z_matrix.append(row_vals)
         text_matrix.append([str(v) if v > 0 else "" for v in row_vals])
         hover_matrix.append(
             [
                 f"<b>{ent['label']}</b><br>Land: <b>{country}</b><br>Accounts: <b>{v}</b>"
-                for country, v in zip(top_countries, row_vals)
+                for country, v in zip(top_countries, row_vals, strict=True)
             ]
         )
 
     max_cell = max((max(row) for row in z_matrix if row), default=1)
-    cb_dtick = 1 if max_cell <= 10 else max(1, int(round(max_cell / 5)))
+    cb_dtick = 1 if max_cell <= 10 else max(1, round(max_cell / 5))
 
     fig = go.Figure(
         data=[

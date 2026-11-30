@@ -353,8 +353,8 @@ class PipelineCompatibilityTest(unittest.TestCase):
         from analyzers.behavior_features import BehaviorFeatureExtractor
         from analyzers.scorer import BotScorer
 
-        nlp_stub = {str(p["post_id"]): {} for p in posts}
-        acc_beh, post_beh = BehaviorFeatureExtractor().analyze_dataset(
+        nlp_stub: dict[str, dict[str, object]] = {str(p["post_id"]): {} for p in posts}
+        acc_beh, _post_beh = BehaviorFeatureExtractor().analyze_dataset(
             accounts=accounts, posts=posts, nlp_by_post=nlp_stub, reference_time=ref_time
         )
         self.assertEqual(set(acc_beh), set(accounts))

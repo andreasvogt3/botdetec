@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from typing import Any, Mapping, Optional
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 from sklearn.ensemble import IsolationForest
@@ -36,11 +37,20 @@ MIN_ISOLATION_COHORT = 15
 ANOMALY_SCORE_THRESHOLD = 78.0
 MIN_LABELS_PER_CLASS = 6
 
+AGE_SCALE_MAX_DAYS = 2000.0
+DEGENERATE_STD_EPS = 1e-6
+ISOLATION_N_ESTIMATORS = 100
+BLEND_WEIGHT_BASE = 0.25
+BLEND_WEIGHT_BONUS = 0.15
+BLEND_WEIGHT_FULL_LABELS = 40.0
+MIN_FACTOR_CONTRIBUTION = 0.05
+TOP_ML_FACTORS_LIMIT = 4
+
 
 def extract_feature_vector(
     account: Mapping[str, Any],
-    behavior: Optional[Mapping[str, Any]] = None,
-    nlp_summary: Optional[Mapping[str, Any]] = None,
+    behavior: Mapping[str, Any] | None = None,
+    nlp_summary: Mapping[str, Any] | None = None,
 ) -> list[float]:
     """Extract a 14-dimensional numeric feature vector for ML anomaly detection & calibration.
 
@@ -58,17 +68,21 @@ def extract_feature_vector(
         inv_log_age = 0.0
     else:
         # Maps 0 days -> 1.0, 30 days -> ~0.55, 365 days -> ~0.22, 2000 days -> ~0.0
-        inv_log_age = max(0.0, 1.0 - math.log1p(max(0.0, float(age_days))) / math.log1p(2000.0))
+        inv_log_age = max(0.0, 1.0 - math.log1p(max(0.0, float(age_days))) / math.log1p(AGE_SCALE_MAX_DAYS))
 
     has_numeric = 1.0 if beh.get("has_numeric_handle") else 0.0
     default_avatar = 1.0 if (beh.get("is_default_avatar") or account.get("is_default_avatar")) else 0.0
     susp_follow = 1.0 if beh.get("suspicious_follow_ratio") else 0.0
-    low_act = 1.0 if (
-        beh.get("yt_young_zero_video_hidden")
-        or beh.get("reddit_low_karma_new")
-        or beh.get("reddit_sleeper")
-        or (beh.get("zero_videos") and beh.get("hidden_subscribers"))
-    ) else 0.0
+    low_act = (
+        1.0
+        if (
+            beh.get("yt_young_zero_video_hidden")
+            or beh.get("reddit_low_karma_new")
+            or beh.get("reddit_sleeper")
+            or (beh.get("zero_videos") and beh.get("hidden_subscribers"))
+        )
+        else 0.0
+    )
     susp_url = 1.0 if (beh.get("has_suspicious_url") or beh.get("has_scam_cta")) else 0.0
     obf = 1.0 if beh.get("has_unicode_obfuscation") else 0.0
     hijack = float(nlp.get("max_hashtag_hijacking_score") or 0.0)
@@ -76,7 +90,11 @@ def extract_feature_vector(
     log_narr_c = math.log1p(max(0, int(nlp.get("max_narrative_account_count") or 0)))
     burst = 1.0 if beh.get("in_sync_burst") else 0.0
     reply_chain = 1.0 if beh.get("in_scam_reply_chain") else 0.0
-    coact = math.log1p(max(0, int(beh.get("coactivity_peer_count") or 0))) if beh.get("in_cross_target_coactivity") else 0.0
+    coact = (
+        math.log1p(max(0, int(beh.get("coactivity_peer_count") or 0)))
+        if beh.get("in_cross_target_coactivity")
+        else 0.0
+    )
     cadence = 1.0 if (beh.get("regular_posting_cadence") or beh.get("no_sleep_window_24h")) else 0.0
 
     return [
@@ -95,6 +113,28 @@ def extract_feature_vector(
         round(coact, 4),
         cadence,
     ]
+
+
+def _build_feature_matrix(
+    account_ids: Sequence[str],
+    accounts: Mapping[str, Mapping[str, Any]],
+    behavior_by_account: Mapping[str, Mapping[str, Any]] | None,
+    nlp_summary_by_account: Mapping[str, Mapping[str, Any]] | None,
+) -> np.ndarray:
+    """Build a float64 feature matrix aligned to ``account_ids``."""
+    beh_map = behavior_by_account or {}
+    nlp_map = nlp_summary_by_account or {}
+    return np.asarray(
+        [
+            extract_feature_vector(
+                accounts[aid],
+                behavior=beh_map.get(aid),
+                nlp_summary=nlp_map.get(aid),
+            )
+            for aid in account_ids
+        ],
+        dtype=np.float64,
+    )
 
 
 class MLBotCalibrator:
@@ -116,8 +156,8 @@ class MLBotCalibrator:
     def compute_unsupervised_anomalies(
         self,
         accounts: Mapping[str, Mapping[str, Any]],
-        behavior_by_account: Optional[Mapping[str, Mapping[str, Any]]] = None,
-        nlp_summary_by_account: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        behavior_by_account: Mapping[str, Mapping[str, Any]] | None = None,
+        nlp_summary_by_account: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Run platform-grouped IsolationForest anomaly detection (0–100 anomaly score)."""
         by_platform: dict[str, list[str]] = defaultdict(list)
@@ -125,7 +165,7 @@ class MLBotCalibrator:
             by_platform[str(acc.get("platform") or "unknown")].append(aid)
 
         results: dict[str, dict[str, Any]] = {}
-        for _plat, aids in by_platform.items():
+        for aids in by_platform.values():
             if len(aids) < self.min_isolation_cohort:
                 for aid in aids:
                     results[aid] = {
@@ -135,20 +175,10 @@ class MLBotCalibrator:
                     }
                 continue
 
-            X = np.asarray(
-                [
-                    extract_feature_vector(
-                        accounts[aid],
-                        behavior=(behavior_by_account or {}).get(aid),
-                        nlp_summary=(nlp_summary_by_account or {}).get(aid),
-                    )
-                    for aid in aids
-                ],
-                dtype=np.float64,
-            )
+            features = _build_feature_matrix(aids, accounts, behavior_by_account, nlp_summary_by_account)
 
             # Skip degenerate all-constant matrices (e.g. every account identical)
-            if float(np.max(np.std(X, axis=0))) < 1e-6:
+            if float(np.max(np.std(features, axis=0))) < DEGENERATE_STD_EPS:
                 for aid in aids:
                     results[aid] = {
                         "ml_anomaly_score": 0.0,
@@ -157,21 +187,20 @@ class MLBotCalibrator:
                     }
                 continue
 
-            X_scaled = StandardScaler().fit_transform(X)
+            features_scaled = StandardScaler().fit_transform(features)
             iso = IsolationForest(
-                n_estimators=100,
+                n_estimators=ISOLATION_N_ESTIMATORS,
                 contamination=self.contamination,
                 random_state=self.random_state,
             )
-            iso.fit(X_scaled)
+            iso.fit(features_scaled)
             # decision_function: positive = inlier, negative = outlier
-            decisions = iso.decision_function(X_scaled)
-            # Smoothly map decision_function to [0, 100] (higher = more anomalous)
+            decisions = iso.decision_function(features_scaled)
             d_min = float(np.min(decisions))
             d_max = float(np.max(decisions))
-            span = max(1e-6, d_max - d_min)
+            span = max(DEGENERATE_STD_EPS, d_max - d_min)
 
-            for aid, dec in zip(aids, decisions):
+            for aid, dec in zip(aids, decisions, strict=True):
                 norm_score = (d_max - float(dec)) / span * 100.0
                 score_clamped = round(max(0.0, min(100.0, norm_score)), 2)
                 is_outlier = bool(dec < 0.0 and score_clamped >= ANOMALY_SCORE_THRESHOLD)
@@ -187,8 +216,8 @@ class MLBotCalibrator:
         self,
         accounts: Mapping[str, Mapping[str, Any]],
         human_labels: Mapping[str, Mapping[str, Any]],
-        behavior_by_account: Optional[Mapping[str, Mapping[str, Any]]] = None,
-        nlp_summary_by_account: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        behavior_by_account: Mapping[str, Mapping[str, Any]] | None = None,
+        nlp_summary_by_account: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Train an explainable L2 LogisticRegression on analyst-verified labels (Active Learning).
 
@@ -223,69 +252,51 @@ class MLBotCalibrator:
                 "predictions": {},
             }
 
-        X_train = np.asarray(
-            [
-                extract_feature_vector(
-                    accounts[aid],
-                    behavior=(behavior_by_account or {}).get(aid),
-                    nlp_summary=(nlp_summary_by_account or {}).get(aid),
-                )
-                for aid in labeled_aids
-            ],
-            dtype=np.float64,
-        )
+        x_train = _build_feature_matrix(labeled_aids, accounts, behavior_by_account, nlp_summary_by_account)
         y_train = np.asarray(y_vals, dtype=np.int32)
 
         scaler = StandardScaler()
-        X_train_scaled = scaler.fit_transform(X_train)
+        x_train_scaled = scaler.fit_transform(x_train)
         clf = LogisticRegression(
             C=1.0,
             class_weight="balanced",
             max_iter=500,
             random_state=self.random_state,
         )
-        clf.fit(X_train_scaled, y_train)
+        clf.fit(x_train_scaled, y_train)
         coefs = clf.coef_[0]
 
         # Smoothly ramp blend weight from 0.25 (at 12 labels) up to 0.40 (at 40+ labels)
         min_total = self.min_labels_per_class * 2
-        ramp = min(1.0, max(0.0, (n_total - min_total) / max(1.0, 40.0 - min_total)))
-        blend_weight = round(0.25 + 0.15 * ramp, 3)
+        ramp = min(1.0, max(0.0, (n_total - min_total) / max(1.0, BLEND_WEIGHT_FULL_LABELS - min_total)))
+        blend_weight = round(BLEND_WEIGHT_BASE + BLEND_WEIGHT_BONUS * ramp, 3)
 
         all_aids = list(accounts.keys())
-        X_all = np.asarray(
-            [
-                extract_feature_vector(
-                    accounts[aid],
-                    behavior=(behavior_by_account or {}).get(aid),
-                    nlp_summary=(nlp_summary_by_account or {}).get(aid),
-                )
-                for aid in all_aids
-            ],
-            dtype=np.float64,
-        )
-        X_all_scaled = scaler.transform(X_all)
-        probs = clf.predict_proba(X_all_scaled)[:, 1] * 100.0
+        x_all = _build_feature_matrix(all_aids, accounts, behavior_by_account, nlp_summary_by_account)
+        x_all_scaled = scaler.transform(x_all)
+        probs = clf.predict_proba(x_all_scaled)[:, 1] * 100.0
 
         predictions: dict[str, dict[str, Any]] = {}
         for idx, aid in enumerate(all_aids):
-            contribs = X_all_scaled[idx] * coefs
-            ranked = sorted(
-                (
-                    {
-                        "feature": FEATURE_SPECS[fi][0],
-                        "label": FEATURE_SPECS[fi][1],
-                        "contribution": round(float(contribs[fi]), 3),
-                    }
-                    for fi in range(len(FEATURE_SPECS))
-                    if abs(float(contribs[fi])) >= 0.05
-                ),
-                key=lambda item: abs(item["contribution"]),
-                reverse=True,
-            )[:4]
+            contribs = x_all_scaled[idx] * coefs
+            raw_factors: list[tuple[float, dict[str, Any]]] = []
+            for fi, (feat_key, feat_label) in enumerate(FEATURE_SPECS):
+                contrib_val = round(float(contribs[fi]), 3)
+                if abs(contrib_val) >= MIN_FACTOR_CONTRIBUTION:
+                    raw_factors.append(
+                        (
+                            abs(contrib_val),
+                            {
+                                "feature": feat_key,
+                                "label": feat_label,
+                                "contribution": contrib_val,
+                            },
+                        )
+                    )
+            raw_factors.sort(key=lambda pair: pair[0], reverse=True)
             predictions[aid] = {
                 "ml_bot_probability": round(float(probs[idx]), 2),
-                "top_ml_factors": ranked,
+                "top_ml_factors": [item for _, item in raw_factors[:TOP_ML_FACTORS_LIMIT]],
             }
 
         return {

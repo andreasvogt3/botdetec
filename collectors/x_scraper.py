@@ -24,21 +24,24 @@ and only for research purposes.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import random
-import re
 import sys
 import time
+from collections import deque
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, MutableMapping, Optional
+from typing import Any
 from urllib.parse import quote
 
-from collectors.x_source import PROJECT_ROOT, resolve_session_file
+from collectors.x_source import resolve_session_file
+from core.env import RAW_DATA_DIR, write_json_export
+from core.text import clean_hashtag as _clean_hashtag
+from core.text import safe_filename_tag as _safe_filename_tag
 
-RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
 X_LOGIN_URL = "https://x.com/i/flow/login"
-X_HOME_URL = "https://x.com/home"
 SEARCH_URL_TEMPLATE = "https://x.com/search?q={query}&src=typed_query&f=live"
 SEARCH_TIMELINE_MARKER = "SearchTimeline"
 VIEWPORT = {"width": 1366, "height": 900}
@@ -80,17 +83,6 @@ class XChallengeError(XScraperError):
 # ---------------------------------------------------------------------------
 
 
-def _clean_hashtag(hashtag: str) -> str:
-    cleaned = hashtag.strip().lstrip("#").strip()
-    if not cleaned:
-        raise ValueError("Hashtag must not be empty.")
-    return cleaned
-
-
-def _safe_filename_tag(hashtag: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", hashtag)
-
-
 def _to_int(value: Any) -> int:
     try:
         return int(value)
@@ -98,7 +90,7 @@ def _to_int(value: Any) -> int:
         return 0
 
 
-def parse_x_datetime(value: Any) -> Optional[str]:
+def parse_x_datetime(value: Any) -> str | None:
     """Convert X web timestamps (``Wed Oct 10 20:19:24 +0000 2018``) to ISO-8601 UTC."""
     if not value:
         return None
@@ -117,7 +109,7 @@ def parse_x_datetime(value: Any) -> Optional[str]:
     return None
 
 
-def _is_default_avatar(profile_image_url: Optional[str], flag: Any = None) -> bool:
+def _is_default_avatar(profile_image_url: str | None, flag: Any = None) -> bool:
     if isinstance(flag, bool):
         return flag
     if not profile_image_url:
@@ -130,7 +122,7 @@ def _is_default_avatar(profile_image_url: Optional[str], flag: Any = None) -> bo
 # ---------------------------------------------------------------------------
 
 
-def _unwrap_tweet_result(result: Any) -> Optional[Mapping[str, Any]]:
+def _unwrap_tweet_result(result: Any) -> Mapping[str, Any] | None:
     """Unwrap ``TweetWithVisibilityResults`` and skip tombstones/unavailable tweets."""
     if not isinstance(result, Mapping):
         return None
@@ -171,7 +163,7 @@ def iter_tweet_results(payload: Any) -> Iterator[Mapping[str, Any]]:
             stack.extend(reversed(node))
 
 
-def normalize_graphql_user(user_result: Any) -> Optional[dict[str, Any]]:
+def normalize_graphql_user(user_result: Any) -> dict[str, Any] | None:
     """Normalize a GraphQL ``User`` result into the x_collector user schema."""
     if not isinstance(user_result, Mapping):
         return None
@@ -225,7 +217,7 @@ def normalize_graphql_user(user_result: Any) -> Optional[dict[str, Any]]:
     }
 
 
-def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> dict[str, Any] | None:
     """Normalize a GraphQL ``Tweet`` result into the x_collector tweet schema."""
     legacy: Mapping[str, Any] = tweet_result.get("legacy") or {}
     tweet_id = str(tweet_result.get("rest_id") or legacy.get("id_str") or "")
@@ -285,8 +277,8 @@ def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> Optional[dict[st
 
 def parse_search_timeline_payload(
     payload: Any,
-    tweets: Optional[MutableMapping[str, dict[str, Any]]] = None,
-    users: Optional[MutableMapping[str, dict[str, Any]]] = None,
+    tweets: MutableMapping[str, dict[str, Any]] | None = None,
+    users: MutableMapping[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Parse one SearchTimeline GraphQL JSON payload into (tweets_by_id, users_by_id).
 
@@ -313,7 +305,7 @@ def build_payload(
     hashtag: str,
     tweets: Iterable[Mapping[str, Any]],
     users: Mapping[str, Mapping[str, Any]],
-    scrape_meta: Optional[Mapping[str, Any]] = None,
+    scrape_meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the normalized raw export (identical top-level keys as x_collector)."""
     tweet_list = sorted(
@@ -347,7 +339,121 @@ def _log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def create_x_session(session_file: Optional[str] = None) -> Path:
+def _check_search_page(page: Any) -> None:
+    """Abort cleanly if X redirected to login or presented an interactive verification gate."""
+    if _is_login_url(page.url):
+        raise XSessionExpiredError(
+            "X leitet auf die Login-Seite um – die Session ist abgelaufen oder ungültig. "
+            "Bitte `python main.py x-login` erneut ausführen."
+        )
+    if _is_challenge_url(page.url):
+        raise XChallengeError(
+            "X verlangt eine Verifizierung. Der Collector bricht ab und umgeht diese nicht. "
+            "Bitte melde dich mit `python main.py x-login` im sichtbaren Browser neu an."
+        )
+
+
+def _collect_search_timeline_tweets(
+    *,
+    clean_tag: str,
+    target: int,
+    session_path: Path,
+    headless: bool,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, Any], int]:
+    """Open X live search in Playwright and drain ``SearchTimeline`` GraphQL responses."""
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import sync_playwright
+
+    tweets: dict[str, dict[str, Any]] = {}
+    users: dict[str, dict[str, Any]] = {}
+    pending: deque[Any] = deque()
+    state: dict[str, Any] = {"rate_limited": False, "responses": 0, "http_errors": []}
+
+    def _on_response(response: Any) -> None:
+        if "/graphql/" not in response.url or SEARCH_TIMELINE_MARKER not in response.url:
+            return
+        if response.status == 429:
+            state["rate_limited"] = True
+        elif response.status >= 400:
+            state["http_errors"].append(response.status)
+        else:
+            pending.append(response)
+
+    def _drain_pending() -> None:
+        while pending:
+            response = pending.popleft()
+            try:
+                payload = response.json()
+            except (PlaywrightError, json.JSONDecodeError, ValueError):
+                continue
+            state["responses"] += 1
+            parse_search_timeline_payload(payload, tweets, users)
+
+    url = SEARCH_URL_TEMPLATE.format(query=quote(f"#{clean_tag}"))
+    scroll_rounds = 0
+    idle_rounds = 0
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=headless)
+        try:
+            context = browser.new_context(
+                storage_state=str(session_path), viewport=VIEWPORT, locale="de-DE"
+            )
+            page = context.new_page()
+            page.on("response", _on_response)
+            _log(f"Öffne X-Suche für #{clean_tag} (Ziel: {target} Tweets) ...")
+            page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            page.wait_for_timeout(random.uniform(MIN_SCROLL_DELAY, MAX_SCROLL_DELAY) * 1000)
+            _check_search_page(page)
+            _drain_pending()
+
+            max_rounds = max(10, target // 4 + 10)
+            while len(tweets) < target and scroll_rounds < max_rounds:
+                if state["rate_limited"]:
+                    break
+                before = len(tweets)
+                page.mouse.wheel(0, random.randint(1800, 2800))
+                page.wait_for_timeout(random.uniform(MIN_SCROLL_DELAY, MAX_SCROLL_DELAY) * 1000)
+                scroll_rounds += 1
+                _check_search_page(page)
+                _drain_pending()
+                if len(tweets) == before:
+                    idle_rounds += 1
+                    if idle_rounds >= MAX_IDLE_ROUNDS:
+                        break
+                else:
+                    idle_rounds = 0
+                    _log(f"  {min(len(tweets), target)}/{target} Tweets gesammelt ...")
+
+            # Refresh stored cookies so the session stays valid longer.
+            with contextlib.suppress(PlaywrightError):
+                context.storage_state(path=str(session_path))
+        finally:
+            browser.close()
+
+    return tweets, users, state, scroll_rounds
+
+
+def _validate_scrape_outcome(tweets: Mapping[str, Any], state: Mapping[str, Any]) -> None:
+    """Raise on fatal rate limits or zero GraphQL responses after a scrape session."""
+    if state["rate_limited"]:
+        msg = (
+            "X hat die Anfragen mit HTTP 429 (Rate-Limit) beantwortet. "
+            "Bitte 15+ Minuten warten und mit weniger Tweets erneut versuchen."
+        )
+        if not tweets:
+            raise XRateLimitError(msg)
+        _log(f"Hinweis: {msg} Es werden {len(tweets)} bereits gesammelte Tweets gespeichert.")
+    if not tweets and state["responses"] == 0:
+        detail = f" (HTTP {sorted(set(state['http_errors']))})" if state["http_errors"] else ""
+        raise XScraperError(
+            "Keine SearchTimeline-Antworten empfangen" + detail + ". "
+            "Möglicherweise blockiert X den Headless-Modus – versuche `--headed` "
+            "oder lege die Session mit `python main.py x-login` neu an."
+        )
+
+
+def create_x_session(session_file: str | None = None) -> Path:
     """Open a visible Chromium window for a one-time manual X login and store the session.
 
     The user logs in (incl. any 2FA / verification step) directly in the browser window.
@@ -416,9 +522,6 @@ def scrape_x_hashtag(
     Raises:
         XSessionMissingError, XSessionExpiredError, XChallengeError, XRateLimitError.
     """
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import sync_playwright
-
     clean_tag = _clean_hashtag(hashtag)
     target = max(1, min(int(max_tweets), MAX_TWEETS_HARD_CAP))
     session_path = resolve_session_file(session_file)
@@ -428,104 +531,14 @@ def scrape_x_hashtag(
             "Lege sie einmalig mit `python main.py x-login` an."
         )
 
-    tweets: dict[str, dict[str, Any]] = {}
-    users: dict[str, dict[str, Any]] = {}
-    pending: list[Any] = []
-    state: dict[str, Any] = {"rate_limited": False, "responses": 0, "http_errors": []}
-
-    def _on_response(response: Any) -> None:
-        if "/graphql/" not in response.url or SEARCH_TIMELINE_MARKER not in response.url:
-            return
-        if response.status == 429:
-            state["rate_limited"] = True
-        elif response.status >= 400:
-            state["http_errors"].append(response.status)
-        else:
-            pending.append(response)
-
-    def _drain_pending() -> None:
-        while pending:
-            response = pending.pop(0)
-            try:
-                payload = response.json()
-            except (PlaywrightError, json.JSONDecodeError, ValueError):
-                continue
-            state["responses"] += 1
-            parse_search_timeline_payload(payload, tweets, users)
-
-    def _check_page(page: Any) -> None:
-        if _is_login_url(page.url):
-            raise XSessionExpiredError(
-                "X leitet auf die Login-Seite um – die Session ist abgelaufen oder ungültig. "
-                "Bitte `python main.py x-login` erneut ausführen."
-            )
-        if _is_challenge_url(page.url):
-            raise XChallengeError(
-                "X verlangt eine Verifizierung. Der Collector bricht ab und umgeht diese nicht. "
-                "Bitte melde dich mit `python main.py x-login` im sichtbaren Browser neu an."
-            )
-
-    query = quote(f"#{clean_tag}")
-    url = SEARCH_URL_TEMPLATE.format(query=query)
     started = time.monotonic()
-    scroll_rounds = 0
-    idle_rounds = 0
-
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=headless)
-        try:
-            context = browser.new_context(
-                storage_state=str(session_path), viewport=VIEWPORT, locale="de-DE"
-            )
-            page = context.new_page()
-            page.on("response", _on_response)
-            _log(f"Öffne X-Suche für #{clean_tag} (Ziel: {target} Tweets) ...")
-            page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-            page.wait_for_timeout(random.uniform(MIN_SCROLL_DELAY, MAX_SCROLL_DELAY) * 1000)
-            _check_page(page)
-            _drain_pending()
-
-            max_rounds = max(10, target // 4 + 10)
-            while len(tweets) < target and scroll_rounds < max_rounds:
-                if state["rate_limited"]:
-                    break
-                before = len(tweets)
-                page.mouse.wheel(0, random.randint(1800, 2800))
-                page.wait_for_timeout(random.uniform(MIN_SCROLL_DELAY, MAX_SCROLL_DELAY) * 1000)
-                scroll_rounds += 1
-                _check_page(page)
-                _drain_pending()
-                if len(tweets) == before:
-                    idle_rounds += 1
-                    if idle_rounds >= MAX_IDLE_ROUNDS:
-                        break
-                else:
-                    idle_rounds = 0
-                    _log(f"  {min(len(tweets), target)}/{target} Tweets gesammelt ...")
-
-            # Refresh stored cookies so the session stays valid longer.
-            try:
-                context.storage_state(path=str(session_path))
-            except PlaywrightError:
-                pass
-        finally:
-            browser.close()
-
-    if state["rate_limited"]:
-        msg = (
-            "X hat die Anfragen mit HTTP 429 (Rate-Limit) beantwortet. "
-            "Bitte 15+ Minuten warten und mit weniger Tweets erneut versuchen."
-        )
-        if not tweets:
-            raise XRateLimitError(msg)
-        _log(f"Hinweis: {msg} Es werden {len(tweets)} bereits gesammelte Tweets gespeichert.")
-    if not tweets and state["responses"] == 0:
-        detail = f" (HTTP {sorted(set(state['http_errors']))})" if state["http_errors"] else ""
-        raise XScraperError(
-            "Keine SearchTimeline-Antworten empfangen" + detail + ". "
-            "Möglicherweise blockiert X den Headless-Modus – versuche `--headed` "
-            "oder lege die Session mit `python main.py x-login` neu an."
-        )
+    tweets, users, state, scroll_rounds = _collect_search_timeline_tweets(
+        clean_tag=clean_tag,
+        target=target,
+        session_path=session_path,
+        headless=headless,
+    )
+    _validate_scrape_outcome(tweets, state)
 
     ordered = sorted(tweets.values(), key=lambda t: t.get("created_at") or "", reverse=True)[:target]
     payload = build_payload(
@@ -543,7 +556,6 @@ def scrape_x_hashtag(
     )
     if save:
         output_path = RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        write_json_export(payload, output_path)
         _log(f"Gespeichert: {output_path} ({len(payload['tweets'])} Tweets, {len(payload['users'])} User)")
     return payload

@@ -6,17 +6,20 @@ Optimized for Neon serverless compute efficiency via batched execute_values upse
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Sequence, Union
+from types import TracebackType
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from dotenv import load_dotenv
 from psycopg2.extras import Json, RealDictCursor, execute_values
 from psycopg2.pool import ThreadedConnectionPool
 
+from core.constants import BOT_TYPE_BENIGN
+from core.env import RAW_DATA_DIR, load_project_env
+
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _ensure_sslmode(database_url: str) -> str:
@@ -28,21 +31,40 @@ def _ensure_sslmode(database_url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(query_params)))
 
 
+def _delete_raw_files_for_contexts(contexts: Sequence[str]) -> int:
+    """Remove matching raw JSON export files under ``RAW_DATA_DIR`` for deleted target contexts."""
+    removed = 0
+    for ctx in contexts:
+        candidate: Path | None = None
+        if ctx.startswith("video:"):
+            vid = ctx.split(":", 1)[1].strip()
+            candidate = RAW_DATA_DIR / f"youtube_{vid}.json"
+        elif ctx.startswith("hashtag:"):
+            tag = ctx.split(":", 1)[1].strip().lstrip("#")
+            candidate = RAW_DATA_DIR / f"x_{tag}.json"
+        elif ctx.startswith("subreddit:"):
+            sub = ctx.split(":", 1)[1].strip()
+            candidate = RAW_DATA_DIR / f"reddit_sub_{sub}.json"
+        elif ctx.startswith("reddit_post:"):
+            pid = ctx.split(":", 1)[1].strip()
+            candidate = RAW_DATA_DIR / f"reddit_post_{pid}.json"
+        if candidate is not None and candidate.exists() and candidate.is_file():
+            candidate.unlink()
+            removed += 1
+    return removed
+
+
 class DatabaseClient:
     """Thread-safe PostgreSQL client backed by psycopg2 ThreadedConnectionPool."""
 
     def __init__(
         self,
-        database_url: Optional[str] = None,
+        database_url: str | None = None,
         minconn: int = 1,
         maxconn: int = 10,
-        dotenv_path: Optional[Union[str, Path]] = None,
+        dotenv_path: str | Path | None = None,
     ) -> None:
-        if dotenv_path is not None:
-            load_dotenv(dotenv_path=dotenv_path)
-        else:
-            load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-            load_dotenv()
+        load_project_env(dotenv_path=dotenv_path)
 
         raw_url = database_url or os.getenv("DATABASE_URL")
         if not raw_url:
@@ -57,10 +79,15 @@ class DatabaseClient:
             dsn=self.database_url,
         )
 
-    def __enter__(self) -> "DatabaseClient":
+    def __enter__(self) -> DatabaseClient:
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         self.close()
 
     def close(self) -> None:
@@ -83,19 +110,17 @@ class DatabaseClient:
 
     def health_check(self) -> bool:
         """Verify database connectivity with a lightweight query."""
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1;")
-                row = cur.fetchone()
-                return bool(row and row[0] == 1)
+        with self.get_connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1;")
+            row = cur.fetchone()
+            return bool(row and row[0] == 1)
 
-    def apply_schema(self, schema_path: Optional[Union[str, Path]] = None) -> None:
+    def apply_schema(self, schema_path: str | Path | None = None) -> None:
         """Apply SQL schema statements from schema_path (defaults to database/schema.sql)."""
         path = Path(schema_path) if schema_path is not None else DEFAULT_SCHEMA_PATH
         sql = path.read_text(encoding="utf-8")
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
+        with self.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(sql)
 
     def upsert_accounts(
         self,
@@ -164,16 +189,15 @@ class DatabaseClient:
                 bool(a.get("hidden_subscribers", False)),
                 bool(a.get("is_default_avatar", False)),
                 round(float(a.get("bot_score", 0.0)), 2),
-                str(a.get("bot_type", "Unauffällig")),
+                str(a.get("bot_type", BOT_TYPE_BENIGN)),
                 Json(a.get("indicators") or {}),
                 Json(a.get("profile_metadata") or {}),
             )
             for a in deduped.values()
         ]
 
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                execute_values(cur, query, values, page_size=page_size)
+        with self.get_connection() as conn, conn.cursor() as cur:
+            execute_values(cur, query, values, page_size=page_size)
         return len(values)
 
     def upsert_posts(
@@ -251,15 +275,14 @@ class DatabaseClient:
             for p in deduped.values()
         ]
 
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                execute_values(cur, query, values, page_size=page_size)
+        with self.get_connection() as conn, conn.cursor() as cur:
+            execute_values(cur, query, values, page_size=page_size)
         return len(values)
 
     def replace_campaigns(
         self,
         campaigns: Sequence[Mapping[str, Any]],
-        target_contexts: Optional[Sequence[str]] = None,
+        target_contexts: Sequence[str] | None = None,
         page_size: int = 500,
     ) -> int:
         """Replace campaigns for the given target_contexts (or all) in one transaction."""
@@ -315,27 +338,26 @@ class DatabaseClient:
             for c in campaigns
         ]
 
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                if target_contexts is not None:
-                    contexts = list(dict.fromkeys(str(ctx) for ctx in target_contexts if ctx))
-                    if contexts:
-                        cur.execute(
-                            "DELETE FROM campaigns WHERE target_context = ANY(%s);",
-                            (contexts,),
-                        )
-                else:
-                    cur.execute("DELETE FROM campaigns;")
+        with self.get_connection() as conn, conn.cursor() as cur:
+            if target_contexts is not None:
+                contexts = list(dict.fromkeys(str(ctx) for ctx in target_contexts if ctx))
+                if contexts:
+                    cur.execute(
+                        "DELETE FROM campaigns WHERE target_context = ANY(%s);",
+                        (contexts,),
+                    )
+            else:
+                cur.execute("DELETE FROM campaigns;")
 
-                if values:
-                    execute_values(cur, insert_query, values, page_size=page_size)
+            if values:
+                execute_values(cur, insert_query, values, page_size=page_size)
 
         return len(values)
 
     def get_top_accounts(
         self,
         limit: int = 20,
-        platform: Optional[str] = None,
+        platform: str | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch highest-scoring accounts ordered by bot_score descending."""
         params: list[Any] = []
@@ -352,16 +374,15 @@ class DatabaseClient:
             ORDER BY bot_score DESC, account_id ASC
             LIMIT %s;
         """
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(query, params)
-                return [dict(row) for row in cur.fetchall()]
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
 
     def list_accounts(
         self,
-        platform: Optional[str] = None,
+        platform: str | None = None,
         min_bot_score: float = 0.0,
-        bot_types: Optional[Sequence[str]] = None,
+        bot_types: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return accounts filtered by platform, minimum bot_score, and bot_type."""
         clauses: list[str] = ["bot_score >= %s"]
@@ -384,17 +405,16 @@ class DatabaseClient:
             {where_sql}
             ORDER BY bot_score DESC, account_id ASC;
         """
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(query, params)
-                return [dict(row) for row in cur.fetchall()]
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
 
     def list_posts(
         self,
-        account_id: Optional[str] = None,
-        account_ids: Optional[Sequence[str]] = None,
-        platform: Optional[str] = None,
-        target_context: Optional[str] = None,
+        account_id: str | None = None,
+        account_ids: Sequence[str] | None = None,
+        platform: str | None = None,
+        target_context: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return posts filtered by account(s), platform, or target_context."""
         clauses: list[str] = []
@@ -423,12 +443,11 @@ class DatabaseClient:
             {where_sql}
             ORDER BY published_at DESC NULLS LAST, post_id ASC;
         """
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(query, params)
-                return [dict(row) for row in cur.fetchall()]
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
 
-    def list_campaigns(self, platform: Optional[str] = None) -> list[dict[str, Any]]:
+    def list_campaigns(self, platform: str | None = None) -> list[dict[str, Any]]:
         """Return stored campaigns ordered by average bot score descending."""
         params: list[Any] = []
         where_sql = ""
@@ -442,14 +461,13 @@ class DatabaseClient:
             {where_sql}
             ORDER BY avg_bot_score DESC, account_count DESC;
         """
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(query, params)
-                return [dict(row) for row in cur.fetchall()]
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
 
     @staticmethod
     def _canonicalize_watchlist_target(platform: str, target_value: str) -> str:
-        """Normalize YouTube URLs/handles and X hashtags to a canonical target_value."""
+        """Normalize YouTube URLs/handles, Reddit targets, and X hashtags to a canonical target_value."""
         clean = target_value.strip()
         if not clean:
             raise ValueError("target_value must not be empty.")
@@ -460,13 +478,13 @@ class DatabaseClient:
             return f"#{tag}"
         if platform == "youtube":
             try:
-                from collectors.youtube_collector import parse_youtube_target
+                from collectors.youtube_source import parse_youtube_target
 
                 kind, value = parse_youtube_target(clean)
                 if kind == "handle":
                     return f"@{value.lstrip('@')}"
                 return value
-            except Exception:
+            except ValueError:
                 return clean
         if platform == "reddit":
             try:
@@ -474,7 +492,7 @@ class DatabaseClient:
 
                 kind, value = parse_reddit_target(clean)
                 return f"r/{value}" if kind == "subreddit" else f"reddit_post:{value}"
-            except Exception:
+            except ValueError:
                 return clean
         return clean
 
@@ -482,76 +500,75 @@ class DatabaseClient:
         self,
         platform: str,
         target_value: str,
-        display_label: Optional[str] = None,
-        config: Optional[Mapping[str, Any]] = None,
+        display_label: str | None = None,
+        config: Mapping[str, Any] | None = None,
         is_active: bool = True,
     ) -> dict[str, Any]:
         """Insert or update a persistent watchlist target in Neon without duplicates."""
         clean_target = self._canonicalize_watchlist_target(platform, target_value)
         label = (display_label or clean_target).strip()
 
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                # Case-insensitive & legacy-URL match to prevent duplicates like @Tagesschau vs @tagesschau
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            # Case-insensitive & legacy-URL match to prevent duplicates like @Tagesschau vs @tagesschau
+            cur.execute(
+                """
+                SELECT id
+                FROM watchlist
+                WHERE platform = %s
+                  AND (
+                      LOWER(target_value) = LOWER(%s)
+                      OR LOWER(target_value) = LOWER(%s)
+                  )
+                LIMIT 1;
+                """,
+                (platform, clean_target, target_value.strip()),
+            )
+            existing = cur.fetchone()
+            if existing is not None:
                 cur.execute(
                     """
-                    SELECT id
-                    FROM watchlist
-                    WHERE platform = %s
-                      AND (
-                          LOWER(target_value) = LOWER(%s)
-                          OR LOWER(target_value) = LOWER(%s)
-                      )
-                    LIMIT 1;
-                    """,
-                    (platform, clean_target, target_value.strip()),
-                )
-                existing = cur.fetchone()
-                if existing is not None:
-                    cur.execute(
-                        """
-                        UPDATE watchlist
-                        SET target_value = %s,
-                            display_label = COALESCE(%s, watchlist.display_label),
-                            config = %s,
-                            is_active = %s
-                        WHERE id = %s
-                        RETURNING *;
-                        """,
-                        (
-                            clean_target,
-                            label,
-                            Json(dict(config or {})),
-                            bool(is_active),
-                            int(existing["id"]),
-                        ),
-                    )
-                    return dict(cur.fetchone())
-
-                cur.execute(
-                    """
-                    INSERT INTO watchlist (
-                        platform,
-                        target_value,
-                        display_label,
-                        config,
-                        is_active
-                    )
-                    VALUES (%s, %s, %s, %s, %s)
-                    ON CONFLICT (target_value) DO UPDATE SET
-                        platform = EXCLUDED.platform,
-                        display_label = COALESCE(EXCLUDED.display_label, watchlist.display_label),
-                        config = EXCLUDED.config,
-                        is_active = EXCLUDED.is_active
+                    UPDATE watchlist
+                    SET target_value = %s,
+                        display_label = COALESCE(%s, watchlist.display_label),
+                        config = %s,
+                        is_active = %s
+                    WHERE id = %s
                     RETURNING *;
                     """,
-                    (platform, clean_target, label, Json(dict(config or {})), bool(is_active)),
+                    (
+                        clean_target,
+                        label,
+                        Json(dict(config or {})),
+                        bool(is_active),
+                        int(existing["id"]),
+                    ),
                 )
                 return dict(cur.fetchone())
 
+            cur.execute(
+                """
+                INSERT INTO watchlist (
+                    platform,
+                    target_value,
+                    display_label,
+                    config,
+                    is_active
+                )
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (target_value) DO UPDATE SET
+                    platform = EXCLUDED.platform,
+                    display_label = COALESCE(EXCLUDED.display_label, watchlist.display_label),
+                    config = EXCLUDED.config,
+                    is_active = EXCLUDED.is_active
+                RETURNING *;
+                """,
+                (platform, clean_target, label, Json(dict(config or {})), bool(is_active)),
+            )
+            return dict(cur.fetchone())
+
     def list_watchlist_items(
         self,
-        platform: Optional[str] = None,
+        platform: str | None = None,
         active_only: bool = False,
     ) -> list[dict[str, Any]]:
         """List saved watchlist targets with optional platform and active filters."""
@@ -570,79 +587,47 @@ class DatabaseClient:
             {where_sql}
             ORDER BY is_active DESC, created_at DESC, id DESC;
         """
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(query, params)
-                return [dict(row) for row in cur.fetchall()]
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            return [dict(row) for row in cur.fetchall()]
+
+    def _update_watchlist_returning(
+        self,
+        set_clause: str,
+        params: tuple[Any, ...],
+    ) -> dict[str, Any] | None:
+        """Execute a single-row ``UPDATE watchlist SET ... WHERE id = %s RETURNING *``."""
+        query = f"UPDATE watchlist SET {set_clause} WHERE id = %s RETURNING *;"
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(query, params)
+            row = cur.fetchone()
+            return dict(row) if row is not None else None
 
     def toggle_watchlist_item(
         self,
         item_id: int,
-        is_active: Optional[bool] = None,
-    ) -> Optional[dict[str, Any]]:
+        is_active: bool | None = None,
+    ) -> dict[str, Any] | None:
         """Toggle (or explicitly set) is_active for a watchlist item."""
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                if is_active is None:
-                    cur.execute(
-                        """
-                        UPDATE watchlist
-                        SET is_active = NOT is_active
-                        WHERE id = %s
-                        RETURNING *;
-                        """,
-                        (int(item_id),),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        UPDATE watchlist
-                        SET is_active = %s
-                        WHERE id = %s
-                        RETURNING *;
-                        """,
-                        (bool(is_active), int(item_id)),
-                    )
-                row = cur.fetchone()
-                return dict(row) if row is not None else None
+        if is_active is None:
+            return self._update_watchlist_returning("is_active = NOT is_active", (int(item_id),))
+        return self._update_watchlist_returning("is_active = %s", (bool(is_active), int(item_id)))
 
     def delete_watchlist_item(self, item_id: int) -> int:
         """Delete a watchlist item by ID and return number of deleted rows."""
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM watchlist WHERE id = %s;", (int(item_id),))
-                return cur.rowcount
+        with self.get_connection() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM watchlist WHERE id = %s;", (int(item_id),))
+            return cur.rowcount
 
     def update_watchlist_last_scanned(
         self,
         item_id: int,
-        scanned_at: Optional[Any] = None,
-    ) -> Optional[dict[str, Any]]:
+        scanned_at: Any | None = None,
+    ) -> dict[str, Any] | None:
         """Update last_scanned_at for a watchlist entry (defaults to NOW())."""
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                if scanned_at is None:
-                    cur.execute(
-                        """
-                        UPDATE watchlist
-                        SET last_scanned_at = NOW()
-                        WHERE id = %s
-                        RETURNING *;
-                        """,
-                        (int(item_id),),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        UPDATE watchlist
-                        SET last_scanned_at = %s
-                        WHERE id = %s
-                        RETURNING *;
-                        """,
-                        (scanned_at, int(item_id)),
-                    )
-                row = cur.fetchone()
-                return dict(row) if row is not None else None
+        if scanned_at is None:
+            return self._update_watchlist_returning("last_scanned_at = NOW()", (int(item_id),))
+        return self._update_watchlist_returning("last_scanned_at = %s", (scanned_at, int(item_id)))
 
     def clear_analysis_data(
         self,
@@ -658,25 +643,22 @@ class DatabaseClient:
             "raw_files": 0,
         }
 
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM posts;")
-                deleted["posts"] = cur.rowcount
-                cur.execute("DELETE FROM campaigns;")
-                deleted["campaigns"] = cur.rowcount
-                cur.execute("DELETE FROM accounts;")
-                deleted["accounts"] = cur.rowcount
-                if not keep_watchlist:
-                    cur.execute("DELETE FROM watchlist;")
-                    deleted["watchlist"] = cur.rowcount
+        with self.get_connection() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM posts;")
+            deleted["posts"] = cur.rowcount
+            cur.execute("DELETE FROM campaigns;")
+            deleted["campaigns"] = cur.rowcount
+            cur.execute("DELETE FROM accounts;")
+            deleted["accounts"] = cur.rowcount
+            if not keep_watchlist:
+                cur.execute("DELETE FROM watchlist;")
+                deleted["watchlist"] = cur.rowcount
 
-        if clear_raw_files:
-            raw_dir = PROJECT_ROOT / "data" / "raw"
-            if raw_dir.exists():
-                for json_file in raw_dir.glob("*.json"):
-                    if json_file.is_file():
-                        json_file.unlink()
-                        deleted["raw_files"] += 1
+        if clear_raw_files and RAW_DATA_DIR.exists():
+            for json_file in RAW_DATA_DIR.glob("*.json"):
+                if json_file.is_file():
+                    json_file.unlink()
+                    deleted["raw_files"] += 1
 
         return deleted
 
@@ -685,11 +667,13 @@ class DatabaseClient:
         target_context: str,
         clear_raw_file: bool = True,
     ) -> dict[str, int]:
-        """Delete a single analyzed video, hashtag, or channel from posts, campaigns, and orphaned accounts.
+        """Delete a single analyzed target from posts, campaigns, and orphaned accounts.
 
         Supports:
         - ``video:<video_id>``
         - ``hashtag:<tag>``
+        - ``subreddit:<name>``
+        - ``reddit_post:<post_id>``
         - ``channel:<channel_id_or_handle>`` (matches ``posts.raw_metadata``)
         """
         clean_target = (target_context or "").strip()
@@ -704,66 +688,48 @@ class DatabaseClient:
         }
         affected_contexts: list[str] = []
 
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                if clean_target.startswith("channel:"):
-                    channel_key = clean_target.split(":", 1)[1].strip()
-                    cur.execute(
-                        """
-                        SELECT DISTINCT target_context
-                        FROM posts
-                        WHERE raw_metadata->>'source_channel_id' = %s
-                           OR raw_metadata->>'source_channel_handle' = %s
-                           OR raw_metadata->>'source_channel_title' = %s;
-                        """,
-                        (channel_key, channel_key, channel_key),
-                    )
-                    affected_contexts = [str(row[0]) for row in cur.fetchall() if row[0]]
-                else:
-                    affected_contexts = [clean_target]
+        with self.get_connection() as conn, conn.cursor() as cur:
+            if clean_target.startswith("channel:"):
+                channel_key = clean_target.split(":", 1)[1].strip()
+                cur.execute(
+                    """
+                    SELECT DISTINCT target_context
+                    FROM posts
+                    WHERE raw_metadata->>'source_channel_id' = %s
+                       OR raw_metadata->>'source_channel_handle' = %s
+                       OR raw_metadata->>'source_channel_title' = %s;
+                    """,
+                    (channel_key, channel_key, channel_key),
+                )
+                affected_contexts = [str(row[0]) for row in cur.fetchall() if row[0]]
+            else:
+                affected_contexts = [clean_target]
 
-                if affected_contexts:
-                    cur.execute(
-                        "DELETE FROM posts WHERE target_context = ANY(%s);",
-                        (affected_contexts,),
-                    )
-                    deleted["posts"] = cur.rowcount
+            if affected_contexts:
+                cur.execute(
+                    "DELETE FROM posts WHERE target_context = ANY(%s);",
+                    (affected_contexts,),
+                )
+                deleted["posts"] = cur.rowcount
 
-                    cur.execute(
-                        "DELETE FROM campaigns WHERE target_context = ANY(%s);",
-                        (affected_contexts,),
-                    )
-                    deleted["campaigns"] = cur.rowcount
+                cur.execute(
+                    "DELETE FROM campaigns WHERE target_context = ANY(%s);",
+                    (affected_contexts,),
+                )
+                deleted["campaigns"] = cur.rowcount
 
-                    cur.execute(
-                        """
-                        DELETE FROM accounts a
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM posts p WHERE p.account_id = a.account_id
-                        );
-                        """
-                    )
-                    deleted["accounts"] = cur.rowcount
+                cur.execute(
+                    """
+                    DELETE FROM accounts a
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM posts p WHERE p.account_id = a.account_id
+                    );
+                    """
+                )
+                deleted["accounts"] = cur.rowcount
 
         if clear_raw_file and affected_contexts:
-            raw_dir = PROJECT_ROOT / "data" / "raw"
-            for ctx in affected_contexts:
-                candidate: Optional[Path] = None
-                if ctx.startswith("video:"):
-                    vid = ctx.split(":", 1)[1].strip()
-                    candidate = raw_dir / f"youtube_{vid}.json"
-                elif ctx.startswith("hashtag:"):
-                    tag = ctx.split(":", 1)[1].strip().lstrip("#")
-                    candidate = raw_dir / f"x_{tag}.json"
-                elif ctx.startswith("subreddit:"):
-                    sub = ctx.split(":", 1)[1].strip()
-                    candidate = raw_dir / f"reddit_sub_{sub}.json"
-                elif ctx.startswith("reddit_post:"):
-                    pid = ctx.split(":", 1)[1].strip()
-                    candidate = raw_dir / f"reddit_post_{pid}.json"
-                if candidate is not None and candidate.exists() and candidate.is_file():
-                    candidate.unlink()
-                    deleted["raw_files"] += 1
+            deleted["raw_files"] = _delete_raw_files_for_contexts(affected_contexts)
 
         return deleted
 
@@ -772,85 +738,80 @@ class DatabaseClient:
         account_id: str,
         platform: str,
         label: str,
-        notes: Optional[str] = None,
+        notes: str | None = None,
     ) -> dict[str, Any]:
         """Store or update a human analyst verification label ('bot' or 'human')."""
         clean_label = label.strip().lower()
         if clean_label not in ("bot", "human"):
             raise ValueError(f"Ungültiges Label '{label}'. Erlaubt: 'bot' oder 'human'.")
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(
-                    """
-                    INSERT INTO account_labels (account_id, platform, label, notes, labeled_at)
-                    VALUES (%s, %s, %s, %s, NOW())
-                    ON CONFLICT (account_id) DO UPDATE SET
-                        platform = EXCLUDED.platform,
-                        label = EXCLUDED.label,
-                        notes = EXCLUDED.notes,
-                        labeled_at = NOW()
-                    RETURNING account_id, platform, label, notes, labeled_at;
-                    """,
-                    (account_id, platform, clean_label, notes),
-                )
-                return dict(cur.fetchone())
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                INSERT INTO account_labels (account_id, platform, label, notes, labeled_at)
+                VALUES (%s, %s, %s, %s, NOW())
+                ON CONFLICT (account_id) DO UPDATE SET
+                    platform = EXCLUDED.platform,
+                    label = EXCLUDED.label,
+                    notes = EXCLUDED.notes,
+                    labeled_at = NOW()
+                RETURNING account_id, platform, label, notes, labeled_at;
+                """,
+                (account_id, platform, clean_label, notes),
+            )
+            return dict(cur.fetchone())
 
     def delete_account_label(self, account_id: str) -> bool:
         """Remove a manual analyst label for an account."""
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM account_labels WHERE account_id = %s;",
-                    (account_id,),
-                )
-                return cur.rowcount > 0
+        with self.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM account_labels WHERE account_id = %s;",
+                (account_id,),
+            )
+            return cur.rowcount > 0
 
     def list_account_labels(self) -> dict[str, dict[str, Any]]:
         """Return all analyst verification labels keyed by account_id."""
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(
-                    """
-                    SELECT account_id, platform, label, notes, labeled_at
-                    FROM account_labels
-                    ORDER BY labeled_at DESC;
-                    """
-                )
-                return {str(row["account_id"]): dict(row) for row in cur.fetchall()}
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT account_id, platform, label, notes, labeled_at
+                FROM account_labels
+                ORDER BY labeled_at DESC;
+                """
+            )
+            return {str(row["account_id"]): dict(row) for row in cur.fetchall()}
 
     def list_post_activity_summary(
         self,
-        platform: Optional[str] = None,
+        platform: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return lightweight longitudinal post metadata for entropy and cross-target co-activity."""
         where_sql = "WHERE platform = %s" if platform else ""
         params = (platform,) if platform else ()
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(
-                    f"""
-                    SELECT
-                        post_id,
-                        account_id,
-                        platform,
-                        target_context,
-                        published_at,
-                        raw_metadata->>'source_channel_id' AS source_channel_id,
-                        raw_metadata->>'subreddit' AS subreddit,
-                        raw_metadata->>'post_id' AS reddit_post_id
-                    FROM posts
-                    {where_sql};
-                    """,
-                    params,
-                )
-                return [dict(row) for row in cur.fetchall()]
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                f"""
+                SELECT
+                    post_id,
+                    account_id,
+                    platform,
+                    target_context,
+                    published_at,
+                    raw_metadata->>'source_channel_id' AS source_channel_id,
+                    raw_metadata->>'subreddit' AS subreddit,
+                    raw_metadata->>'post_id' AS reddit_post_id
+                FROM posts
+                {where_sql};
+                """,
+                params,
+            )
+            return [dict(row) for row in cur.fetchall()]
 
     def get_table_counts(self) -> dict[str, int]:
         """Return row counts for accounts, posts, campaigns, watchlist, and account_labels."""
-        with self.get_connection() as conn:
-            with conn.cursor() as cur:
-                counts: dict[str, int] = {}
-                for table in ("accounts", "posts", "campaigns", "watchlist", "account_labels"):
-                    cur.execute(f"SELECT COUNT(*) FROM {table};")
-                    counts[table] = int(cur.fetchone()[0])
-                return counts
+        with self.get_connection() as conn, conn.cursor() as cur:
+            counts: dict[str, int] = {}
+            for table in ("accounts", "posts", "campaigns", "watchlist", "account_labels"):
+                cur.execute(f"SELECT COUNT(*) FROM {table};")
+                counts[table] = int(cur.fetchone()[0])
+            return counts

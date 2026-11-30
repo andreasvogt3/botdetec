@@ -8,13 +8,10 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Optional
 from urllib.parse import urlparse
 
-from dotenv import load_dotenv
+from core.env import load_project_env
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_USER_AGENT = "botdetec/1.0 (OSINT bot-detection research)"
 VALID_REDDIT_SOURCES = ("auto", "api", "arctic_shift", "sample")
 
@@ -44,12 +41,7 @@ class RedditSourceStatus:
         return SOURCE_LABELS.get(self.resolved, self.resolved)
 
 
-def _load_env() -> None:
-    load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-    load_dotenv()
-
-
-def normalize_reddit_source(source: Optional[str]) -> str:
+def normalize_reddit_source(source: str | None) -> str:
     """Validate a ``REDDIT_DATA_SOURCE`` value; empty maps to ``auto``."""
     value = (source or "").strip().lower()
     if not value:
@@ -62,7 +54,7 @@ def normalize_reddit_source(source: Optional[str]) -> str:
 
 
 def resolve_reddit_source(
-    source: Optional[str] = None,
+    source: str | None = None,
     force_sample: bool = False,
 ) -> RedditSourceStatus:
     """Resolve active Reddit data source.
@@ -71,7 +63,7 @@ def resolve_reddit_source(
     1. ``REDDIT_CLIENT_ID`` & ``REDDIT_CLIENT_SECRET`` set -> ``api`` (official PRAW OAuth2)
     2. Otherwise -> ``arctic_shift`` (free public Arctic Shift research API, no API key needed)
     """
-    _load_env()
+    load_project_env()
     cid = (os.getenv("REDDIT_CLIENT_ID") or "").strip()
     csec = (os.getenv("REDDIT_CLIENT_SECRET") or "").strip()
     has_creds = bool(cid and csec)

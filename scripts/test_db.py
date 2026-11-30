@@ -1,4 +1,4 @@
-"""End-to-end Neon PostgreSQL verification script for the Phase 2 schema.
+"""End-to-end Neon PostgreSQL verification script for the botdetec schema.
 
 Applies database/schema.sql (accounts, posts, campaigns), batch-upserts a dummy
 account/post/campaign, queries them back, and cleans up all test rows.
@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from database import DatabaseClient
+from database import DatabaseClient  # noqa: E402
 
 
 def main() -> None:
@@ -97,18 +97,16 @@ def main() -> None:
             print(f"   Upserted accounts={acc_n}, posts={post_n}, campaigns={camp_n}")
 
             print("4. Verifying persisted rows...")
-            with db.get_connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT bot_score, bot_type FROM accounts WHERE account_id = %s;", (account_id,))
-                    row = cur.fetchone()
-                    assert row and abs(row[0] - 88.5) < 1e-6 and row[1] == "Krypto/Phishing-Spam"
+            with db.get_connection() as conn, conn.cursor() as cur:
+                cur.execute("SELECT bot_score, bot_type FROM accounts WHERE account_id = %s;", (account_id,))
+                row = cur.fetchone()
+                assert row and abs(row[0] - 88.5) < 1e-6 and row[1] == "Krypto/Phishing-Spam"
             print("   Verified account, post, and campaign records.")
         finally:
             print("5. Cleaning up test rows...")
-            with db.get_connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute("DELETE FROM campaigns WHERE campaign_id = %s;", (campaign_id,))
-                    cur.execute("DELETE FROM accounts WHERE account_id = %s;", (account_id,))
+            with db.get_connection() as conn, conn.cursor() as cur:
+                cur.execute("DELETE FROM campaigns WHERE campaign_id = %s;", (campaign_id,))
+                cur.execute("DELETE FROM accounts WHERE account_id = %s;", (account_id,))
             print("   Cleanup complete.")
 
     print("PASS: Final Neon schema (accounts, posts, campaigns) verified.")

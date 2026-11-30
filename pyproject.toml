@@ -1,0 +1,45 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+exclude = [
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # isort
+    "B",      # flake8-bugbear
+    "UP",     # pyupgrade (bounded by target-version = py310)
+    "SIM",    # flake8-simplify
+    "PERF",   # perflint
+    "PIE",    # flake8-pie
+    "C901",   # McCabe cyclomatic complexity
+    "RUF",    # ruff-specific rules
+]
+ignore = [
+    "E501",   # Long German UI strings, SQL blocks, and sample text templates
+    "RUF001", # Ambiguous Unicode characters (German typography: –, …, ×)
+    "RUF002", # Ambiguous Unicode characters in docstrings
+    "RUF003", # Ambiguous Unicode characters in comments
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.isort]
+known-first-party = ["analyzers", "collectors", "core", "database", "pipeline", "scripts", "ui"]
+
+[tool.mypy]
+python_version = "3.10"
+explicit_package_bases = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = false
+exclude = "(^\\.venv/|^venv/|^node_modules/)"

@@ -2,31 +2,30 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
-from urllib.parse import parse_qs, urlparse
+from typing import Any
 
-from dotenv import load_dotenv
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
+from collectors.youtube_source import (
+    DEFAULT_SHORT_MAX_SECONDS,
+    parse_youtube_target,
+)
+from core.env import RAW_DATA_DIR, load_project_env, write_json_export
+
 CHANNEL_BATCH_SIZE = 50
 
-_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
-_CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
 _DURATION_RE = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
 )
-DEFAULT_SHORT_MAX_SECONDS = 180
 
 
-def _parse_int(value: Any) -> Optional[int]:
+def _parse_int(value: Any) -> int | None:
     """Safely parse numeric strings from the YouTube API into integers."""
     if value is None or value == "":
         return None
@@ -36,7 +35,7 @@ def _parse_int(value: Any) -> Optional[int]:
         return None
 
 
-def _parse_iso8601_duration_seconds(duration: Optional[str]) -> Optional[int]:
+def _parse_iso8601_duration_seconds(duration: str | None) -> int | None:
     """Parse a YouTube ISO-8601 duration string (e.g. 'PT3H55M55S') into total seconds."""
     if not duration:
         return None
@@ -50,7 +49,7 @@ def _parse_iso8601_duration_seconds(duration: Optional[str]) -> Optional[int]:
     return days * 86400 + hours * 3600 + minutes * 60 + seconds
 
 
-def _format_duration(seconds: Optional[int]) -> str:
+def _format_duration(seconds: int | None) -> str:
     """Format a duration in seconds into a compact human-readable label."""
     if seconds is None:
         return "-"
@@ -65,79 +64,13 @@ def _format_duration(seconds: Optional[int]) -> str:
     return f"{secs}s"
 
 
-def parse_youtube_target(target: str) -> tuple[str, str]:
-    """Classify a YouTube user input into ('video_id' | 'channel_id' | 'handle', value).
-
-    Supports:
-    - Video IDs (11 chars) and Video URLs (watch?v=..., youtu.be/..., /shorts/..., /live/..., /embed/...)
-    - Channel Handles (@name) and Channel Handle URLs (youtube.com/@name)
-    - Channel IDs (UC...) and Channel URLs (youtube.com/channel/UC...)
-    """
-    raw = (target or "").strip()
-    if not raw:
-        raise ValueError("YouTube target must not be empty.")
-
-    # Handle bare @handle
-    if raw.startswith("@"):
-        clean_handle = raw.split("/", 1)[0].strip()
-        if len(clean_handle) < 2:
-            raise ValueError(f"Invalid YouTube handle: '{target}'")
-        return ("handle", clean_handle)
-
-    # Handle bare Channel ID (UC + 22 chars)
-    if _CHANNEL_ID_RE.match(raw):
-        return ("channel_id", raw)
-
-    # Handle bare Video ID (11 chars)
-    if _VIDEO_ID_RE.match(raw):
-        return ("video_id", raw)
-
-    # Handle URLs (including schemeless youtube.com/... or youtu.be/...)
-    candidate_url = raw
-    if not re.match(r"^https?://", candidate_url, re.IGNORECASE) and (
-        "youtube.com" in candidate_url.lower() or "youtu.be" in candidate_url.lower()
-    ):
-        candidate_url = f"https://{candidate_url}"
-
-    parsed = urlparse(candidate_url)
-    host = (parsed.hostname or "").lower()
-    path_parts = [p for p in parsed.path.split("/") if p]
-
-    if "youtu.be" in host and path_parts:
-        vid = path_parts[0]
-        if _VIDEO_ID_RE.match(vid):
-            return ("video_id", vid)
-
-    if "youtube.com" in host:
-        qs = parse_qs(parsed.query)
-        if "v" in qs and qs["v"]:
-            vid = qs["v"][0]
-            if _VIDEO_ID_RE.match(vid):
-                return ("video_id", vid)
-
-        if path_parts:
-            first = path_parts[0]
-            if first in ("shorts", "live", "embed") and len(path_parts) >= 2:
-                vid = path_parts[1]
-                if _VIDEO_ID_RE.match(vid):
-                    return ("video_id", vid)
-            if first == "channel" and len(path_parts) >= 2 and _CHANNEL_ID_RE.match(path_parts[1]):
-                return ("channel_id", path_parts[1])
-            if first.startswith("@"):
-                return ("handle", first)
-
-    raise ValueError(
-        f"Could not parse YouTube target '{target}'. Provide a Video ID/URL, @Handle, Channel URL, or Channel ID (UC...)."
-    )
-
-
 def _normalize_comment(
     comment_item: Mapping[str, Any],
     *,
     video_id: str,
-    parent_id: Optional[str],
+    parent_id: str | None,
     is_reply: bool,
-    total_reply_count: Optional[int] = None,
+    total_reply_count: int | None = None,
 ) -> dict[str, Any]:
     """Normalize a YouTube top-level or reply comment into a flat dictionary."""
     snippet = comment_item.get("snippet", {})
@@ -186,10 +119,9 @@ def _normalize_channel(channel_item: Mapping[str, Any]) -> dict[str, Any]:
 class YouTubeCollector:
     """Fetches YouTube videos, comments, and channel metadata via YouTube Data API v3."""
 
-    def __init__(self, api_key: Optional[str] = None) -> None:
+    def __init__(self, api_key: str | None = None) -> None:
         """Initialize the YouTube collector and load YOUTUBE_API_KEY from .env."""
-        load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-        load_dotenv()
+        load_project_env()
 
         self.api_key = api_key or os.getenv("YOUTUBE_API_KEY")
         if not self.api_key:
@@ -236,54 +168,52 @@ class YouTubeCollector:
                 }
         return details
 
-    def resolve_target(
+    def _resolve_video_target(
         self,
-        target: str,
-        max_videos: int = 5,
-        exclude_shorts: bool = False,
-        short_max_seconds: int = DEFAULT_SHORT_MAX_SECONDS,
+        video_id: str,
+        short_max_seconds: int,
     ) -> list[dict[str, Any]]:
-        """Resolve a Video ID/URL, @Handle, Channel URL, or Channel ID to a list of videos."""
-        if max_videos <= 0:
-            return []
-
-        kind, value = parse_youtube_target(target)
-
-        if kind == "video_id":
-            try:
-                response = (
-                    self._youtube.videos()
-                    .list(part="snippet,contentDetails,statistics", id=value)
-                    .execute()
-                )
-            except HttpError as exc:
-                raise RuntimeError(
-                    f"YouTube API error while resolving video '{value}': {exc}"
-                ) from exc
-
-            items = response.get("items", [])
-            item = items[0] if items else {}
-            snippet = item.get("snippet", {})
-            dur_sec = _parse_iso8601_duration_seconds(
-                item.get("contentDetails", {}).get("duration")
+        """Fetch metadata for a single video ID and return it as a 1-item resolution list."""
+        try:
+            response = (
+                self._youtube.videos()
+                .list(part="snippet,contentDetails,statistics", id=video_id)
+                .execute()
             )
-            is_short = bool(dur_sec is not None and 0 < dur_sec <= short_max_seconds)
-            return [
-                {
-                    "video_id": value,
-                    "title": snippet.get("title") or value,
-                    "published_at": snippet.get("publishedAt"),
-                    "channel_id": snippet.get("channelId"),
-                    "channel_title": snippet.get("channelTitle"),
-                    "duration_seconds": dur_sec,
-                    "duration_label": _format_duration(dur_sec),
-                    "is_short": is_short,
-                    "comment_count": _parse_int(item.get("statistics", {}).get("commentCount")),
-                    "target_type": "video",
-                }
-            ]
+        except HttpError as exc:
+            raise RuntimeError(
+                f"YouTube API error while resolving video '{video_id}': {exc}"
+            ) from exc
 
-        # Channel handle or channel ID -> resolve uploads playlist
+        items = response.get("items", [])
+        item = items[0] if items else {}
+        snippet = item.get("snippet", {})
+        dur_sec = _parse_iso8601_duration_seconds(
+            item.get("contentDetails", {}).get("duration")
+        )
+        is_short = bool(dur_sec is not None and 0 < dur_sec <= short_max_seconds)
+        return [
+            {
+                "video_id": video_id,
+                "title": snippet.get("title") or video_id,
+                "published_at": snippet.get("publishedAt"),
+                "channel_id": snippet.get("channelId"),
+                "channel_title": snippet.get("channelTitle"),
+                "duration_seconds": dur_sec,
+                "duration_label": _format_duration(dur_sec),
+                "is_short": is_short,
+                "comment_count": _parse_int(item.get("statistics", {}).get("commentCount")),
+                "target_type": "video",
+            }
+        ]
+
+    def _resolve_channel_uploads_playlist(
+        self,
+        kind: str,
+        value: str,
+        target: str,
+    ) -> tuple[str | None, str, str | None]:
+        """Resolve a channel handle or ID into ``(channel_id, channel_title, uploads_playlist_id)``."""
         channel_kwargs: dict[str, Any] = {"part": "snippet,contentDetails"}
         if kind == "handle":
             channel_kwargs["forHandle"] = value.lstrip("@")
@@ -309,11 +239,28 @@ class YouTubeCollector:
             .get("relatedPlaylists", {})
             .get("uploads")
         )
+        return channel_id, channel_title, uploads_playlist_id
+
+    def _resolve_channel_uploads(
+        self,
+        kind: str,
+        value: str,
+        target: str,
+        max_videos: int,
+        exclude_shorts: bool,
+        short_max_seconds: int,
+    ) -> list[dict[str, Any]]:
+        """Paginate a channel's uploads playlist and enrich entries with duration/comment stats."""
+        channel_id, channel_title, uploads_playlist_id = self._resolve_channel_uploads_playlist(
+            kind=kind,
+            value=value,
+            target=target,
+        )
         if not uploads_playlist_id:
             return []
 
         videos: list[dict[str, Any]] = []
-        next_page_token: Optional[str] = None
+        next_page_token: str | None = None
         scanned_uploads = 0
         max_uploads_to_scan = max(200, max_videos * 10) if exclude_shorts else max_videos
 
@@ -339,46 +286,98 @@ class YouTubeCollector:
                 break
 
             scanned_uploads += len(items)
-            page_candidates: list[dict[str, Any]] = []
-            for item in items:
-                snippet = item.get("snippet", {})
-                content_details = item.get("contentDetails", {})
-                vid = content_details.get("videoId") or snippet.get("resourceId", {}).get("videoId")
-                if not vid:
-                    continue
-                page_candidates.append(
-                    {
-                        "video_id": vid,
-                        "title": snippet.get("title") or vid,
-                        "published_at": content_details.get("videoPublishedAt") or snippet.get("publishedAt"),
-                        "channel_id": channel_id,
-                        "channel_title": channel_title,
-                        "target_type": "channel",
-                    }
-                )
-
+            page_candidates = self._extract_playlist_candidates(items, channel_id, channel_title)
             details_map = self._fetch_video_details_batch(
                 [c["video_id"] for c in page_candidates]
             )
-            for cand in page_candidates:
-                if len(videos) >= max_videos:
-                    break
-                det = details_map.get(cand["video_id"], {})
-                dur_sec = det.get("duration_seconds")
-                is_short = bool(dur_sec is not None and 0 < dur_sec <= short_max_seconds)
-                if exclude_shorts and is_short:
-                    continue
-                cand["duration_seconds"] = dur_sec
-                cand["duration_label"] = det.get("duration_label", "-")
-                cand["is_short"] = is_short
-                cand["comment_count"] = det.get("comment_count")
-                videos.append(cand)
+            self._append_enriched_candidates(
+                videos=videos,
+                candidates=page_candidates,
+                details_map=details_map,
+                max_videos=max_videos,
+                exclude_shorts=exclude_shorts,
+                short_max_seconds=short_max_seconds,
+            )
 
             next_page_token = pl_response.get("nextPageToken")
             if not next_page_token:
                 break
 
         return videos
+
+    @staticmethod
+    def _extract_playlist_candidates(
+        items: Sequence[Mapping[str, Any]],
+        channel_id: str | None,
+        channel_title: str,
+    ) -> list[dict[str, Any]]:
+        """Extract basic video candidate records from one ``playlistItems.list`` page."""
+        candidates: list[dict[str, Any]] = []
+        for item in items:
+            snippet = item.get("snippet", {})
+            content_details = item.get("contentDetails", {})
+            vid = content_details.get("videoId") or snippet.get("resourceId", {}).get("videoId")
+            if not vid:
+                continue
+            candidates.append(
+                {
+                    "video_id": vid,
+                    "title": snippet.get("title") or vid,
+                    "published_at": content_details.get("videoPublishedAt") or snippet.get("publishedAt"),
+                    "channel_id": channel_id,
+                    "channel_title": channel_title,
+                    "target_type": "channel",
+                }
+            )
+        return candidates
+
+    @staticmethod
+    def _append_enriched_candidates(
+        videos: list[dict[str, Any]],
+        candidates: Sequence[dict[str, Any]],
+        details_map: Mapping[str, Mapping[str, Any]],
+        max_videos: int,
+        exclude_shorts: bool,
+        short_max_seconds: int,
+    ) -> None:
+        """Attach duration/comment metadata to candidates and append non-filtered entries."""
+        for cand in candidates:
+            if len(videos) >= max_videos:
+                break
+            det = details_map.get(cand["video_id"], {})
+            dur_sec = det.get("duration_seconds")
+            is_short = bool(dur_sec is not None and 0 < dur_sec <= short_max_seconds)
+            if exclude_shorts and is_short:
+                continue
+            cand["duration_seconds"] = dur_sec
+            cand["duration_label"] = det.get("duration_label", "-")
+            cand["is_short"] = is_short
+            cand["comment_count"] = det.get("comment_count")
+            videos.append(cand)
+
+    def resolve_target(
+        self,
+        target: str,
+        max_videos: int = 5,
+        exclude_shorts: bool = False,
+        short_max_seconds: int = DEFAULT_SHORT_MAX_SECONDS,
+    ) -> list[dict[str, Any]]:
+        """Resolve a Video ID/URL, @Handle, Channel URL, or Channel ID to a list of videos."""
+        if max_videos <= 0:
+            return []
+
+        kind, value = parse_youtube_target(target)
+        if kind == "video_id":
+            return self._resolve_video_target(value, short_max_seconds)
+
+        return self._resolve_channel_uploads(
+            kind=kind,
+            value=value,
+            target=target,
+            max_videos=max_videos,
+            exclude_shorts=exclude_shorts,
+            short_max_seconds=short_max_seconds,
+        )
 
     def fetch_video_comments(
         self,
@@ -390,7 +389,7 @@ class YouTubeCollector:
             return []
 
         comments: list[dict[str, Any]] = []
-        next_page_token: Optional[str] = None
+        next_page_token: str | None = None
 
         while len(comments) < max_results:
             request_kwargs: dict[str, Any] = {
@@ -510,12 +509,7 @@ class YouTubeCollector:
         output_path: Path,
     ) -> Path:
         """Persist combined YouTube API results as UTF-8 JSON."""
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        return output_path
+        return write_json_export(payload, output_path)
 
 
 def resolve_youtube_target(
@@ -585,7 +579,7 @@ def fetch_youtube_channel_comments(
     channel_target: str,
     max_videos: int = 5,
     max_comments_per_video: int = 100,
-    selected_video_ids: Optional[Sequence[str]] = None,
+    selected_video_ids: Sequence[str] | None = None,
     run_analysis: bool = True,
     exclude_shorts: bool = False,
 ) -> dict[str, Any]:
@@ -618,7 +612,7 @@ def fetch_youtube_channel_comments(
 
     if run_analysis and fetched_files:
         # Lazy import keeps collectors/youtube_collector.py free of heavy ML imports at UI load
-        from main import run_analyze_files
+        from pipeline.runner import run_analyze_files
 
         run_analyze_files(fetched_files)
 

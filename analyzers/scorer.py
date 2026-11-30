@@ -2,13 +2,90 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
-BOT_TYPE_CRYPTO_SPAM = "Krypto/Phishing-Spam"
-BOT_TYPE_CAMPAIGN = "Koordinierte Kampagne / Astroturfing"
-BOT_TYPE_ENGAGEMENT = "Engagement-Farming"
-BOT_TYPE_CLICKBAIT = "Klick-Bait/Malware"
-BOT_TYPE_BENIGN = "Unauffällig"
+from core.constants import (
+    BOT_TYPE_BENIGN,
+    BOT_TYPE_CAMPAIGN,
+    BOT_TYPE_CLICKBAIT,
+    BOT_TYPE_CRYPTO_SPAM,
+    BOT_TYPE_ENGAGEMENT,
+    RISK_CAMPAIGN_THRESHOLD,
+    RISK_CRITICAL_THRESHOLD,
+)
+
+# Signal weights (points before dampening / false-positive caps)
+WEIGHT_VERY_YOUNG_ACCOUNT = 18.0
+WEIGHT_YOUNG_ACCOUNT = 10.0
+WEIGHT_NUMERIC_HANDLE = 14.0
+WEIGHT_DEFAULT_AVATAR_X = 14.0
+WEIGHT_SUSPICIOUS_FOLLOW_RATIO = 16.0
+WEIGHT_YT_BURNER_CHANNEL = 12.0
+WEIGHT_YT_ZERO_VIDEOS_HIDDEN = 10.0
+WEIGHT_YT_ZERO_VIDEOS_ONLY = 4.0
+WEIGHT_REDDIT_LOW_KARMA_NEW = 16.0
+WEIGHT_REDDIT_SLEEPER = 12.0
+WEIGHT_REDDIT_AUTO_HANDLE = 10.0
+WEIGHT_DEFAULT_AVATAR_REDDIT = 8.0
+WEIGHT_HASHTAG_HIJACKING = 18.0
+WEIGHT_MODERATE_HASHTAG_HIJACKING = 10.0
+WEIGHT_HASHTAG_STUFFING = 10.0
+WEIGHT_SUSPICIOUS_URL_OR_CTA = 22.0
+WEIGHT_UNICODE_OBFUSCATION = 15.0
+WEIGHT_TEXT_CLUSTER = 18.0
+WEIGHT_NARRATIVE_CLUSTER = 14.0
+WEIGHT_SYNC_BURST = 14.0
+WEIGHT_SCAM_REPLY_CHAIN = 16.0
+WEIGHT_CROSS_TARGET_COACTIVITY = 16.0
+WEIGHT_REGULAR_CADENCE = 14.0
+WEIGHT_NO_SLEEP_24H = 16.0
+WEIGHT_ML_ANOMALY_OUTLIER = 10.0
+
+# Signal activation & false-positive protection thresholds
+HIJACKING_HIGH_THRESHOLD = 0.50
+HIJACKING_MODERATE_THRESHOLD = 0.35
+HIJACKING_MODERATE_MIN_TAGS = 4
+STUFFING_MIN_TAGS = 5
+STUFFING_MIN_HETEROGENEITY = 0.45
+ORGANIC_MIN_AGE_DAYS = 365.0
+ORGANIC_MAX_HIJACKING = 0.45
+ORGANIC_DAMPENING_FACTOR = 0.35
+FP_CAP_ZERO_STRONG = 20.0
+FP_CAP_ONE_STRONG = 35.0
+FP_CAP_TWO_STRONG = 64.0
+FP_CAP_UNLIMITED = 100.0
+AL_ZERO_STRONG_MAX_SCORE = 35.0
+CRYPTO_SPAM_HIJACKING_THRESHOLD = 0.45
+
+_BEHAVIOR_SUMMARY_KEYS = (
+    "account_age_days",
+    "has_numeric_handle",
+    "is_default_avatar",
+    "follower_following_ratio",
+    "suspicious_follow_ratio",
+    "zero_videos",
+    "hidden_subscribers",
+    "yt_young_zero_video_hidden",
+    "reddit_low_karma_new",
+    "reddit_sleeper",
+    "has_suspicious_url",
+    "has_scam_cta",
+    "has_unicode_obfuscation",
+    "in_sync_burst",
+    "in_scam_reply_chain",
+    "in_cross_target_coactivity",
+    "coactivity_peer_count",
+    "coactivity_shared_targets",
+    "coactivity_sync_targets",
+    "regular_posting_cadence",
+    "no_sleep_window_24h",
+    "hourly_entropy",
+    "max_sleep_gap_hours",
+    "inter_arrival_cv",
+)
+
+_SignalAdder = Callable[[str, float, str, bool], None]
 
 
 class BotScorer:
@@ -45,7 +122,7 @@ class BotScorer:
             nlp_summary=features,
         )
         return {
-            "is_bot": score >= 70.0,
+            "is_bot": score >= RISK_CRITICAL_THRESHOLD,
             "bot_score": round(score, 2),
             "bot_type": bot_type,
         }
@@ -56,8 +133,8 @@ class BotScorer:
         account_behavior: Mapping[str, Any],
         account_posts_nlp: Sequence[Mapping[str, Any]],
         *,
-        ml_anomaly: Optional[Mapping[str, Any]] = None,
-        ml_calibration: Optional[Mapping[str, Any]] = None,
+        ml_anomaly: Mapping[str, Any] | None = None,
+        ml_calibration: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Score an account using NLP, behavioral, temporal-entropy, co-activity, and ML signals.
 
@@ -77,11 +154,80 @@ class BotScorer:
                 }
             )
 
-        # --- Aggregate NLP metrics across the account's posts ---
-        hijacking_scores = [
-            float(m.get("hashtag_hijacking_score") or 0.0) for m in account_posts_nlp
-        ]
-        max_hijacking = max(hijacking_scores, default=0.0)
+        nlp_summary = self._aggregate_nlp_summary(account_posts_nlp)
+        anomaly_info = ml_anomaly or {}
+        cal = ml_calibration or {}
+
+        self._collect_profile_signals(platform, account_behavior, add_signal)
+        self._collect_x_hashtag_signals(platform, nlp_summary, add_signal)
+        self._collect_content_and_coordination_signals(
+            platform, account_behavior, nlp_summary, anomaly_info, add_signal
+        )
+
+        raw_score = sum(s["weight"] for s in signals)
+        strong_count = sum(1 for s in signals if s["strong"])
+        is_established_organic = self._is_established_organic(
+            account_behavior,
+            float(nlp_summary["max_hashtag_hijacking_score"]),
+        )
+        dampened = is_established_organic and strong_count <= 1
+        if dampened:
+            raw_score *= ORGANIC_DAMPENING_FACTOR
+
+        rule_score, final_score, cap, fp_cap_applied = self._apply_fp_gate_and_calibration(
+            raw_score=raw_score,
+            strong_count=strong_count,
+            ml_calibration=cal,
+        )
+
+        bot_type = self._determine_bot_type(
+            bot_score=final_score,
+            strong_signal_count=strong_count,
+            behavior=account_behavior,
+            nlp_summary=nlp_summary,
+        )
+
+        reasons = self._build_reasons(
+            signals=signals,
+            fp_cap_applied=fp_cap_applied,
+            cap=cap,
+            strong_count=strong_count,
+            ml_calibration=cal,
+        )
+        ml_calibrator_meta = self._build_ml_meta(
+            anomaly_info=anomaly_info,
+            ml_calibration=cal,
+            rule_score=rule_score,
+        )
+        behavior_summary = {key: account_behavior.get(key) for key in _BEHAVIOR_SUMMARY_KEYS}
+
+        indicators = {
+            "bot_score": final_score,
+            "raw_score": round(raw_score, 2),
+            "bot_type": bot_type,
+            "strong_signal_count": strong_count,
+            "false_positive_cap_applied": fp_cap_applied,
+            "established_organic_dampening": dampened,
+            "signals": signals,
+            "nlp_summary": nlp_summary,
+            "ml_calibrator": ml_calibrator_meta,
+            "behavior_summary": behavior_summary,
+            "reasons": reasons,
+        }
+
+        return {
+            "bot_score": final_score,
+            "bot_type": bot_type,
+            "indicators": indicators,
+        }
+
+    @staticmethod
+    def _aggregate_nlp_summary(account_posts_nlp: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """Aggregate per-post NLP metrics into an account-level summary."""
+        max_hijacking = max(
+            (float(m.get("hashtag_hijacking_score") or 0.0) for m in account_posts_nlp),
+            default=0.0,
+        )
         max_heterogeneity = max(
             (float(m.get("hashtag_heterogeneity") or 0.0) for m in account_posts_nlp),
             default=0.0,
@@ -96,23 +242,13 @@ class BotScorer:
             if m.get("target_hashtag_similarity") is not None
         ]
         min_target_sim = min(target_sims) if target_sims else None
-        clusters = sorted(
-            {
-                str(m["cluster_id"])
-                for m in account_posts_nlp
-                if m.get("cluster_id")
-            }
-        )
+        clusters = sorted({str(m["cluster_id"]) for m in account_posts_nlp if m.get("cluster_id")})
         max_cluster_accounts = max(
             (int(m.get("cluster_account_count") or 0) for m in account_posts_nlp),
             default=0,
         )
         narrative_clusters = sorted(
-            {
-                str(m["narrative_cluster_id"])
-                for m in account_posts_nlp
-                if m.get("narrative_cluster_id")
-            }
+            {str(m["narrative_cluster_id"]) for m in account_posts_nlp if m.get("narrative_cluster_id")}
         )
         max_narrative_accounts = max(
             (int(m.get("narrative_account_count") or 0) for m in account_posts_nlp),
@@ -125,178 +261,239 @@ class BotScorer:
         ]
         max_narrative_sim = max(narrative_sims) if narrative_sims else None
 
-        # --- 1. Account age signals ---
+        return {
+            "max_hashtag_hijacking_score": round(max_hijacking, 4),
+            "max_hashtag_heterogeneity": round(max_heterogeneity, 4),
+            "min_target_hashtag_similarity": round(min_target_sim, 4) if min_target_sim is not None else None,
+            "max_hashtag_count": max_hashtag_count,
+            "clusters": clusters,
+            "max_cluster_account_count": max_cluster_accounts,
+            "narrative_clusters": narrative_clusters,
+            "max_narrative_account_count": max_narrative_accounts,
+            "max_narrative_similarity": round(max_narrative_sim, 4) if max_narrative_sim is not None else None,
+        }
+
+    @staticmethod
+    def _collect_profile_signals(
+        platform: str,
+        account_behavior: Mapping[str, Any],
+        add_signal: _SignalAdder,
+    ) -> None:
+        """Evaluate account age, handle pattern, and platform-specific profile signals."""
         age_days = account_behavior.get("account_age_days")
         if account_behavior.get("is_very_young_account"):
             add_signal(
                 "very_young_account",
-                18.0,
+                WEIGHT_VERY_YOUNG_ACCOUNT,
                 f"Sehr junger Account ({age_days:.1f} Tage alt, < 14 Tage).",
-                strong=True,
+                True,
             )
         elif account_behavior.get("is_young_account"):
             add_signal(
                 "young_account",
-                10.0,
+                WEIGHT_YOUNG_ACCOUNT,
                 f"Junger Account ({age_days:.1f} Tage alt, < 30 Tage).",
-                strong=True,
+                True,
             )
 
-        # --- 2. Handle pattern ---
         if account_behavior.get("has_numeric_handle"):
             add_signal(
                 "numeric_handle",
-                14.0,
+                WEIGHT_NUMERIC_HANDLE,
                 f"Auffälliges numerisches Handle-Muster (Ziffernfolge: {account_behavior.get('trailing_digit_run')}, Ziffernanteil: {account_behavior.get('digit_ratio'):.0%}).",
-                strong=True,
+                True,
             )
 
-        # --- 3. Platform-specific profile signals ---
         if platform == "x":
-            if account_behavior.get("is_default_avatar"):
-                add_signal(
-                    "default_avatar",
-                    14.0,
-                    "Standard-Profilbild (Default-Avatar) aktiv.",
-                    strong=True,
-                )
-            if account_behavior.get("suspicious_follow_ratio"):
-                ratio = account_behavior.get("follower_following_ratio")
-                add_signal(
-                    "suspicious_follow_ratio",
-                    16.0,
-                    f"Stark unausgewogenes Follower/Following-Verhältnis ({ratio:.4f}).",
-                    strong=True,
-                )
+            BotScorer._collect_x_profile_signals(account_behavior, add_signal)
         elif platform == "youtube":
-            if account_behavior.get("yt_young_zero_video_hidden"):
-                add_signal(
-                    "yt_burner_channel",
-                    12.0,
-                    f"Junger YouTube-Kanal ({age_days:.1f} Tage) mit 0 Videos und versteckten/minimalen Abos (allein kein Spam-Beweis).",
-                    strong=False,
-                )
-            elif account_behavior.get("zero_videos") and account_behavior.get("hidden_subscribers"):
-                add_signal(
-                    "yt_zero_videos_hidden_subs",
-                    10.0,
-                    "YouTube-Kanal hat 0 Videos und versteckte Abonnentenzahl.",
-                    strong=False,
-                )
-            elif account_behavior.get("zero_videos"):
-                add_signal(
-                    "yt_zero_videos_only",
-                    4.0,
-                    "YouTube-Kanal ohne eigene Videos (allein unauffällig bei normalen Zuschauern).",
-                    strong=False,
-                )
+            BotScorer._collect_youtube_profile_signals(account_behavior, age_days, add_signal)
         elif platform == "reddit":
-            if account_behavior.get("reddit_low_karma_new"):
-                karma = account_behavior.get("reddit_total_karma")
-                add_signal(
-                    "reddit_low_karma_new",
-                    16.0,
-                    f"Junger Reddit-Account ({age_days:.1f} Tage) mit minimalem/negativem Karma ({karma}).",
-                    strong=True,
-                )
-            elif account_behavior.get("reddit_sleeper"):
-                karma = account_behavior.get("reddit_total_karma")
-                add_signal(
-                    "reddit_sleeper_account",
-                    12.0,
-                    f"Möglicher Sleeper-Account ({age_days:.0f} Tage alt, nur {karma} Gesamt-Karma).",
-                    strong=False,
-                )
-            if account_behavior.get("reddit_auto_handle") and not account_behavior.get("reddit_established_human"):
-                add_signal(
-                    "reddit_auto_handle",
-                    10.0,
-                    "Auto-generiertes Reddit-Standard-Handle (Wort-Wort-Ziffern).",
-                    strong=False,
-                )
-            if account_behavior.get("is_default_avatar") and not account_behavior.get("reddit_established_human"):
-                add_signal(
-                    "default_avatar",
-                    8.0,
-                    "Standard-Reddit-Avatar (Default-Snoo) aktiv.",
-                    strong=False,
-                )
+            BotScorer._collect_reddit_profile_signals(account_behavior, age_days, add_signal)
 
-        # --- 4. NLP hashtag hijacking & stuffing (X) ---
-        if platform == "x":
-            if max_hijacking >= 0.50:
-                add_signal(
-                    "hashtag_hijacking",
-                    18.0,
-                    f"Starkes Hashtag-Hijacking erkannt (Score={max_hijacking:.2f}, Ziel-Ähnlichkeit={min_target_sim}, Hashtag-Heterogenität={max_heterogeneity:.2f}).",
-                    strong=True,
-                )
-            elif max_hijacking >= 0.35 and max_hashtag_count >= 4:
-                add_signal(
-                    "moderate_hashtag_hijacking",
-                    10.0,
-                    f"Erhöhte Hashtag-Streuung ({max_hashtag_count} Hashtags, Heterogenität={max_heterogeneity:.2f}).",
-                    strong=True,
-                )
+    @staticmethod
+    def _collect_x_profile_signals(
+        account_behavior: Mapping[str, Any],
+        add_signal: _SignalAdder,
+    ) -> None:
+        if account_behavior.get("is_default_avatar"):
+            add_signal(
+                "default_avatar",
+                WEIGHT_DEFAULT_AVATAR_X,
+                "Standard-Profilbild (Default-Avatar) aktiv.",
+                True,
+            )
+        if account_behavior.get("suspicious_follow_ratio"):
+            ratio = account_behavior.get("follower_following_ratio")
+            add_signal(
+                "suspicious_follow_ratio",
+                WEIGHT_SUSPICIOUS_FOLLOW_RATIO,
+                f"Stark unausgewogenes Follower/Following-Verhältnis ({ratio:.4f}).",
+                True,
+            )
 
-            if max_hashtag_count >= 5 and max_heterogeneity >= 0.45:
-                add_signal(
-                    "hashtag_stuffing",
-                    10.0,
-                    f"Hashtag-Stuffing mit {max_hashtag_count} thematisch gestreuten Hashtags.",
-                    strong=True,
-                )
+    @staticmethod
+    def _collect_youtube_profile_signals(
+        account_behavior: Mapping[str, Any],
+        age_days: Any,
+        add_signal: _SignalAdder,
+    ) -> None:
+        if account_behavior.get("yt_young_zero_video_hidden"):
+            add_signal(
+                "yt_burner_channel",
+                WEIGHT_YT_BURNER_CHANNEL,
+                f"Junger YouTube-Kanal ({age_days:.1f} Tage) mit 0 Videos und versteckten/minimalen Abos (allein kein Spam-Beweis).",
+                False,
+            )
+        elif account_behavior.get("zero_videos") and account_behavior.get("hidden_subscribers"):
+            add_signal(
+                "yt_zero_videos_hidden_subs",
+                WEIGHT_YT_ZERO_VIDEOS_HIDDEN,
+                "YouTube-Kanal hat 0 Videos und versteckte Abonnentenzahl.",
+                False,
+            )
+        elif account_behavior.get("zero_videos"):
+            add_signal(
+                "yt_zero_videos_only",
+                WEIGHT_YT_ZERO_VIDEOS_ONLY,
+                "YouTube-Kanal ohne eigene Videos (allein unauffällig bei normalen Zuschauern).",
+                False,
+            )
 
-        # --- 5. Suspicious URLs / Scam CTAs / Unicode obfuscation ---
+    @staticmethod
+    def _collect_reddit_profile_signals(
+        account_behavior: Mapping[str, Any],
+        age_days: Any,
+        add_signal: _SignalAdder,
+    ) -> None:
+        if account_behavior.get("reddit_low_karma_new"):
+            karma = account_behavior.get("reddit_total_karma")
+            add_signal(
+                "reddit_low_karma_new",
+                WEIGHT_REDDIT_LOW_KARMA_NEW,
+                f"Junger Reddit-Account ({age_days:.1f} Tage) mit minimalem/negativem Karma ({karma}).",
+                True,
+            )
+        elif account_behavior.get("reddit_sleeper"):
+            karma = account_behavior.get("reddit_total_karma")
+            add_signal(
+                "reddit_sleeper_account",
+                WEIGHT_REDDIT_SLEEPER,
+                f"Möglicher Sleeper-Account ({age_days:.0f} Tage alt, nur {karma} Gesamt-Karma).",
+                False,
+            )
+        if account_behavior.get("reddit_auto_handle") and not account_behavior.get("reddit_established_human"):
+            add_signal(
+                "reddit_auto_handle",
+                WEIGHT_REDDIT_AUTO_HANDLE,
+                "Auto-generiertes Reddit-Standard-Handle (Wort-Wort-Ziffern).",
+                False,
+            )
+        if account_behavior.get("is_default_avatar") and not account_behavior.get("reddit_established_human"):
+            add_signal(
+                "default_avatar",
+                WEIGHT_DEFAULT_AVATAR_REDDIT,
+                "Standard-Reddit-Avatar (Default-Snoo) aktiv.",
+                False,
+            )
+
+    @staticmethod
+    def _collect_x_hashtag_signals(
+        platform: str,
+        nlp_summary: Mapping[str, Any],
+        add_signal: _SignalAdder,
+    ) -> None:
+        """Evaluate semantic hashtag hijacking and stuffing signals on X."""
+        if platform != "x":
+            return
+        max_hijacking = float(nlp_summary["max_hashtag_hijacking_score"])
+        max_heterogeneity = float(nlp_summary["max_hashtag_heterogeneity"])
+        max_hashtag_count = int(nlp_summary["max_hashtag_count"])
+        min_target_sim = nlp_summary["min_target_hashtag_similarity"]
+
+        if max_hijacking >= HIJACKING_HIGH_THRESHOLD:
+            add_signal(
+                "hashtag_hijacking",
+                WEIGHT_HASHTAG_HIJACKING,
+                f"Starkes Hashtag-Hijacking erkannt (Score={max_hijacking:.2f}, Ziel-Ähnlichkeit={min_target_sim}, Hashtag-Heterogenität={max_heterogeneity:.2f}).",
+                True,
+            )
+        elif max_hijacking >= HIJACKING_MODERATE_THRESHOLD and max_hashtag_count >= HIJACKING_MODERATE_MIN_TAGS:
+            add_signal(
+                "moderate_hashtag_hijacking",
+                WEIGHT_MODERATE_HASHTAG_HIJACKING,
+                f"Erhöhte Hashtag-Streuung ({max_hashtag_count} Hashtags, Heterogenität={max_heterogeneity:.2f}).",
+                True,
+            )
+
+        if max_hashtag_count >= STUFFING_MIN_TAGS and max_heterogeneity >= STUFFING_MIN_HETEROGENEITY:
+            add_signal(
+                "hashtag_stuffing",
+                WEIGHT_HASHTAG_STUFFING,
+                f"Hashtag-Stuffing mit {max_hashtag_count} thematisch gestreuten Hashtags.",
+                True,
+            )
+
+    @staticmethod
+    def _collect_content_and_coordination_signals(
+        platform: str,
+        account_behavior: Mapping[str, Any],
+        nlp_summary: Mapping[str, Any],
+        anomaly_info: Mapping[str, Any],
+        add_signal: _SignalAdder,
+    ) -> None:
+        """Evaluate URL/CTA spam, obfuscation, coordination clusters, temporal anomalies, and ML outliers."""
         if account_behavior.get("has_suspicious_url") or account_behavior.get("has_scam_cta"):
             add_signal(
                 "suspicious_url_or_scam_cta",
-                22.0,
+                WEIGHT_SUSPICIOUS_URL_OR_CTA,
                 "Verdächtige Krypto-/Airdrop-/Phishing-URL oder typischer Scam-Call-to-Action erkannt.",
-                strong=True,
+                True,
             )
 
         if account_behavior.get("has_unicode_obfuscation"):
             add_signal(
                 "unicode_obfuscation",
-                15.0,
+                WEIGHT_UNICODE_OBFUSCATION,
                 "Unicode-/Homoglyphen- oder Sonderzeichen-Obfuskation im Text erkannt.",
-                strong=True,
+                True,
             )
 
-        # --- 6. Cross-account coordination (DBSCAN Spintax, LLM narrative cluster, burst, reply chain, co-activity) ---
+        clusters = nlp_summary["clusters"]
+        narrative_clusters = nlp_summary["narrative_clusters"]
         if clusters:
             add_signal(
                 "text_cluster_coordination",
-                18.0,
-                f"Identischer oder Spintax-ähnlicher Text über {max_cluster_accounts} Accounts im Cluster ({', '.join(clusters[:2])}).",
-                strong=True,
+                WEIGHT_TEXT_CLUSTER,
+                f"Identischer oder Spintax-ähnlicher Text über {nlp_summary['max_cluster_account_count']} Accounts im Cluster ({', '.join(clusters[:2])}).",
+                True,
             )
         elif narrative_clusters:
+            max_narrative_sim = nlp_summary["max_narrative_similarity"]
             sim_note = f", Ø Ähnlichkeit {max_narrative_sim:.2f}" if max_narrative_sim is not None else ""
             add_signal(
                 "narrative_cluster_coordination",
-                14.0,
-                f"Semantisches Narrativ-Cluster (umformulierte Kernbotschaft über {max_narrative_accounts} Accounts{sim_note}).",
-                strong=True,
+                WEIGHT_NARRATIVE_CLUSTER,
+                f"Semantisches Narrativ-Cluster (umformulierte Kernbotschaft über {nlp_summary['max_narrative_account_count']} Accounts{sim_note}).",
+                True,
             )
 
         if account_behavior.get("in_sync_burst"):
             peers = account_behavior.get("max_burst_peer_count", 0)
             add_signal(
                 "temporal_sync_burst",
-                14.0,
+                WEIGHT_SYNC_BURST,
                 f"Zeitlich synchroner Posting-Burst mit {peers} weiteren Accounts innerhalb von <= 60s.",
-                strong=True,
+                True,
             )
 
         if account_behavior.get("in_scam_reply_chain"):
             chain_plat = "YouTube" if platform == "youtube" else "Reddit"
             add_signal(
                 "scam_reply_chain",
-                16.0,
+                WEIGHT_SCAM_REPLY_CHAIN,
                 f"Teilnahme an verdächtiger {chain_plat}-Scam-Antwortkette.",
-                strong=True,
+                True,
             )
 
         if account_behavior.get("in_cross_target_coactivity"):
@@ -305,189 +502,135 @@ class BotScorer:
             co_sync = int(account_behavior.get("coactivity_sync_targets") or 0)
             add_signal(
                 "cross_target_coactivity",
-                16.0,
+                WEIGHT_CROSS_TARGET_COACTIVITY,
                 f"Zielübergreifende Ko-Aktivität mit {co_peers} Account(s) über {co_targets} geteilte Ziele ({co_sync} zeitnah synchron).",
-                strong=True,
+                True,
             )
 
-        # --- 6b. Temporal entropy & sleep-gap automation anomalies ---
         if account_behavior.get("regular_posting_cadence"):
             cv_val = account_behavior.get("inter_arrival_cv")
             add_signal(
                 "regular_posting_cadence",
-                14.0,
+                WEIGHT_REGULAR_CADENCE,
                 f"Maschinell regelmäßige Posting-Taktung (Inter-Arrival-Variationskoeffizient CV={cv_val:.3f} <= 0,18).",
-                strong=True,
+                True,
             )
 
         if account_behavior.get("no_sleep_window_24h"):
             sleep_h = account_behavior.get("max_sleep_gap_hours")
             add_signal(
                 "no_sleep_window_24h",
-                16.0,
+                WEIGHT_NO_SLEEP_24H,
                 f"Durchgehende 24/7-Aktivität ohne menschliche Schlafpause (längste Inaktivität: {sleep_h}h).",
-                strong=True,
+                True,
             )
 
-        # --- 6c. Unsupervised ML Anomaly Detection (IsolationForest — weak booster, respects FP gate) ---
-        anomaly_info = ml_anomaly or {}
         if anomaly_info.get("is_ml_anomaly"):
             anom_score = float(anomaly_info.get("ml_anomaly_score") or 0.0)
             add_signal(
                 "ml_anomaly_outlier",
-                10.0,
+                WEIGHT_ML_ANOMALY_OUTLIER,
                 f"Statistischer Verhaltens-Ausreißer laut IsolationForest (Anomalie-Score {anom_score:.1f}/100).",
-                strong=False,
+                False,
             )
 
-        # --- 7. Weighted aggregation + False-Positive Protection Gate ---
-        raw_score = sum(s["weight"] for s in signals)
-        strong_signals = [s for s in signals if s["strong"]]
-        strong_count = len(strong_signals)
+    @staticmethod
+    def _is_established_organic(account_behavior: Mapping[str, Any], max_hijacking: float) -> bool:
+        """Check whether an established organic account qualifies for credibility dampening."""
+        age_days = account_behavior.get("account_age_days")
+        established_profile = (
+            age_days is not None
+            and age_days >= ORGANIC_MIN_AGE_DAYS
+            and not account_behavior.get("is_default_avatar")
+        ) or bool(account_behavior.get("reddit_established_human"))
+        if not established_profile or max_hijacking >= ORGANIC_MAX_HIJACKING:
+            return False
 
-        # Human credibility dampening for established organic accounts with zero high-risk indicators
-        is_established_organic = bool(
-            (
-                (
-                    age_days is not None
-                    and age_days >= 365.0
-                    and not account_behavior.get("is_default_avatar")
-                )
-                or account_behavior.get("reddit_established_human")
-            )
-            and not account_behavior.get("has_suspicious_url")
-            and not account_behavior.get("has_scam_cta")
-            and not account_behavior.get("has_numeric_handle")
-            and not account_behavior.get("suspicious_follow_ratio")
-            and not account_behavior.get("in_sync_burst")
-            and not account_behavior.get("in_cross_target_coactivity")
-            and not account_behavior.get("regular_posting_cadence")
-            and not account_behavior.get("no_sleep_window_24h")
-            and max_hijacking < 0.45
+        disqualifying_flags = (
+            "has_suspicious_url",
+            "has_scam_cta",
+            "has_numeric_handle",
+            "suspicious_follow_ratio",
+            "in_sync_burst",
+            "in_cross_target_coactivity",
+            "regular_posting_cadence",
+            "no_sleep_window_24h",
         )
-        if is_established_organic and strong_count <= 1:
-            raw_score *= 0.35
+        return not any(account_behavior.get(flag) for flag in disqualifying_flags)
 
-        # Multi-signal gate: prevent any single isolated signal from driving a high bot score
-        fp_cap_applied = False
+    @staticmethod
+    def _apply_fp_gate_and_calibration(
+        *,
+        raw_score: float,
+        strong_count: int,
+        ml_calibration: Mapping[str, Any],
+    ) -> tuple[float, float, float, bool]:
+        """Apply multi-signal false-positive cap and optional Active-Learning blend."""
         if strong_count == 0:
-            cap = 20.0
+            cap = FP_CAP_ZERO_STRONG
         elif strong_count == 1:
-            cap = 35.0
+            cap = FP_CAP_ONE_STRONG
         elif strong_count == 2:
-            cap = 64.0
+            cap = FP_CAP_TWO_STRONG
         else:
-            cap = 100.0
+            cap = FP_CAP_UNLIMITED
 
         rule_score = min(raw_score, cap)
-        if cap < 100.0 and raw_score > cap:
-            fp_cap_applied = True
+        fp_cap_applied = cap < FP_CAP_UNLIMITED and raw_score > cap
 
-        # Optional Human-in-the-Loop Active-Learning probability blend
-        cal = ml_calibration or {}
         final_score = rule_score
-        if cal.get("active") and cal.get("ml_bot_probability") is not None:
-            blend_w = float(cal.get("blend_weight") or 0.0)
-            ml_prob = float(cal["ml_bot_probability"])
+        if ml_calibration.get("active") and ml_calibration.get("ml_bot_probability") is not None:
+            blend_w = float(ml_calibration.get("blend_weight") or 0.0)
+            ml_prob = float(ml_calibration["ml_bot_probability"])
             blended = (1.0 - blend_w) * rule_score + blend_w * ml_prob
             # Preserve FP safety: accounts with 0 strong signals stay <= 35 even after blending
             if strong_count == 0:
-                blended = min(blended, 35.0)
+                blended = min(blended, AL_ZERO_STRONG_MAX_SCORE)
             final_score = blended
 
-        final_score = round(max(0.0, min(100.0, final_score)), 2)
+        clamped_score = round(max(0.0, min(100.0, final_score)), 2)
+        return rule_score, clamped_score, cap, fp_cap_applied
 
-        nlp_summary = {
-            "max_hashtag_hijacking_score": round(max_hijacking, 4),
-            "max_hashtag_heterogeneity": round(max_heterogeneity, 4),
-            "min_target_hashtag_similarity": round(min_target_sim, 4)
-            if min_target_sim is not None
-            else None,
-            "max_hashtag_count": max_hashtag_count,
-            "clusters": clusters,
-            "max_cluster_account_count": max_cluster_accounts,
-            "narrative_clusters": narrative_clusters,
-            "max_narrative_account_count": max_narrative_accounts,
-            "max_narrative_similarity": round(max_narrative_sim, 4)
-            if max_narrative_sim is not None
-            else None,
-        }
-
-        bot_type = self._determine_bot_type(
-            bot_score=final_score,
-            strong_signal_count=strong_count,
-            behavior=account_behavior,
-            nlp_summary=nlp_summary,
-        )
-
-        reasons = [s["reason"] for s in signals]
+    @staticmethod
+    def _build_reasons(
+        *,
+        signals: Sequence[Mapping[str, Any]],
+        fp_cap_applied: bool,
+        cap: float,
+        strong_count: int,
+        ml_calibration: Mapping[str, Any],
+    ) -> list[str]:
+        reasons = [str(s["reason"]) for s in signals]
         if fp_cap_applied:
             reasons.append(
                 f"False-Positive-Schutz aktiv: Score auf {cap:.0f} begrenzt ({strong_count} starke(s) Signal(e) reichen allein nicht für > 70)."
             )
-        if cal.get("active") and cal.get("ml_bot_probability") is not None:
+        if ml_calibration.get("active") and ml_calibration.get("ml_bot_probability") is not None:
             reasons.append(
-                f"Active-Learning-Kalibrierung aktiv: ML-Bot-Wahrscheinlichkeit {float(cal['ml_bot_probability']):.1f}% (Gewicht {float(cal.get('blend_weight') or 0):.0%})."
+                f"Active-Learning-Kalibrierung aktiv: ML-Bot-Wahrscheinlichkeit {float(ml_calibration['ml_bot_probability']):.1f}% (Gewicht {float(ml_calibration.get('blend_weight') or 0):.0%})."
             )
         if not reasons:
             reasons.append("Keine auffälligen Bot-Indikatoren erkannt.")
+        return reasons
 
-        ml_calibrator_meta = {
+    @staticmethod
+    def _build_ml_meta(
+        *,
+        anomaly_info: Mapping[str, Any],
+        ml_calibration: Mapping[str, Any],
+        rule_score: float,
+    ) -> dict[str, Any]:
+        return {
             "anomaly_score": anomaly_info.get("ml_anomaly_score"),
             "is_anomaly": bool(anomaly_info.get("is_ml_anomaly", False)),
             "cohort_size": int(anomaly_info.get("cohort_size") or 0),
-            "active_learning_active": bool(cal.get("active", False)),
-            "ml_bot_probability": cal.get("ml_bot_probability"),
-            "blend_weight": float(cal.get("blend_weight") or 0.0),
-            "bot_labels": int(cal.get("bot_labels") or 0),
-            "human_labels": int(cal.get("human_labels") or 0),
-            "top_ml_factors": list(cal.get("top_ml_factors") or []),
+            "active_learning_active": bool(ml_calibration.get("active", False)),
+            "ml_bot_probability": ml_calibration.get("ml_bot_probability"),
+            "blend_weight": float(ml_calibration.get("blend_weight") or 0.0),
+            "bot_labels": int(ml_calibration.get("bot_labels") or 0),
+            "human_labels": int(ml_calibration.get("human_labels") or 0),
+            "top_ml_factors": list(ml_calibration.get("top_ml_factors") or []),
             "rule_score_before_blend": round(rule_score, 2),
-        }
-
-        indicators = {
-            "bot_score": final_score,
-            "raw_score": round(raw_score, 2),
-            "bot_type": bot_type,
-            "strong_signal_count": strong_count,
-            "false_positive_cap_applied": fp_cap_applied,
-            "established_organic_dampening": is_established_organic and strong_count <= 1,
-            "signals": signals,
-            "nlp_summary": nlp_summary,
-            "ml_calibrator": ml_calibrator_meta,
-            "behavior_summary": {
-                "account_age_days": account_behavior.get("account_age_days"),
-                "has_numeric_handle": account_behavior.get("has_numeric_handle"),
-                "is_default_avatar": account_behavior.get("is_default_avatar"),
-                "follower_following_ratio": account_behavior.get("follower_following_ratio"),
-                "suspicious_follow_ratio": account_behavior.get("suspicious_follow_ratio"),
-                "zero_videos": account_behavior.get("zero_videos"),
-                "hidden_subscribers": account_behavior.get("hidden_subscribers"),
-                "yt_young_zero_video_hidden": account_behavior.get("yt_young_zero_video_hidden"),
-                "reddit_low_karma_new": account_behavior.get("reddit_low_karma_new"),
-                "reddit_sleeper": account_behavior.get("reddit_sleeper"),
-                "has_suspicious_url": account_behavior.get("has_suspicious_url"),
-                "has_scam_cta": account_behavior.get("has_scam_cta"),
-                "has_unicode_obfuscation": account_behavior.get("has_unicode_obfuscation"),
-                "in_sync_burst": account_behavior.get("in_sync_burst"),
-                "in_scam_reply_chain": account_behavior.get("in_scam_reply_chain"),
-                "in_cross_target_coactivity": account_behavior.get("in_cross_target_coactivity"),
-                "coactivity_peer_count": account_behavior.get("coactivity_peer_count"),
-                "coactivity_shared_targets": account_behavior.get("coactivity_shared_targets"),
-                "coactivity_sync_targets": account_behavior.get("coactivity_sync_targets"),
-                "regular_posting_cadence": account_behavior.get("regular_posting_cadence"),
-                "no_sleep_window_24h": account_behavior.get("no_sleep_window_24h"),
-                "hourly_entropy": account_behavior.get("hourly_entropy"),
-                "max_sleep_gap_hours": account_behavior.get("max_sleep_gap_hours"),
-                "inter_arrival_cv": account_behavior.get("inter_arrival_cv"),
-            },
-            "reasons": reasons,
-        }
-
-        return {
-            "bot_score": final_score,
-            "bot_type": bot_type,
-            "indicators": indicators,
         }
 
     def _determine_bot_type(
@@ -499,7 +642,7 @@ class BotScorer:
         nlp_summary: Mapping[str, Any],
     ) -> str:
         """Assign one of the five standardized bot_type labels."""
-        if bot_score < 45.0 or strong_signal_count < 2:
+        if bot_score < RISK_CAMPAIGN_THRESHOLD or strong_signal_count < 2:
             return BOT_TYPE_BENIGN
 
         has_susp_url = bool(behavior.get("has_suspicious_url"))
@@ -517,7 +660,10 @@ class BotScorer:
 
         if has_scam_cta or (
             has_susp_url
-            and (nlp_summary.get("max_hashtag_hijacking_score", 0.0) >= 0.45 or in_scam_chain)
+            and (
+                nlp_summary.get("max_hashtag_hijacking_score", 0.0) >= CRYPTO_SPAM_HIJACKING_THRESHOLD
+                or in_scam_chain
+            )
         ):
             return BOT_TYPE_CRYPTO_SPAM
 

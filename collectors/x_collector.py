@@ -2,40 +2,79 @@
 
 from __future__ import annotations
 
-import json
 import os
 import random
-import re
 import sys
 import zlib
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any
 
 import tweepy
-from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
+from core.env import RAW_DATA_DIR, load_project_env, write_json_export
+from core.text import clean_hashtag as _clean_hashtag
+from core.text import safe_filename_tag as _safe_filename_tag
+
 DEFAULT_AVATAR_URL = (
     "https://abs.twimg.com/sticky/default_profile_images/default_profile_normal.png"
 )
 
+_X_USER_FIELDS = [
+    "created_at",
+    "public_metrics",
+    "profile_image_url",
+    "description",
+    "location",
+    "verified",
+]
+_X_TWEET_FIELDS = [
+    "created_at",
+    "public_metrics",
+    "entities",
+    "referenced_tweets",
+    "lang",
+]
 
-def _clean_hashtag(hashtag: str) -> str:
-    """Normalize a hashtag string by stripping whitespace and leading '#'."""
-    cleaned = hashtag.strip().lstrip("#").strip()
-    if not cleaned:
-        raise ValueError("Hashtag must not be empty.")
-    return cleaned
+# Sample fallback account pools across the three realistic categories:
+# (username, name, desc, followers, following, tweets, age_days, location, country)
+_SampleProfile = tuple[str, str, str, int, int, int, int, str | None, str | None]
+
+_SAMPLE_NORMAL_PROFILES: tuple[_SampleProfile, ...] = (
+    ("m_schneider_dev", "Markus Schneider", "ML Engineer in München. Open Source, Python & Datenethik.", 1420, 410, 2380, 2190, "München, Deutschland", "DE"),
+    ("lena_forsch", "Dr. Lena Hoffmann", "Wissenschaftsjournalistin für Technologie & Gesellschaft.", 8930, 620, 5140, 3120, "Hamburg, Germany", "DE"),
+    ("tobias_klein", "Tobias Klein", "Informatik-Student | Linux | Kaffee", 315, 290, 940, 1460, "Wien, Österreich", "AT"),
+    ("clara_netz", "Clara Weber", "Produktmanagerin im Mittelstand. Digitalisierung ohne Bullshit.", 2180, 530, 3210, 2650, "Frankfurt, Deutschland", "DE"),
+    ("jan_data_lab", "Jan Bergmann", "Data Architect | PostgreSQL & Cloud", 980, 440, 1670, 1890, "Zürich, Schweiz", "CH"),
+    ("sara_edu_tech", "Sara Lindner", "Lehrerin für Informatik & Medienkompetenz.", 1640, 380, 2890, 2410, "Köln, Germany", "DE"),
+    ("f_richter_law", "Fabian Richter", "Rechtsanwalt für IT-Recht, DSGVO & Urheberrecht.", 4320, 710, 4020, 3540, "Berlin, Deutschland", "DE"),
+    ("nina_ux", "Nina Krämer", "UX Researcher. Barrierefreiheit & Mensch-Technik-Interaktion.", 760, 490, 1290, 1730, "Leipzig, DE", "DE"),
+    ("p_baier_berlin", "Philipp Baier", "Backend Dev, Fahrradpendler, Musiknerd.", 540, 465, 1850, 2040, "Berlin", "DE"),
+    ("k_vogel_media", "Katrin Vogel", "Redakteurin Wirtschaft & Innovation.", 6120, 840, 6780, 3890, "Stuttgart, Germany", "DE"),
+)
+
+_SAMPLE_IRONY_PROFILES: tuple[_SampleProfile, ...] = (
+    ("zuerst_kaffee", "Kaffee & Sarkasmus", "Ironie wird nicht extra gekennzeichnet. Berlin.", 3210, 790, 8420, 2980, "Berlin, Germany", "DE"),
+    ("netzpolitik_kritik", "Hannes Brandt", "Bürgerrechte, Datenschutz & kritischer Blick auf Tech-Hypes.", 5480, 910, 9650, 3420, "Hamburg, Deutschland", "DE"),
+    ("meme_archiv_de", "Alltagsabsurdität", "Screenshots, Memes und trockener Humor.", 12400, 310, 11200, 2510, "Wien", "AT"),
+    ("eva_gegenwind", "Eva Sommer", "Gewerkschaftlich aktiv. Technik muss Menschen dienen, nicht umgekehrt.", 2890, 640, 4870, 2260, "Köln, Deutschland", "DE"),
+    ("skeptischer_typ", "Lukas M.", "Skeptisch bei jedem Hype-Zyklus seit Web 2.0.", 1120, 580, 3740, 2740, "Basel, Schweiz", "CH"),
+    ("satire_spiegelung", "Postfaktisch? Nein.", "Kommentare zu Politik, Medien & Tech-Blasen.", 4150, 520, 6230, 3050, None, None),
+)
+
+_SAMPLE_BOT_PROFILES: tuple[_SampleProfile, ...] = (
+    ("crypto_84920174", "Alex84920", "", 2, 1480, 312, 3, "Moscow, Russia", "RU"),
+    ("user_93847261", "ClaimNow93", "Web3 | Crypto | Daily Drops", 1, 1890, 428, 2, "Lagos, Nigeria", "NG"),
+    ("airdrop_7741209", "USDT_Bonus77", "", 0, 2150, 519, 1, "Mumbai, India", "IN"),
+    ("trader_66201948", "ProfitBot66", "DM for signals", 4, 1620, 287, 5, "Saint Petersburg, Russia", "RU"),
+    ("mint_50192837", "FastMint501", "", 3, 1940, 640, 4, "Ho Chi Minh City, Vietnam", "VN"),
+    ("wallet_41827365", "NodeClaim41", "Official Airdrop Alerts", 1, 2310, 495, 2, "São Paulo, Brazil", "BR"),
+    ("alpha_30918274", "AlphaDrop309", "", 0, 1760, 381, 1, None, None),
+)
 
 
-def _safe_filename_tag(hashtag: str) -> str:
-    """Create a filesystem-safe tag component for raw JSON filenames."""
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", hashtag)
-
-
-def _iso_timestamp(value: Any) -> Optional[str]:
+def _iso_timestamp(value: Any) -> str | None:
     """Convert datetime or string timestamps to ISO-8601 strings."""
     if value is None:
         return None
@@ -46,7 +85,7 @@ def _iso_timestamp(value: Any) -> Optional[str]:
     return str(value)
 
 
-def _is_default_avatar(profile_image_url: Optional[str]) -> bool:
+def _is_default_avatar(profile_image_url: str | None) -> bool:
     """Detect whether an X profile image URL corresponds to the default avatar."""
     if not profile_image_url:
         return True
@@ -123,63 +162,15 @@ def _normalize_user(user: Any) -> dict[str, Any]:
     }
 
 
-def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
-    """Generate realistic sample X hashtag data matching the exact X API schema.
-
-    Used automatically as a fallback when ``X_BEARER_TOKEN`` is not configured.
-    Includes three realistic user/behavior archetypes:
-    1. Regular topical discussion participants
-    2. Irony, memes, and sharp political counter-speech (false-positive test cases)
-    3. Coordinated hashtag-hijacking bots (off-topic crypto/phishing links, young
-       accounts, numeric handles, default avatars, high hashtag heterogeneity)
-
-    Args:
-        hashtag: Target hashtag (with or without leading ``#``).
-        count: Total number of tweets to generate.
-
-    Returns:
-        Dictionary with keys ``hashtag``, ``source``, ``fetched_at``, ``tweets``,
-        and ``users``.
-    """
-    clean_tag = _clean_hashtag(hashtag)
-    now = datetime.now(timezone.utc)
-    rng = random.Random(f"x-sample-{clean_tag}-{count}")
-
-    # Account pools across the three realistic categories:
-    # (username, name, desc, followers, following, tweets, age_days, location, country)
-    normal_profiles = [
-        ("m_schneider_dev", "Markus Schneider", "ML Engineer in München. Open Source, Python & Datenethik.", 1420, 410, 2380, 2190, "München, Deutschland", "DE"),
-        ("lena_forsch", "Dr. Lena Hoffmann", "Wissenschaftsjournalistin für Technologie & Gesellschaft.", 8930, 620, 5140, 3120, "Hamburg, Germany", "DE"),
-        ("tobias_klein", "Tobias Klein", "Informatik-Student | Linux | Kaffee", 315, 290, 940, 1460, "Wien, Österreich", "AT"),
-        ("clara_netz", "Clara Weber", "Produktmanagerin im Mittelstand. Digitalisierung ohne Bullshit.", 2180, 530, 3210, 2650, "Frankfurt, Deutschland", "DE"),
-        ("jan_data_lab", "Jan Bergmann", "Data Architect | PostgreSQL & Cloud", 980, 440, 1670, 1890, "Zürich, Schweiz", "CH"),
-        ("sara_edu_tech", "Sara Lindner", "Lehrerin für Informatik & Medienkompetenz.", 1640, 380, 2890, 2410, "Köln, Germany", "DE"),
-        ("f_richter_law", "Fabian Richter", "Rechtsanwalt für IT-Recht, DSGVO & Urheberrecht.", 4320, 710, 4020, 3540, "Berlin, Deutschland", "DE"),
-        ("nina_ux", "Nina Krämer", "UX Researcher. Barrierefreiheit & Mensch-Technik-Interaktion.", 760, 490, 1290, 1730, "Leipzig, DE", "DE"),
-        ("p_baier_berlin", "Philipp Baier", "Backend Dev, Fahrradpendler, Musiknerd.", 540, 465, 1850, 2040, "Berlin", "DE"),
-        ("k_vogel_media", "Katrin Vogel", "Redakteurin Wirtschaft & Innovation.", 6120, 840, 6780, 3890, "Stuttgart, Germany", "DE"),
-    ]
-
-    irony_counter_profiles = [
-        ("zuerst_kaffee", "Kaffee & Sarkasmus", "Ironie wird nicht extra gekennzeichnet. Berlin.", 3210, 790, 8420, 2980, "Berlin, Germany", "DE"),
-        ("netzpolitik_kritik", "Hannes Brandt", "Bürgerrechte, Datenschutz & kritischer Blick auf Tech-Hypes.", 5480, 910, 9650, 3420, "Hamburg, Deutschland", "DE"),
-        ("meme_archiv_de", "Alltagsabsurdität", "Screenshots, Memes und trockener Humor.", 12400, 310, 11200, 2510, "Wien", "AT"),
-        ("eva_gegenwind", "Eva Sommer", "Gewerkschaftlich aktiv. Technik muss Menschen dienen, nicht umgekehrt.", 2890, 640, 4870, 2260, "Köln, Deutschland", "DE"),
-        ("skeptischer_typ", "Lukas M.", "Skeptisch bei jedem Hype-Zyklus seit Web 2.0.", 1120, 580, 3740, 2740, "Basel, Schweiz", "CH"),
-        ("satire_spiegelung", "Postfaktisch? Nein.", "Kommentare zu Politik, Medien & Tech-Blasen.", 4150, 520, 6230, 3050, None, None),
-    ]
-
-    bot_profiles = [
-        ("crypto_84920174", "Alex84920", "", 2, 1480, 312, 3, "Moscow, Russia", "RU"),
-        ("user_93847261", "ClaimNow93", "Web3 | Crypto | Daily Drops", 1, 1890, 428, 2, "Lagos, Nigeria", "NG"),
-        ("airdrop_7741209", "USDT_Bonus77", "", 0, 2150, 519, 1, "Mumbai, India", "IN"),
-        ("trader_66201948", "ProfitBot66", "DM for signals", 4, 1620, 287, 5, "Saint Petersburg, Russia", "RU"),
-        ("mint_50192837", "FastMint501", "", 3, 1940, 640, 4, "Ho Chi Minh City, Vietnam", "VN"),
-        ("wallet_41827365", "NodeClaim41", "Official Airdrop Alerts", 1, 2310, 495, 2, "São Paulo, Brazil", "BR"),
-        ("alpha_30918274", "AlphaDrop309", "", 0, 1760, 381, 1, None, None),
-    ]
-
-    normal_templates = [
+def _build_sample_templates(
+    clean_tag: str,
+) -> tuple[
+    list[tuple[str, list[str], list[str]]],
+    list[tuple[str, list[str], list[str]]],
+    list[tuple[str, list[str], list[str]]],
+]:
+    """Build hashtag-interpolated template pools for normal, irony, and bot sample tweets."""
+    normal_templates: list[tuple[str, list[str], list[str]]] = [
         (
             f"Spannende Diskussion heute zu #{clean_tag}: Gerade bei mittelständischen Unternehmen entscheidet Datenqualität viel mehr als die Modellgröße. #Datenqualität",
             [clean_tag, "Datenqualität"],
@@ -222,7 +213,7 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
         ),
     ]
 
-    irony_counter_templates = [
+    irony_templates: list[tuple[str, list[str], list[str]]] = [
         (
             f"Klar, #{clean_tag} löst jetzt bestimmt auch den kaputten Fahrstuhl am Hauptbahnhof und den Fachkräftemangel gleichzeitig. Einfach noch drei Buzzword-Folien drüberkleben. #Satire",
             [clean_tag, "Satire"],
@@ -255,7 +246,7 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
         ),
     ]
 
-    bot_templates = [
+    bot_templates: list[tuple[str, list[str], list[str]]] = [
         (
             f"🚀 INSTANT AIRDROP LIVE! Claim 1500 USDT bonus before timer ends 👉 https://claim-airdrop-bonus.xyz/now #{clean_tag} #Crypto #BTC #Airdrop #NFT #Web3 #Giveaway #Breaking",
             [clean_tag, "Crypto", "BTC", "Airdrop", "NFT", "Web3", "Giveaway", "Breaking"],
@@ -273,14 +264,35 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
         ),
     ]
 
+    return normal_templates, irony_templates, bot_templates
+
+
+def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
+    """Generate realistic sample X hashtag data matching the exact X API schema.
+
+    Used automatically as a fallback when ``X_BEARER_TOKEN`` is not configured.
+    Includes three realistic user/behavior archetypes:
+    1. Regular topical discussion participants
+    2. Irony, memes, and sharp political counter-speech (false-positive test cases)
+    3. Coordinated hashtag-hijacking bots (off-topic crypto/phishing links, young
+       accounts, numeric handles, default avatars, high hashtag heterogeneity)
+
+    Args:
+        hashtag: Target hashtag (with or without leading ``#``).
+        count: Total number of tweets to generate.
+
+    Returns:
+        Dictionary with keys ``hashtag``, ``source``, ``fetched_at``, ``tweets``,
+        and ``users``.
+    """
+    clean_tag = _clean_hashtag(hashtag)
+    now = datetime.now(timezone.utc)
+    rng = random.Random(f"x-sample-{clean_tag}-{count}")
+    normal_templates, irony_counter_templates, bot_templates = _build_sample_templates(clean_tag)
+
     users: dict[str, dict[str, Any]] = {}
 
-    def _register_user(
-        uid: str,
-        profile: tuple[str, str, str, int, int, int, int, Optional[str], Optional[str]],
-        *,
-        is_bot: bool,
-    ) -> None:
+    def _register_user(uid: str, profile: _SampleProfile, *, is_bot: bool) -> None:
         if uid in users:
             return
         username, name, desc, followers, following, tweet_cnt, age_days, location, country = profile
@@ -311,11 +323,7 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
     irony_count = max(1, round(count * 0.26)) if count >= 2 else 0
     normal_count = max(0, count - bot_count - irony_count)
 
-    categories = (
-        ["normal"] * normal_count
-        + ["irony"] * irony_count
-        + ["bot"] * bot_count
-    )
+    categories = ["normal"] * normal_count + ["irony"] * irony_count + ["bot"] * bot_count
     rng.shuffle(categories)
 
     tweets: list[dict[str, Any]] = []
@@ -328,9 +336,9 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
         tweet_id = str(base_tweet_id + idx * 137 + rng.randint(1, 50))
 
         if category == "normal":
-            p_idx = rng.randrange(len(normal_profiles))
+            p_idx = rng.randrange(len(_SAMPLE_NORMAL_PROFILES))
             uid = f"1000100{p_idx:03d}"
-            _register_user(uid, normal_profiles[p_idx], is_bot=False)
+            _register_user(uid, _SAMPLE_NORMAL_PROFILES[p_idx], is_bot=False)
             text, tags, urls = rng.choice(normal_templates)
             created_at = (
                 now - timedelta(minutes=rng.randint(5, 360), seconds=rng.randint(0, 59))
@@ -351,9 +359,9 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
             lang = "de"
 
         elif category == "irony":
-            p_idx = rng.randrange(len(irony_counter_profiles))
+            p_idx = rng.randrange(len(_SAMPLE_IRONY_PROFILES))
             uid = f"2000200{p_idx:03d}"
-            _register_user(uid, irony_counter_profiles[p_idx], is_bot=False)
+            _register_user(uid, _SAMPLE_IRONY_PROFILES[p_idx], is_bot=False)
             text, tags, urls = rng.choice(irony_counter_templates)
             created_at = (
                 now - timedelta(minutes=rng.randint(8, 420), seconds=rng.randint(0, 59))
@@ -374,9 +382,9 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
             lang = "de"
 
         else:  # coordinated hashtag-hijacking bot
-            p_idx = bot_idx % len(bot_profiles)
+            p_idx = bot_idx % len(_SAMPLE_BOT_PROFILES)
             uid = f"9000900{p_idx:03d}"
-            _register_user(uid, bot_profiles[p_idx], is_bot=True)
+            _register_user(uid, _SAMPLE_BOT_PROFILES[p_idx], is_bot=True)
             text, tags, urls = bot_templates[bot_idx % len(bot_templates)]
             # Coordinated burst: bots post within tight 2-9 second intervals
             created_at = (
@@ -423,13 +431,12 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
 class XCollector:
     """Fetches X hashtag posts and user metadata via the X API v2 (Tweepy)."""
 
-    def __init__(self, bearer_token: Optional[str] = None) -> None:
+    def __init__(self, bearer_token: str | None = None) -> None:
         """Initialize the X collector and load X_BEARER_TOKEN from .env."""
-        load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
-        load_dotenv()
+        load_project_env()
 
         self.bearer_token = (bearer_token or os.getenv("X_BEARER_TOKEN") or "").strip()
-        self._client: Optional[tweepy.Client] = (
+        self._client: tweepy.Client | None = (
             tweepy.Client(bearer_token=self.bearer_token, wait_on_rate_limit=True)
             if self.bearer_token
             else None
@@ -458,7 +465,7 @@ class XCollector:
 
         tweets: list[dict[str, Any]] = []
         users: dict[str, dict[str, Any]] = {}
-        next_token: Optional[str] = None
+        next_token: str | None = None
 
         while len(tweets) < max_results:
             remaining = max_results - len(tweets)
@@ -471,21 +478,8 @@ class XCollector:
                     max_results=page_size,
                     next_token=next_token,
                     expansions=["author_id"],
-                    tweet_fields=[
-                        "created_at",
-                        "public_metrics",
-                        "entities",
-                        "referenced_tweets",
-                        "lang",
-                    ],
-                    user_fields=[
-                        "created_at",
-                        "public_metrics",
-                        "profile_image_url",
-                        "description",
-                        "location",
-                        "verified",
-                    ],
+                    tweet_fields=_X_TWEET_FIELDS,
+                    user_fields=_X_USER_FIELDS,
                 )
             except tweepy.TweepyException as exc:
                 raise RuntimeError(
@@ -537,14 +531,7 @@ class XCollector:
             try:
                 response = self._client.get_users(
                     ids=batch,
-                    user_fields=[
-                        "created_at",
-                        "public_metrics",
-                        "profile_image_url",
-                        "description",
-                        "location",
-                        "verified",
-                    ],
+                    user_fields=_X_USER_FIELDS,
                 )
             except tweepy.TweepyException as exc:
                 raise RuntimeError(
@@ -572,18 +559,13 @@ class XCollector:
         Returns:
             Path to the written export file.
         """
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        return output_path
+        return write_json_export(payload, output_path)
 
 
 def fetch_x_hashtag_data(
     hashtag: str,
     max_tweets: int = 100,
-    source: Optional[str] = None,
+    source: str | None = None,
     headless: bool = True,
 ) -> dict[str, Any]:
     """Fetch recent X tweets and author metadata for a hashtag and save to JSON.

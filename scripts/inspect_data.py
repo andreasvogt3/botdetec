@@ -1,17 +1,19 @@
-"""Inspect raw API data exports (YouTube & X) under data/raw/ using Rich."""
+"""Inspect raw API data exports (YouTube, X & Reddit) under data/raw/ using Rich."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any
 
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+
+from core.console import make_safe_console as _make_safe_console
 
 
 def _format_value(value: Any) -> str:
@@ -260,18 +262,6 @@ def _inspect_x(console: Console, file_path: Path, data: Mapping[str, Any]) -> No
         console.print(Panel(body, title=f"Beispiel #{idx}", border_style="green"))
 
 
-def _make_safe_console(width: int = 120) -> Console:
-    """Create a UTF-8 safe Rich Console that will not crash on Windows cp1252 consoles."""
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if callable(reconfigure):
-            try:
-                reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-    return Console(width=width, legacy_windows=False)
-
-
 def _inspect_reddit(console: Console, file_path: Path, data: Mapping[str, Any]) -> None:
     """Render Rich inspection output for a Reddit raw JSON export."""
     comments: list[dict[str, Any]] = list(data.get("comments", []))
@@ -342,10 +332,10 @@ def inspect_raw_file(file_path: Path) -> None:
         )
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for the data inspection script."""
     parser = argparse.ArgumentParser(
-        description="Inspect locally exported raw API data from YouTube or X.",
+        description="Inspect locally exported raw API data from YouTube, X, or Reddit.",
     )
     parser.add_argument(
         "file_path",
@@ -355,7 +345,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Entry point for raw data inspection."""
     args = parse_args(argv)
     inspect_raw_file(args.file_path)
