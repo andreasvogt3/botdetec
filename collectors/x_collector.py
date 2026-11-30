@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -116,6 +117,7 @@ def _normalize_user(user: Any) -> dict[str, Any]:
         "profile_image_url": profile_image_url,
         "is_default_avatar": _is_default_avatar(profile_image_url),
         "description": getattr(user, "description", "") or "",
+        "location": getattr(user, "location", None),
         "verified": bool(getattr(user, "verified", False)),
     }
 
@@ -142,37 +144,38 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
     rng = random.Random(f"x-sample-{clean_tag}-{count}")
 
-    # Account pools across the three realistic categories
+    # Account pools across the three realistic categories:
+    # (username, name, desc, followers, following, tweets, age_days, location, country)
     normal_profiles = [
-        ("m_schneider_dev", "Markus Schneider", "ML Engineer in München. Open Source, Python & Datenethik.", 1420, 410, 2380, 2190),
-        ("lena_forsch", "Dr. Lena Hoffmann", "Wissenschaftsjournalistin für Technologie & Gesellschaft.", 8930, 620, 5140, 3120),
-        ("tobias_klein", "Tobias Klein", "Informatik-Student | Linux | Kaffee", 315, 290, 940, 1460),
-        ("clara_netz", "Clara Weber", "Produktmanagerin im Mittelstand. Digitalisierung ohne Bullshit.", 2180, 530, 3210, 2650),
-        ("jan_data_lab", "Jan Bergmann", "Data Architect | PostgreSQL & Cloud", 980, 440, 1670, 1890),
-        ("sara_edu_tech", "Sara Lindner", "Lehrerin für Informatik & Medienkompetenz.", 1640, 380, 2890, 2410),
-        ("f_richter_law", "Fabian Richter", "Rechtsanwalt für IT-Recht, DSGVO & Urheberrecht.", 4320, 710, 4020, 3540),
-        ("nina_ux", "Nina Krämer", "UX Researcher. Barrierefreiheit & Mensch-Technik-Interaktion.", 760, 490, 1290, 1730),
-        ("p_baier_berlin", "Philipp Baier", "Backend Dev, Fahrradpendler, Musiknerd.", 540, 465, 1850, 2040),
-        ("k_vogel_media", "Katrin Vogel", "Redakteurin Wirtschaft & Innovation.", 6120, 840, 6780, 3890),
+        ("m_schneider_dev", "Markus Schneider", "ML Engineer in München. Open Source, Python & Datenethik.", 1420, 410, 2380, 2190, "München, Deutschland", "DE"),
+        ("lena_forsch", "Dr. Lena Hoffmann", "Wissenschaftsjournalistin für Technologie & Gesellschaft.", 8930, 620, 5140, 3120, "Hamburg, Germany", "DE"),
+        ("tobias_klein", "Tobias Klein", "Informatik-Student | Linux | Kaffee", 315, 290, 940, 1460, "Wien, Österreich", "AT"),
+        ("clara_netz", "Clara Weber", "Produktmanagerin im Mittelstand. Digitalisierung ohne Bullshit.", 2180, 530, 3210, 2650, "Frankfurt, Deutschland", "DE"),
+        ("jan_data_lab", "Jan Bergmann", "Data Architect | PostgreSQL & Cloud", 980, 440, 1670, 1890, "Zürich, Schweiz", "CH"),
+        ("sara_edu_tech", "Sara Lindner", "Lehrerin für Informatik & Medienkompetenz.", 1640, 380, 2890, 2410, "Köln, Germany", "DE"),
+        ("f_richter_law", "Fabian Richter", "Rechtsanwalt für IT-Recht, DSGVO & Urheberrecht.", 4320, 710, 4020, 3540, "Berlin, Deutschland", "DE"),
+        ("nina_ux", "Nina Krämer", "UX Researcher. Barrierefreiheit & Mensch-Technik-Interaktion.", 760, 490, 1290, 1730, "Leipzig, DE", "DE"),
+        ("p_baier_berlin", "Philipp Baier", "Backend Dev, Fahrradpendler, Musiknerd.", 540, 465, 1850, 2040, "Berlin", "DE"),
+        ("k_vogel_media", "Katrin Vogel", "Redakteurin Wirtschaft & Innovation.", 6120, 840, 6780, 3890, "Stuttgart, Germany", "DE"),
     ]
 
     irony_counter_profiles = [
-        ("zuerst_kaffee", "Kaffee & Sarkasmus", "Ironie wird nicht extra gekennzeichnet. Berlin.", 3210, 790, 8420, 2980),
-        ("netzpolitik_kritik", "Hannes Brandt", "Bürgerrechte, Datenschutz & kritischer Blick auf Tech-Hypes.", 5480, 910, 9650, 3420),
-        ("meme_archiv_de", "Alltagsabsurdität", "Screenshots, Memes und trockener Humor.", 12400, 310, 11200, 2510),
-        ("eva_gegenwind", "Eva Sommer", "Gewerkschaftlich aktiv. Technik muss Menschen dienen, nicht umgekehrt.", 2890, 640, 4870, 2260),
-        ("skeptischer_typ", "Lukas M.", "Skeptisch bei jedem Hype-Zyklus seit Web 2.0.", 1120, 580, 3740, 2740),
-        ("satire_spiegelung", "Postfaktisch? Nein.", "Kommentare zu Politik, Medien & Tech-Blasen.", 4150, 520, 6230, 3050),
+        ("zuerst_kaffee", "Kaffee & Sarkasmus", "Ironie wird nicht extra gekennzeichnet. Berlin.", 3210, 790, 8420, 2980, "Berlin, Germany", "DE"),
+        ("netzpolitik_kritik", "Hannes Brandt", "Bürgerrechte, Datenschutz & kritischer Blick auf Tech-Hypes.", 5480, 910, 9650, 3420, "Hamburg, Deutschland", "DE"),
+        ("meme_archiv_de", "Alltagsabsurdität", "Screenshots, Memes und trockener Humor.", 12400, 310, 11200, 2510, "Wien", "AT"),
+        ("eva_gegenwind", "Eva Sommer", "Gewerkschaftlich aktiv. Technik muss Menschen dienen, nicht umgekehrt.", 2890, 640, 4870, 2260, "Köln, Deutschland", "DE"),
+        ("skeptischer_typ", "Lukas M.", "Skeptisch bei jedem Hype-Zyklus seit Web 2.0.", 1120, 580, 3740, 2740, "Basel, Schweiz", "CH"),
+        ("satire_spiegelung", "Postfaktisch? Nein.", "Kommentare zu Politik, Medien & Tech-Blasen.", 4150, 520, 6230, 3050, None, None),
     ]
 
     bot_profiles = [
-        ("crypto_84920174", "Alex84920", "", 2, 1480, 312, 3),
-        ("user_93847261", "ClaimNow93", "Web3 | Crypto | Daily Drops", 1, 1890, 428, 2),
-        ("airdrop_7741209", "USDT_Bonus77", "", 0, 2150, 519, 1),
-        ("trader_66201948", "ProfitBot66", "DM for signals", 4, 1620, 287, 5),
-        ("mint_50192837", "FastMint501", "", 3, 1940, 640, 4),
-        ("wallet_41827365", "NodeClaim41", "Official Airdrop Alerts", 1, 2310, 495, 2),
-        ("alpha_30918274", "AlphaDrop309", "", 0, 1760, 381, 1),
+        ("crypto_84920174", "Alex84920", "", 2, 1480, 312, 3, "Moscow, Russia", "RU"),
+        ("user_93847261", "ClaimNow93", "Web3 | Crypto | Daily Drops", 1, 1890, 428, 2, "Lagos, Nigeria", "NG"),
+        ("airdrop_7741209", "USDT_Bonus77", "", 0, 2150, 519, 1, "Mumbai, India", "IN"),
+        ("trader_66201948", "ProfitBot66", "DM for signals", 4, 1620, 287, 5, "Saint Petersburg, Russia", "RU"),
+        ("mint_50192837", "FastMint501", "", 3, 1940, 640, 4, "Ho Chi Minh City, Vietnam", "VN"),
+        ("wallet_41827365", "NodeClaim41", "Official Airdrop Alerts", 1, 2310, 495, 2, "São Paulo, Brazil", "BR"),
+        ("alpha_30918274", "AlphaDrop309", "", 0, 1760, 381, 1, None, None),
     ]
 
     normal_templates = [
@@ -273,13 +276,13 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
 
     def _register_user(
         uid: str,
-        profile: tuple[str, str, str, int, int, int, int],
+        profile: tuple[str, str, str, int, int, int, int, Optional[str], Optional[str]],
         *,
         is_bot: bool,
     ) -> None:
         if uid in users:
             return
-        username, name, desc, followers, following, tweet_cnt, age_days = profile
+        username, name, desc, followers, following, tweet_cnt, age_days, location, country = profile
         created_at = (now - timedelta(days=age_days, hours=rng.randint(0, 23))).isoformat()
         avatar_url = (
             DEFAULT_AVATAR_URL
@@ -297,6 +300,8 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
             "profile_image_url": avatar_url,
             "is_default_avatar": _is_default_avatar(avatar_url),
             "description": desc,
+            "location": location,
+            "country": country,
             "verified": False,
         }
 
@@ -313,7 +318,8 @@ def generate_sample_x_data(hashtag: str, count: int = 50) -> dict[str, Any]:
     rng.shuffle(categories)
 
     tweets: list[dict[str, Any]] = []
-    base_tweet_id = 1895000000000000000
+    tag_offset = (zlib.crc32(clean_tag.lower().encode("utf-8")) % 10_000_000) * 100_000
+    base_tweet_id = 1895000000000000000 + tag_offset
     bot_burst_anchor = now - timedelta(minutes=18)
     bot_idx = 0
 
@@ -476,6 +482,7 @@ class XCollector:
                         "public_metrics",
                         "profile_image_url",
                         "description",
+                        "location",
                         "verified",
                     ],
                 )
@@ -534,6 +541,7 @@ class XCollector:
                         "public_metrics",
                         "profile_image_url",
                         "description",
+                        "location",
                         "verified",
                     ],
                 )

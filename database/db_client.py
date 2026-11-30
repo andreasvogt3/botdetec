@@ -447,6 +447,29 @@ class DatabaseClient:
                 cur.execute(query, params)
                 return [dict(row) for row in cur.fetchall()]
 
+    @staticmethod
+    def _canonicalize_watchlist_target(platform: str, target_value: str) -> str:
+        """Normalize YouTube URLs/handles and X hashtags to a canonical target_value."""
+        clean = target_value.strip()
+        if not clean:
+            raise ValueError("target_value must not be empty.")
+        if platform == "x":
+            tag = clean.lstrip("#").strip()
+            if not tag:
+                raise ValueError("X hashtag target_value must not be empty.")
+            return f"#{tag}"
+        if platform == "youtube":
+            try:
+                from collectors.youtube_collector import parse_youtube_target
+
+                kind, value = parse_youtube_target(clean)
+                if kind == "handle":
+                    return f"@{value.lstrip('@')}"
+                return value
+            except Exception:
+                return clean
+        return clean
+
     def add_watchlist_item(
         self,
         platform: str,
@@ -455,32 +478,65 @@ class DatabaseClient:
         config: Optional[Mapping[str, Any]] = None,
         is_active: bool = True,
     ) -> dict[str, Any]:
-        """Insert or update a persistent watchlist target in Neon."""
-        clean_target = target_value.strip()
-        if not clean_target:
-            raise ValueError("target_value must not be empty.")
+        """Insert or update a persistent watchlist target in Neon without duplicates."""
+        clean_target = self._canonicalize_watchlist_target(platform, target_value)
         label = (display_label or clean_target).strip()
 
-        query = """
-            INSERT INTO watchlist (
-                platform,
-                target_value,
-                display_label,
-                config,
-                is_active
-            )
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (target_value) DO UPDATE SET
-                platform = EXCLUDED.platform,
-                display_label = COALESCE(EXCLUDED.display_label, watchlist.display_label),
-                config = EXCLUDED.config,
-                is_active = EXCLUDED.is_active
-            RETURNING *;
-        """
         with self.get_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                # Case-insensitive & legacy-URL match to prevent duplicates like @Tagesschau vs @tagesschau
                 cur.execute(
-                    query,
+                    """
+                    SELECT id
+                    FROM watchlist
+                    WHERE platform = %s
+                      AND (
+                          LOWER(target_value) = LOWER(%s)
+                          OR LOWER(target_value) = LOWER(%s)
+                      )
+                    LIMIT 1;
+                    """,
+                    (platform, clean_target, target_value.strip()),
+                )
+                existing = cur.fetchone()
+                if existing is not None:
+                    cur.execute(
+                        """
+                        UPDATE watchlist
+                        SET target_value = %s,
+                            display_label = COALESCE(%s, watchlist.display_label),
+                            config = %s,
+                            is_active = %s
+                        WHERE id = %s
+                        RETURNING *;
+                        """,
+                        (
+                            clean_target,
+                            label,
+                            Json(dict(config or {})),
+                            bool(is_active),
+                            int(existing["id"]),
+                        ),
+                    )
+                    return dict(cur.fetchone())
+
+                cur.execute(
+                    """
+                    INSERT INTO watchlist (
+                        platform,
+                        target_value,
+                        display_label,
+                        config,
+                        is_active
+                    )
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (target_value) DO UPDATE SET
+                        platform = EXCLUDED.platform,
+                        display_label = COALESCE(EXCLUDED.display_label, watchlist.display_label),
+                        config = EXCLUDED.config,
+                        is_active = EXCLUDED.is_active
+                    RETURNING *;
+                    """,
                     (platform, clean_target, label, Json(dict(config or {})), bool(is_active)),
                 )
                 return dict(cur.fetchone())

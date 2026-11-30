@@ -1,0 +1,554 @@
+"""Side-by-side comparison engine for channels, videos, hashtags, and platforms."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+import pandas as pd
+import plotly.graph_objects as go
+
+from .geo import extract_account_country
+from .theme import BOT_TYPE_COLORS, PALETTE, apply_plotly_theme, risk_color
+
+COMPARISON_SERIES_COLORS: list[str] = [
+    "#38BDF8",
+    "#A78BFA",
+    "#14B8A6",
+    "#F59E0B",
+    "#3B82F6",
+    "#EC4899",
+    "#94A3B8",
+    "#FB923C",
+]
+
+_TRAILING_YT_ID_RE = re.compile(r"\s*\([A-Za-z0-9_-]{11}\)\s*$")
+
+
+def _strip_trailing_video_id(label: str) -> str:
+    """Remove trailing cryptic 11-char YouTube video IDs in parentheses from display labels."""
+    return _TRAILING_YT_ID_RE.sub("", label.strip()).strip()
+
+
+def _make_short_label(label: str, max_len: int = 22) -> str:
+    """Shorten a cleaned target label cleanly to <= max_len chars for chart axes."""
+    clean = _strip_trailing_video_id(label)
+    if len(clean) <= max_len:
+        return clean
+    return f"{clean[: max_len - 1].rstrip()}…"
+
+
+def build_comparison_entities(
+    posts: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    campaigns: Sequence[Mapping[str, Any]],
+    context_labels: Mapping[str, str],
+    extract_yt_channel_label: Callable[[Mapping[str, Any]], Optional[str]],
+    entity_mode: str = "Videos & Hashtags",
+) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """Group posts, unique accounts, and campaigns into comparable entities.
+
+    Supported ``entity_mode`` values:
+    - ``"Videos & Hashtags"``: individual ``target_context`` values
+    - ``"YouTube-Kanäle"``: aggregated across all videos per YouTube channel
+    - ``"Plattformen"``: ``YouTube`` vs. ``X``
+    """
+    posts_by_ent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    ent_labels: dict[str, str] = {}
+    ent_full_labels: dict[str, str] = {}
+    ent_platform: dict[str, str] = {}
+    ctx_to_channel: dict[str, str] = {}
+
+    for post in posts:
+        ctx = str(post.get("target_context") or "")
+        plat = str(post.get("platform") or "")
+        if not ctx:
+            continue
+
+        if entity_mode == "YouTube-Kanäle":
+            if plat != "youtube":
+                continue
+            ch_label = extract_yt_channel_label(post) or "Unbekannter YouTube-Kanal"
+            ent_id = f"channel:{ch_label}"
+            ent_labels[ent_id] = ch_label
+            ent_full_labels[ent_id] = ch_label
+            ent_platform[ent_id] = "YouTube"
+            ctx_to_channel[ctx] = ent_id
+            posts_by_ent[ent_id].append(post)
+        elif entity_mode == "Plattformen":
+            ent_id = f"platform:{plat}"
+            ent_labels[ent_id] = "YouTube" if plat == "youtube" else "X (Twitter)"
+            ent_full_labels[ent_id] = ent_labels[ent_id]
+            ent_platform[ent_id] = "YouTube" if plat == "youtube" else "X"
+            posts_by_ent[ent_id].append(post)
+        else:
+            ent_id = ctx
+            raw_lbl = context_labels.get(ctx, ctx)
+            ent_full_labels[ent_id] = raw_lbl
+            ent_labels[ent_id] = _strip_trailing_video_id(raw_lbl)
+            ent_platform[ent_id] = "YouTube" if plat == "youtube" else "X"
+            posts_by_ent[ent_id].append(post)
+
+    camps_by_ent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for camp in campaigns:
+        ctx = str(camp.get("target_context") or "")
+        plat = str(camp.get("platform") or "")
+        if entity_mode == "YouTube-Kanäle":
+            if plat != "youtube":
+                continue
+            ent_id = ctx_to_channel.get(ctx)
+            if ent_id:
+                camps_by_ent[ent_id].append(camp)
+        elif entity_mode == "Plattformen":
+            ent_id = f"platform:{plat}"
+            if ent_id in posts_by_ent:
+                camps_by_ent[ent_id].append(camp)
+        else:
+            if ctx in posts_by_ent:
+                camps_by_ent[ctx].append(camp)
+
+    entity_data: dict[str, dict[str, Any]] = {}
+    used_shorts: Counter[str] = Counter()
+
+    # Order entities by post count descending, then label ascending
+    ordered_ids = sorted(
+        posts_by_ent.keys(),
+        key=lambda eid: (-len(posts_by_ent[eid]), ent_labels[eid].lower()),
+    )
+
+    for eid in ordered_ids:
+        ent_posts = posts_by_ent[eid]
+        seen_aids: set[str] = set()
+        ent_accounts: list[Mapping[str, Any]] = []
+        for p in ent_posts:
+            aid = str(p.get("account_id") or "")
+            if aid and aid not in seen_aids and aid in accounts_by_id:
+                seen_aids.add(aid)
+                ent_accounts.append(accounts_by_id[aid])
+
+        base_short = _make_short_label(ent_labels[eid], max_len=22)
+        used_shorts[base_short] += 1
+        short_label = (
+            base_short
+            if used_shorts[base_short] == 1
+            else f"{base_short} ({used_shorts[base_short]})"
+        )
+
+        entity_data[eid] = {
+            "entity_id": eid,
+            "label": ent_labels[eid],
+            "full_label": ent_full_labels[eid],
+            "short_label": short_label,
+            "platform": ent_platform[eid],
+            "posts": ent_posts,
+            "accounts": ent_accounts,
+            "campaigns": camps_by_ent.get(eid, []),
+        }
+
+    return ordered_ids, entity_data
+
+
+def build_comparison_summary_df(
+    selected_ids: Sequence[str],
+    entity_data: Mapping[str, Mapping[str, Any]],
+    *,
+    suspicious_threshold: float = 40.0,
+    high_risk_threshold: float = 70.0,
+) -> pd.DataFrame:
+    """Build a side-by-side KPI comparison DataFrame ordered by highest risk first."""
+    rows: list[dict[str, Any]] = []
+
+    for eid in selected_ids:
+        ent = entity_data.get(eid)
+        if not ent:
+            continue
+        accs = list(ent["accounts"])
+        posts = list(ent["posts"])
+        camps = list(ent["campaigns"])
+        scores = sorted(float(a.get("bot_score") or 0.0) for a in accs)
+        n_acc = len(accs)
+        susp_cnt = sum(1 for s in scores if s >= suspicious_threshold)
+        high_cnt = sum(1 for s in scores if s >= high_risk_threshold)
+        bot_rate = (susp_cnt / n_acc * 100.0) if n_acc else 0.0
+        avg_score = (sum(scores) / n_acc) if n_acc else 0.0
+        median_score = (
+            scores[n_acc // 2]
+            if n_acc % 2 == 1
+            else ((scores[n_acc // 2 - 1] + scores[n_acc // 2]) / 2.0 if n_acc else 0.0)
+        )
+        max_score = max(scores) if scores else 0.0
+
+        susp_types = Counter(
+            str(a.get("bot_type") or "Unauffällig")
+            for a in accs
+            if float(a.get("bot_score") or 0.0) >= suspicious_threshold
+        )
+        top_bot_type = susp_types.most_common(1)[0][0] if susp_types else "Unauffällig"
+
+        country_counts = Counter(
+            de_name
+            for a in accs
+            for iso2, _, de_name in [extract_account_country(a)]
+            if iso2
+        )
+        if country_counts:
+            top_c, top_n = country_counts.most_common(1)[0]
+            top_country = f"{top_c} ({top_n})"
+        else:
+            top_country = "Unbekannt"
+
+        rows.append(
+            {
+                "entity_id": eid,
+                "_short_label": ent["short_label"],
+                "Ziel": ent["label"],
+                "Plattform": ent["platform"],
+                "Accounts": n_acc,
+                "Posts": len(posts),
+                "Verdächtig": susp_cnt,
+                "Hochverdächtig": high_cnt,
+                "Bot-Rate (%)": round(bot_rate, 1),
+                "Ø Bot-Score": round(avg_score, 1),
+                "Median Score": round(median_score, 1),
+                "Max Score": round(max_score, 1),
+                "Kampagnen": len(camps),
+                "Top Bot-Typ": top_bot_type,
+                "Top Herkunftsland": top_country,
+            }
+        )
+
+    columns = [
+        "entity_id",
+        "_short_label",
+        "Ziel",
+        "Plattform",
+        "Accounts",
+        "Posts",
+        "Verdächtig",
+        "Hochverdächtig",
+        "Bot-Rate (%)",
+        "Ø Bot-Score",
+        "Median Score",
+        "Max Score",
+        "Kampagnen",
+        "Top Bot-Typ",
+        "Top Herkunftsland",
+    ]
+    df = pd.DataFrame(rows, columns=columns)
+    if not df.empty:
+        df = df.sort_values(
+            by=["Bot-Rate (%)", "Ø Bot-Score", "Posts", "Ziel"],
+            ascending=[False, False, False, True],
+        ).reset_index(drop=True)
+    return df
+
+
+def build_comparison_score_rate_figure(summary_df: pd.DataFrame, *, height: int = 360) -> go.Figure:
+    """Horizontal grouped bar chart comparing Ø Bot-Score and Bot-Rate (%) without rotated labels."""
+    fig = go.Figure()
+    if not summary_df.empty:
+        labels = summary_df["_short_label"].tolist()
+        full_labels = summary_df["Ziel"].tolist()
+        fig.add_trace(
+            go.Bar(
+                name="Bot-Rate (%)",
+                y=labels,
+                x=summary_df["Bot-Rate (%)"].tolist(),
+                orientation="h",
+                text=[f"{v:.1f}%" for v in summary_df["Bot-Rate (%)"]],
+                textposition="outside",
+                marker_color=PALETTE["critical"],
+                marker_line_width=0,
+                customdata=full_labels,
+                hovertemplate="<b>%{customdata}</b><br>Bot-Rate: <b>%{x:.1f}%</b><extra></extra>",
+            )
+        )
+        fig.add_trace(
+            go.Bar(
+                name="Ø Bot-Score",
+                y=labels,
+                x=summary_df["Ø Bot-Score"].tolist(),
+                orientation="h",
+                text=[f"{v:.1f}" for v in summary_df["Ø Bot-Score"]],
+                textposition="outside",
+                marker_color=PALETTE["primary"],
+                marker_line_width=0,
+                customdata=full_labels,
+                hovertemplate="<b>%{customdata}</b><br>Ø Bot-Score: <b>%{x:.1f}</b><extra></extra>",
+            )
+        )
+
+    dyn_height = max(height, 44 * len(summary_df) + 110) if not summary_df.empty else height
+    apply_plotly_theme(fig, height=dyn_height, title="Ø Bot-Score & Bot-Rate (%) im Vergleich")
+    fig.update_layout(
+        barmode="group",
+        xaxis_title="Score / Anteil (%)",
+        yaxis_title="",
+        xaxis={"range": [0, 114]},
+        yaxis={"autorange": "reversed"},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1.0},
+    )
+    return fig
+
+
+def build_comparison_bot_type_mix_figure(
+    ordered_ids: Sequence[str],
+    entity_data: Mapping[str, Mapping[str, Any]],
+    *,
+    height: int = 360,
+) -> go.Figure:
+    """100% stacked horizontal bar chart with highest-risk targets consistently at the top."""
+    ordered_types = list(BOT_TYPE_COLORS.keys())
+    short_labels: list[str] = []
+    full_labels: list[str] = []
+    pct_by_type: dict[str, list[float]] = {bt: [] for bt in ordered_types}
+    cnt_by_type: dict[str, list[int]] = {bt: [] for bt in ordered_types}
+
+    for eid in ordered_ids:
+        ent = entity_data.get(eid)
+        if not ent:
+            continue
+        accs = ent["accounts"]
+        n = len(accs) or 1
+        counts = Counter(str(a.get("bot_type") or "Unauffällig") for a in accs)
+        short_labels.append(ent["short_label"])
+        full_labels.append(ent["label"])
+        for bt in ordered_types:
+            c = counts.get(bt, 0)
+            cnt_by_type[bt].append(c)
+            pct_by_type[bt].append(round(c / n * 100.0, 1))
+
+    fig = go.Figure()
+    for bt in ordered_types:
+        if sum(cnt_by_type[bt]) == 0:
+            continue
+        fig.add_trace(
+            go.Bar(
+                name=bt,
+                y=short_labels,
+                x=pct_by_type[bt],
+                orientation="h",
+                marker_color=BOT_TYPE_COLORS[bt],
+                customdata=list(zip(full_labels, cnt_by_type[bt])),
+                hovertemplate="<b>%{customdata[0]}</b><br>" + bt + ": %{x:.1f}% (%{customdata[1]} Acc)<extra></extra>",
+            )
+        )
+
+    dyn_height = max(height, 44 * len(short_labels) + 110) if short_labels else height
+    apply_plotly_theme(fig, height=dyn_height, title="Zusammensetzung nach Bot-Typ (%)")
+    fig.update_layout(
+        barmode="stack",
+        xaxis_title="Anteil an Accounts (%)",
+        yaxis_title="",
+        xaxis={"range": [0, 100]},
+        yaxis={"autorange": "reversed"},
+        legend={"orientation": "h", "yanchor": "top", "y": -0.18, "xanchor": "left", "x": 0.0},
+        margin={"t": 44, "b": 72, "l": 12, "r": 12},
+    )
+    return fig
+
+
+def build_comparison_distribution_figure(
+    ordered_ids: Sequence[str],
+    entity_data: Mapping[str, Mapping[str, Any]],
+    *,
+    height: int = 360,
+) -> go.Figure:
+    """Horizontal Box Plot colored consistently by each target's average Bot-Score risk."""
+    fig = go.Figure()
+    plotted = 0
+    for eid in ordered_ids:
+        ent = entity_data.get(eid)
+        if not ent:
+            continue
+        scores = [float(a.get("bot_score") or 0.0) for a in ent["accounts"]]
+        if not scores:
+            continue
+        avg_s = sum(scores) / len(scores)
+        box_color = risk_color(avg_s)
+        plotted += 1
+        fig.add_trace(
+            go.Box(
+                x=scores,
+                name=ent["short_label"],
+                orientation="h",
+                marker_color=box_color,
+                boxpoints="outliers",
+                boxmean=True,
+                line={"width": 1.6, "color": box_color},
+                hovertemplate=(
+                    f"<b>{ent['label']}</b><br>"
+                    f"Ø Score: {avg_s:.1f} · Wert: %{{x:.1f}}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.add_vline(
+        x=70,
+        line_dash="dash",
+        line_color=PALETTE["critical"],
+        annotation_text="Kritisch (70)",
+        annotation_position="top right",
+    )
+    fig.add_vline(
+        x=40,
+        line_dash="dot",
+        line_color=PALETTE["warning"],
+        annotation_text="40",
+        annotation_position="top right",
+    )
+    dyn_height = max(height, 42 * plotted + 110) if plotted else height
+    apply_plotly_theme(fig, height=dyn_height, title="Bot-Score-Verteilung pro Ziel (nach Ø-Risiko gefärbt)")
+    fig.update_layout(
+        showlegend=False,
+        xaxis_title="Bot-Score",
+        yaxis_title="",
+        xaxis={"range": [-3, 105]},
+        yaxis={"autorange": "reversed"},
+    )
+    return fig
+
+
+def build_comparison_country_figure(
+    ordered_ids: Sequence[str],
+    entity_data: Mapping[str, Mapping[str, Any]],
+    *,
+    top_n: int = 8,
+    height: int = 360,
+) -> tuple[go.Figure, bool]:
+    """Heatmap (Ziele × Top-Länder) comparing geographic origins cleanly even with 10+ targets."""
+    total_country_counts: Counter[str] = Counter()
+    per_ent_counts: dict[str, Counter[str]] = {}
+
+    for eid in ordered_ids:
+        ent = entity_data.get(eid)
+        if not ent:
+            continue
+        c_cnt: Counter[str] = Counter()
+        for acc in ent["accounts"]:
+            iso2, _, de_name = extract_account_country(acc)
+            if iso2:
+                c_cnt[de_name] += 1
+                total_country_counts[de_name] += 1
+        per_ent_counts[eid] = c_cnt
+
+    if not total_country_counts:
+        fig = go.Figure()
+        apply_plotly_theme(fig, height=height, title="Herkunftsländer-Heatmap (Ziele × Top-Länder)")
+        return fig, False
+
+    top_countries = [name for name, _ in total_country_counts.most_common(top_n)]
+    y_labels: list[str] = []
+    full_labels: list[str] = []
+    z_matrix: list[list[int]] = []
+    text_matrix: list[list[str]] = []
+    hover_matrix: list[list[str]] = []
+
+    for eid in ordered_ids:
+        ent = entity_data.get(eid)
+        if not ent:
+            continue
+        c_cnt = per_ent_counts.get(eid, Counter())
+        y_labels.append(ent["short_label"])
+        full_labels.append(ent["label"])
+        row_vals = [int(c_cnt.get(country, 0)) for country in top_countries]
+        z_matrix.append(row_vals)
+        text_matrix.append([str(v) if v > 0 else "" for v in row_vals])
+        hover_matrix.append(
+            [
+                f"<b>{ent['label']}</b><br>Land: <b>{country}</b><br>Accounts: <b>{v}</b>"
+                for country, v in zip(top_countries, row_vals)
+            ]
+        )
+
+    max_cell = max((max(row) for row in z_matrix if row), default=1)
+    cb_dtick = 1 if max_cell <= 10 else max(1, int(round(max_cell / 5)))
+
+    fig = go.Figure(
+        data=[
+            go.Heatmap(
+                z=z_matrix,
+                x=top_countries,
+                y=y_labels,
+                text=text_matrix,
+                texttemplate="%{text}",
+                textfont={"size": 11, "color": "#F8FAFC"},
+                customdata=hover_matrix,
+                hovertemplate="%{customdata}<extra></extra>",
+                colorscale=[
+                    [0.0, "#0F172A"],
+                    [0.25, "#134E4A"],
+                    [0.60, "#14B8A6"],
+                    [0.85, "#38BDF8"],
+                    [1.0, "#3B82F6"],
+                ],
+                zmin=0,
+                zmax=max(1, max_cell),
+                xgap=2,
+                ygap=2,
+                colorbar={
+                    "title": {"text": "Accounts", "font": {"size": 11, "color": "#CBD5E1"}},
+                    "tickfont": {"size": 10, "color": "#94A3B8"},
+                    "tickformat": "d",
+                    "dtick": cb_dtick,
+                    "thickness": 11,
+                    "outlinewidth": 0,
+                },
+            )
+        ]
+    )
+
+    dyn_height = max(height, 38 * len(y_labels) + 120) if y_labels else height
+    apply_plotly_theme(fig, height=dyn_height, title=f"Herkunftsländer-Heatmap (Top {len(top_countries)} Länder)")
+    fig.update_layout(
+        xaxis_title="",
+        yaxis_title="",
+        xaxis_tickangle=-25,
+        yaxis={"autorange": "reversed"},
+    )
+    return fig, True
+
+
+def build_comparison_activity_figure(
+    ordered_ids: Sequence[str],
+    entity_data: Mapping[str, Mapping[str, Any]],
+    parse_dt_fn: Callable[[Any], Any],
+    *,
+    height: int = 340,
+) -> go.Figure:
+    """Compare normalized 24h UTC posting activity (%) across selected targets."""
+    hours = [f"{h:02d}" for h in range(24)]
+    fig = go.Figure()
+
+    for idx, eid in enumerate(ordered_ids):
+        ent = entity_data.get(eid)
+        if not ent:
+            continue
+        hour_counts = Counter(
+            dt.hour for p in ent["posts"] if (dt := parse_dt_fn(p.get("published_at"))) is not None
+        )
+        total = sum(hour_counts.values()) or 1
+        y_pct = [round(hour_counts.get(h, 0) / total * 100.0, 1) for h in range(24)]
+        color = COMPARISON_SERIES_COLORS[idx % len(COMPARISON_SERIES_COLORS)]
+        fig.add_trace(
+            go.Scatter(
+                x=hours,
+                y=y_pct,
+                mode="lines+markers",
+                name=ent["short_label"],
+                line={"width": 2.2, "color": color},
+                marker={"size": 5},
+                hovertemplate="<b>" + ent["label"] + "</b><br>%{x}:00 UTC: %{y:.1f}% der Posts<extra></extra>",
+            )
+        )
+
+    apply_plotly_theme(fig, height=height, title="24h-Aktivitätsprofil im Vergleich (% der Posts, UTC)")
+    fig.update_layout(
+        xaxis_title="Stunde (UTC)",
+        yaxis_title="Anteil Posts (%)",
+        xaxis={"type": "category", "categoryorder": "array", "categoryarray": hours, "dtick": 2},
+        legend={"orientation": "h", "yanchor": "top", "y": -0.24, "xanchor": "left", "x": 0.0},
+        margin={"t": 44, "b": 82, "l": 12, "r": 12},
+    )
+    return fig

@@ -1,13 +1,15 @@
-"""Interactive Streamlit dashboard for botdetec backed directly by Neon PostgreSQL.
+"""Interactive OSINT / Threat-Intelligence Streamlit dashboard for botdetec.
 
-Designed for fast UI startup: reads precomputed results directly from Neon via
-database/db_client.py without importing sentence-transformers or PyTorch on load.
+Reads directly from Neon PostgreSQL via database/db_client.py without loading
+heavy NLP/PyTorch models on UI startup.
 """
 
 from __future__ import annotations
 
+import html
 import itertools
 import json
+import math
 import os
 import re
 import subprocess
@@ -26,28 +28,83 @@ import streamlit as st
 
 from collectors.youtube_collector import parse_youtube_target, resolve_youtube_target
 from database import DatabaseClient
+from ui import (
+    BOT_TYPE_COLORS,
+    EDGE_TYPE_STYLE,
+    FAVICON_PATH,
+    PALETTE,
+    PLATFORM_COLORS,
+    PLOTLY_CONFIG,
+    apply_plotly_theme,
+    build_comparison_activity_figure,
+    build_comparison_bot_type_mix_figure,
+    build_comparison_country_figure,
+    build_comparison_distribution_figure,
+    build_comparison_entities,
+    build_comparison_score_rate_figure,
+    build_comparison_summary_df,
+    build_country_stats_dataframe,
+    build_world_map_figure,
+    extract_account_country,
+    get_logo_data_uri,
+    inject_global_css,
+    render_empty_state,
+    render_evidence_card,
+    render_header_bar,
+    render_html,
+    render_kpi_cards,
+    render_platform_tag,
+    render_section_header,
+    render_severity_pill,
+    risk_color,
+    style_risk_cell,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
 
-BOT_TYPE_COLORS: dict[str, str] = {
-    "Krypto/Phishing-Spam": "#ef4444",
-    "Koordinierte Kampagne / Astroturfing": "#f97316",
-    "Klick-Bait/Malware": "#eab308",
-    "Engagement-Farming": "#a855f7",
-    "Unauffällig": "#10b981",
-}
+VIEW_OVERVIEW = "Lagebild"
+VIEW_COMPARE = "Vergleich"
+VIEW_INVESTIGATION = "Ermittlung"
+VIEW_CAMPAIGNS = "Kampagnen"
+VIEW_SOURCES = "Quellen & System"
+ALL_VIEWS = [VIEW_OVERVIEW, VIEW_COMPARE, VIEW_INVESTIGATION, VIEW_CAMPAIGNS, VIEW_SOURCES]
 
-EDGE_TYPE_STYLE: dict[str, tuple[str, str]] = {
-    "shared_text_cluster": ("#ef4444", "Gemeinsamer Text-Cluster (DBSCAN)"),
-    "sync_burst": ("#f59e0b", "Synchroner Zeit-Burst (<= 60s)"),
-    "youtube_reply_chain": ("#38bdf8", "YouTube-Antwortkette"),
+# Central German plaintext mapping for all internal snake_case scorer indicator keys
+SIGNAL_LABELS: dict[str, str] = {
+    "suspicious_url_or_scam_cta": "Verdächtige URL / Scam-CTA",
+    "text_cluster_coordination": "Text-Cluster / Spintax",
+    "hashtag_hijacking": "Hashtag-Hijacking",
+    "moderate_hashtag_hijacking": "Erhöhte Hashtag-Streuung",
+    "hashtag_stuffing": "Hashtag-Stuffing",
+    "very_young_account": "Sehr junger Account (< 14 T.)",
+    "young_account": "Junger Account (< 30 T.)",
+    "suspicious_follow_ratio": "Auffälliges Follower-Verhältnis",
+    "numeric_handle": "Numerisches Handle",
+    "default_avatar": "Standard-Avatar",
+    "temporal_sync_burst": "Zeitlicher Sync-Burst",
+    "sync_burst": "Zeitlicher Sync-Burst",
+    "scam_reply_chain": "Scam-Antwortkette",
+    "unicode_obfuscation": "Unicode-Obfuskation",
+    "yt_burner_channel": "Junger 0-Video-Kanal",
+    "yt_zero_videos_hidden_subs": "0 Videos & versteckte Abos",
+    "yt_zero_videos_only": "Keine eigenen Videos",
 }
 
 
 # ---------------------------------------------------------------------------
 # Lightweight helpers (no heavy ML imports)
 # ---------------------------------------------------------------------------
+
+
+def _humanize_signal(signal_key: Any) -> str:
+    """Translate internal snake_case indicator keys into clean German labels."""
+    key = str(signal_key or "").strip()
+    if not key:
+        return "Unbekanntes Signal"
+    if key in SIGNAL_LABELS:
+        return SIGNAL_LABELS[key]
+    return key.replace("_", " ").strip().title()
 
 
 def _parse_dt(value: Any) -> Optional[datetime]:
@@ -66,10 +123,85 @@ def _parse_dt(value: Any) -> Optional[datetime]:
         return None
 
 
-def _format_dt_short(value: Any) -> str:
-    """Format timestamp compactly for UI display."""
+def _format_dt_short(value: Any, *, empty: str = "Noch nie") -> str:
+    """Format timestamps uniformly in German DD.MM.YYYY, HH:MM UTC format."""
     dt = _parse_dt(value)
-    return dt.strftime("%Y-%m-%d %H:%M UTC") if dt is not None else "Noch nie"
+    return dt.strftime("%d.%m.%Y, %H:%M UTC") if dt is not None else empty
+
+
+def _clean_watchlist_display(
+    platform: str,
+    target_value: str,
+    display_label: Optional[str] = None,
+) -> tuple[str, Optional[str]]:
+    """Return a clean handle/hashtag label and optional clickable URL for a watchlist target."""
+    raw = str(target_value or "").strip()
+    lbl = str(display_label or "").strip()
+
+    if platform == "x":
+        tag = (raw or lbl).lstrip("#").strip()
+        clean_tag = f"#{tag}" if tag else "-"
+        return clean_tag, (f"https://x.com/hashtag/{quote(tag, safe='')}" if tag else None)
+
+    # YouTube: normalize URLs/handles into clean @handle or ID + clickable YouTube link
+    try:
+        kind, value = parse_youtube_target(raw)
+        if kind == "handle":
+            handle = f"@{value.lstrip('@')}"
+            return handle, f"https://www.youtube.com/{handle}"
+        if kind == "channel_id":
+            nice = lbl if (lbl and not lbl.startswith("http")) else value
+            return nice, f"https://www.youtube.com/channel/{value}"
+        if kind == "video_id":
+            nice = lbl if (lbl and not lbl.startswith("http")) else value
+            return nice, f"https://www.youtube.com/watch?v={value}"
+    except Exception:
+        pass
+
+    if raw.startswith("http"):
+        m = re.search(r"/@([A-Za-z0-9_.-]+)", raw)
+        if m:
+            handle = f"@{m.group(1)}"
+            return handle, f"https://www.youtube.com/{handle}"
+        return (lbl if lbl and not lbl.startswith("http") else raw), raw
+    if raw.startswith("@"):
+        return raw, f"https://www.youtube.com/{raw}"
+    return (lbl or raw or "-"), None
+
+
+def _format_campaign_label(
+    campaign: Mapping[str, Any],
+    context_labels: Mapping[str, str],
+    *,
+    include_count: bool = True,
+) -> str:
+    """Format internal campaign IDs like 'x:hashtag:Ukraine:camp_1' into readable titles."""
+    cid = str(campaign.get("campaign_id") or "")
+    ctx = str(campaign.get("target_context") or "")
+    plat = str(campaign.get("platform") or "")
+    acc_cnt = int(campaign.get("account_count") or 0)
+
+    # Extract trailing campaign number if present (e.g. camp_1 -> #1)
+    m_num = re.search(r"camp[_-]?(\d+)$", cid, re.IGNORECASE)
+    camp_suffix = f"Kampagne #{m_num.group(1)}" if m_num else "Kampagne"
+
+    raw_ctx = context_labels.get(ctx, "")
+    if raw_ctx:
+        # Strip trailing (video_id) for cleaner readability
+        clean_ctx = re.sub(r"\s*\([A-Za-z0-9_-]{11}\)\s*$", "", raw_ctx).strip()
+        if len(clean_ctx) > 42:
+            clean_ctx = f"{clean_ctx[:39].rstrip()}…"
+    elif ctx.startswith("hashtag:"):
+        clean_ctx = f"X · #{ctx.split(':', 1)[1].lstrip('#')}"
+    elif ctx.startswith("video:"):
+        clean_ctx = f"YT · Video {ctx.split(':', 1)[1]}"
+    else:
+        clean_ctx = f"{'YT' if plat == 'youtube' else 'X'} · {ctx or cid}"
+
+    title = f"{clean_ctx} — {camp_suffix}"
+    if include_count:
+        title += f" ({acc_cnt} Accounts)"
+    return title
 
 
 def _json_default(obj: Any) -> Any:
@@ -92,17 +224,6 @@ def _parse_hashtag_list(raw_input: str) -> list[str]:
         if cleaned and cleaned not in tags:
             tags.append(cleaned)
     return tags
-
-
-def _score_badge(score: float) -> str:
-    """Return a colored emoji + score badge for compact Markdown/card headers."""
-    if score >= 70.0:
-        return f"🔴 **{score:.1f}**"
-    if score >= 50.0:
-        return f"🟠 **{score:.1f}**"
-    if score >= 30.0:
-        return f"🟡 **{score:.1f}**"
-    return f"🟢 **{score:.1f}**"
 
 
 def _extract_yt_channel_label(post: Mapping[str, Any]) -> Optional[str]:
@@ -131,10 +252,10 @@ def _extract_context_label(post: Mapping[str, Any]) -> str:
     if post.get("platform") == "youtube":
         vid = str(meta.get("video_id") or ctx.removeprefix("video:"))
         title = str(meta.get("video_title") or vid)
-        short_title = title if len(title) <= 60 else f"{title[:57]}..."
-        return f"📺 {short_title} ({vid})"
+        short_title = title if len(title) <= 56 else f"{title[:53]}..."
+        return f"YT · {short_title} ({vid})"
     tag = str(meta.get("hashtag") or f"#{ctx.removeprefix('hashtag:')}")
-    return f"𝕏 {tag}"
+    return f"X · {tag}"
 
 
 def _extract_post_url(post: Mapping[str, Any]) -> Optional[str]:
@@ -178,18 +299,17 @@ def _is_post_suspicious(
     ):
         return True
 
-    # Multi-account Spintax/text cluster combined with elevated suspicion
     if post.get("cluster_id") and acc_score >= 30.0:
         return True
 
     return False
 
 
-def _build_post_suspicion_reason(
+def _build_post_suspicion_chips(
     post: Mapping[str, Any],
     account: Optional[Mapping[str, Any]],
-) -> str:
-    """Build a crisp, concrete suspicion rationale string for a comment/post."""
+) -> list[str]:
+    """Build crisp signal chips for a suspicious comment/post."""
     parts: list[str] = []
     beh = post.get("behavior_metrics") or {}
     nlp = post.get("nlp_metrics") or {}
@@ -198,33 +318,40 @@ def _build_post_suspicion_reason(
     acc_beh = acc_ind.get("behavior_summary") or {}
 
     if beh.get("has_suspicious_url") or beh.get("has_scam_cta"):
-        parts.append("Krypto-/Phishing-URL bzw. Scam-CTA")
+        parts.append("Krypto-/Phishing-URL")
     if post.get("cluster_id"):
         short_cluster = str(post["cluster_id"]).split(":")[-1]
-        parts.append(f"Spintax-/Text-Cluster {short_cluster}")
+        parts.append(f"Spintax-Cluster {short_cluster}")
     hijack = float(nlp.get("hashtag_hijacking_score") or 0.0)
     if hijack >= 0.45:
-        parts.append(f"Hashtag-Hijacking ({hijack:.2f})")
+        parts.append(f"Hashtag-Hijacking {hijack:.2f}")
     if beh.get("in_sync_burst"):
         peers = beh.get("burst_peer_count") or 0
-        parts.append(f"Sync-Burst ({peers} Peers <= 60s)")
+        parts.append(f"Sync-Burst ({peers} Peers)")
     if beh.get("has_unicode_obfuscation"):
-        parts.append("Unicode-/Homoglyphen-Obfuskation")
+        parts.append("Unicode-Obfuskation")
     if beh.get("in_scam_reply_chain"):
         parts.append("Scam-Antwortkette")
 
     age = acc.get("account_age_days")
     if age is not None and float(age) < 14.0:
-        parts.append(f"{float(age):.1f} Tage alter Account")
+        parts.append(f"Account {float(age):.1f}d alt")
     if acc_beh.get("is_default_avatar"):
         parts.append("Default-Avatar")
     if acc_beh.get("has_numeric_handle"):
         parts.append("Numerisches Handle")
 
     if not parts:
-        reasons = acc_ind.get("reasons") or []
-        return reasons[0] if reasons else f"Account-Score {float(acc.get('bot_score') or 0.0):.1f}"
-    return " + ".join(parts)
+        parts.append(f"Account-Score {float(acc.get('bot_score') or 0.0):.1f}")
+    return parts
+
+
+def _build_post_suspicion_reason(
+    post: Mapping[str, Any],
+    account: Optional[Mapping[str, Any]],
+) -> str:
+    """Build combined suspicion rationale string."""
+    return " + ".join(_build_post_suspicion_chips(post, account))
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +388,7 @@ def load_watchlist_items() -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Enrichment, Filtering, Sorting & Export builders
+# DataFrames, Sorting & Export builders
 # ---------------------------------------------------------------------------
 
 
@@ -293,7 +420,7 @@ def build_accounts_dataframe(
     context_labels: Mapping[str, str],
     suspicious_threshold: float = 50.0,
 ) -> pd.DataFrame:
-    """Flatten account records with post/channel summaries for display, sorting, and export."""
+    """Flatten account records with post/channel summaries (explicit schema for empty DB safety)."""
     rows: list[dict[str, Any]] = []
     for acc in accounts:
         aid = str(acc.get("account_id"))
@@ -307,7 +434,11 @@ def build_accounts_dataframe(
             1 for p in acc_posts if _is_post_suspicious(p, acc, score_threshold=suspicious_threshold)
         )
         ctx_names = sorted(
-            {context_labels.get(str(p.get("target_context")), str(p.get("target_context"))) for p in acc_posts if p.get("target_context")}
+            {
+                context_labels.get(str(p.get("target_context")), str(p.get("target_context")))
+                for p in acc_posts
+                if p.get("target_context")
+            }
         )
         ch_names = sorted(
             {ch for p in acc_posts if (ch := _extract_yt_channel_label(p))}
@@ -317,8 +448,11 @@ def build_accounts_dataframe(
             default=None,
         )
         top_3_indicators = " | ".join(
-            f"{s.get('name')} (+{s.get('weight')})" for s in sorted(signals, key=lambda x: -float(x.get("weight") or 0))[:3]
+            f"{_humanize_signal(s.get('name'))} (+{s.get('weight')})"
+            for s in sorted(signals, key=lambda x: -float(x.get("weight") or 0))[:3]
         ) or "Keine"
+        iso2, _, country_name = extract_account_country(acc)
+        country_display = f"{country_name} ({iso2})" if iso2 else "Unbekannt"
 
         rows.append(
             {
@@ -326,6 +460,8 @@ def build_accounts_dataframe(
                 "Plattform": acc.get("platform"),
                 "Handle": acc.get("handle") or aid,
                 "Anzeigename": acc.get("display_name") or "-",
+                "Land": country_display,
+                "_country_iso2": iso2 or "",
                 "Bot-Score": round(float(acc.get("bot_score") or 0.0), 1),
                 "Bot-Typ": acc.get("bot_type") or "Unauffällig",
                 "Starke Signale": int(ind.get("strong_signal_count") or 0),
@@ -338,7 +474,7 @@ def build_accounts_dataframe(
                     if acc.get("account_age_days") is not None
                     else None
                 ),
-                "Neueste Aktivität": latest_dt.strftime("%Y-%m-%d %H:%M UTC") if latest_dt else "-",
+                "Neueste Aktivität": _format_dt_short(latest_dt, empty="-"),
                 "_latest_ts": latest_dt.timestamp() if latest_dt else 0.0,
                 "Follower / Abos": acc.get("followers_count"),
                 "Following": acc.get("following_count"),
@@ -352,11 +488,14 @@ def build_accounts_dataframe(
                 "Dossier-Link": f"?dossier={quote(aid, safe='')}",
             }
         )
+
     columns = [
         "account_id",
         "Plattform",
         "Handle",
         "Anzeigename",
+        "Land",
+        "_country_iso2",
         "Bot-Score",
         "Bot-Typ",
         "Starke Signale",
@@ -382,7 +521,7 @@ def build_accounts_dataframe(
 
 
 def sort_accounts_dataframe(df: pd.DataFrame, sort_mode: str) -> pd.DataFrame:
-    """Sort the accounts DataFrame according to the selected sidebar sort mode."""
+    """Sort the accounts DataFrame according to the selected sort mode."""
     if df.empty:
         return df
     if sort_mode == "Anzahl verdächtiger Kommentare":
@@ -427,6 +566,9 @@ def build_suspicious_posts_dataframe(
         pub_dt = _parse_dt(post.get("published_at"))
         nlp = post.get("nlp_metrics") or {}
         beh = post.get("behavior_metrics") or {}
+        chips = _build_post_suspicion_chips(post, acc)
+        iso2, _, country_name = extract_account_country(acc)
+        country_display = f"{country_name} ({iso2})" if iso2 else "Unbekannt"
 
         rows.append(
             {
@@ -434,6 +576,7 @@ def build_suspicious_posts_dataframe(
                 "account_id": aid,
                 "Plattform": post.get("platform"),
                 "Autor": acc.get("handle") or aid,
+                "Land": country_display,
                 "Bot-Score": round(float(acc.get("bot_score") or 0.0), 1),
                 "Bot-Typ": acc.get("bot_type") or "Unauffällig",
                 "Quelle": source_display,
@@ -441,8 +584,9 @@ def build_suspicious_posts_dataframe(
                 "Kontext": ctx_label,
                 "Link": _extract_post_url(post) or "",
                 "Text": str(post.get("text") or ""),
-                "Verdachtsgrund": _build_post_suspicion_reason(post, acc),
-                "Veröffentlicht": pub_dt.strftime("%Y-%m-%d %H:%M UTC") if pub_dt else "-",
+                "Verdachtsgrund": " + ".join(chips),
+                "_chips": chips,
+                "Veröffentlicht": _format_dt_short(pub_dt, empty="-"),
                 "_published_ts": pub_dt.timestamp() if pub_dt else 0.0,
                 "Likes": int(post.get("like_count") or 0),
                 "cluster_id": post.get("cluster_id") or "-",
@@ -453,11 +597,13 @@ def build_suspicious_posts_dataframe(
                 "Sync-Burst": bool(beh.get("in_sync_burst", False)),
             }
         )
+
     columns = [
         "post_id",
         "account_id",
         "Plattform",
         "Autor",
+        "Land",
         "Bot-Score",
         "Bot-Typ",
         "Quelle",
@@ -466,6 +612,7 @@ def build_suspicious_posts_dataframe(
         "Link",
         "Text",
         "Verdachtsgrund",
+        "_chips",
         "Veröffentlicht",
         "_published_ts",
         "Likes",
@@ -496,17 +643,40 @@ def build_export_json(accounts: Sequence[Mapping[str, Any]]) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Interactive NetworkX + Plotly Graph Builder (Tab 5)
+# Interactive NetworkX + Plotly Graph Builder
 # ---------------------------------------------------------------------------
+
+
+def _radial_text_position(x: float, y: float) -> str:
+    """Choose outward Plotly textposition based on polar angle around origin."""
+    angle_deg = math.degrees(math.atan2(y, x))
+    if -22.5 <= angle_deg < 22.5:
+        return "middle right"
+    if 22.5 <= angle_deg < 67.5:
+        return "top right"
+    if 67.5 <= angle_deg < 112.5:
+        return "top center"
+    if 112.5 <= angle_deg < 157.5:
+        return "top left"
+    if angle_deg >= 157.5 or angle_deg < -157.5:
+        return "middle left"
+    if -157.5 <= angle_deg < -112.5:
+        return "bottom left"
+    if -112.5 <= angle_deg < -67.5:
+        return "bottom center"
+    return "bottom right"
 
 
 def build_campaign_network_figure(
     campaign: Mapping[str, Any],
     accounts_by_id: Mapping[str, Mapping[str, Any]],
     campaign_posts: Sequence[Mapping[str, Any]],
+    *,
     burst_window_seconds: float = 60.0,
+    edge_filter: str = "Alle",
+    graph_title: Optional[str] = None,
 ) -> tuple[go.Figure, dict[str, int]]:
-    """Construct an interactive Plotly network graph from NetworkX coordination edges."""
+    """Construct an interactive dark-slate Plotly network graph with radial outward labels."""
     member_ids = list(campaign.get("account_ids") or [])
     patient_zero_id = str(campaign.get("patient_zero_account_id") or "")
     platform = str(campaign.get("platform") or "")
@@ -579,23 +749,50 @@ def build_campaign_network_figure(
             for u, v in itertools.combinations(sorted(members), 2):
                 add_edge(u, v, "youtube_reply_chain")
 
-    pos = (
-        nx.spring_layout(graph, seed=42, k=1.1)
-        if graph.number_of_nodes() > 1
-        else {aid: (0.0, 0.0) for aid in graph.nodes()}
-    )
+    n_nodes = graph.number_of_nodes()
+    density = nx.density(graph) if n_nodes > 1 else 0.0
+    if n_nodes <= 1:
+        pos = {aid: (0.0, 0.0) for aid in graph.nodes()}
+    elif density >= 0.65 or n_nodes <= 12:
+        pos = nx.circular_layout(graph, scale=1.0)
+    else:
+        pos = nx.spring_layout(graph, seed=42, k=1.25, scale=1.0)
+
+    filter_to_signal: dict[str, Optional[str]] = {
+        "Alle": None,
+        "Text-Cluster": "shared_text_cluster",
+        "Sync-Burst": "sync_burst",
+        "YouTube-Antwortkette": "youtube_reply_chain",
+    }
+    allowed_sig = filter_to_signal.get(edge_filter)
 
     edge_traces: list[go.Scatter] = []
     edge_counts: Counter[str] = Counter()
 
-    for sig_type, (color, label) in EDGE_TYPE_STYLE.items():
+    # Slight perpendicular offset when dual signals share the exact same edge (e.g. density 1.00)
+    sig_offset_map = {
+        "shared_text_cluster": -0.018,
+        "sync_burst": 0.018,
+        "youtube_reply_chain": 0.0,
+    }
+
+    for sig_type, (color, label, dash_style) in EDGE_TYPE_STYLE.items():
         edge_x: list[Optional[float]] = []
         edge_y: list[Optional[float]] = []
         for u, v, edata in graph.edges(data=True):
-            if sig_type in edata.get("signals", ()):
+            sigs = edata.get("signals", ())
+            if sig_type in sigs:
                 edge_counts[sig_type] += 1
+                if allowed_sig is not None and sig_type != allowed_sig:
+                    continue
                 x0, y0 = pos[u]
                 x1, y1 = pos[v]
+                if allowed_sig is None and len(sigs) > 1:
+                    dx, dy = x1 - x0, y1 - y0
+                    length = math.hypot(dx, dy) or 1.0
+                    off = sig_offset_map.get(sig_type, 0.0)
+                    ox, oy = -dy / length * off, dx / length * off
+                    x0, y0, x1, y1 = x0 + ox, y0 + oy, x1 + ox, y1 + oy
                 edge_x.extend([x0, x1, None])
                 edge_y.extend([y0, y1, None])
         if edge_x:
@@ -605,44 +802,81 @@ def build_campaign_network_figure(
                     y=edge_y,
                     mode="lines",
                     name=label,
-                    line={"width": 2.2, "color": color},
-                    opacity=0.65,
+                    line={"width": 2.2 if dash_style == "solid" else 2.4, "color": color, "dash": dash_style},
+                    opacity=0.68 if dash_style == "solid" else 0.85,
                     hoverinfo="none",
                 )
             )
 
-    regular_x, regular_y, regular_text, regular_hover, regular_size, regular_color = [], [], [], [], [], []
-    pz_x, pz_y, pz_text, pz_hover = [], [], [], []
+    regular_x, regular_y, regular_hover, regular_size, regular_color = [], [], [], [], []
+    pz_x, pz_y, pz_hover = [], [], []
+    label_traces: list[go.Scatter] = []
+
+    # Group radial outward labels by textposition so every handle sits cleanly outside the ring
+    labels_by_pos: dict[str, tuple[list[float], list[float], list[str], list[str]]] = defaultdict(
+        lambda: ([], [], [], [])
+    )
 
     for aid, ndata in graph.nodes(data=True):
-        x, y = pos[aid]
+        x, y = float(pos[aid][0]), float(pos[aid][1])
         earliest = min(
             (_parse_dt(p.get("published_at")) for p in posts_by_acc.get(aid, []) if _parse_dt(p.get("published_at"))),
             default=None,
         )
-        earliest_str = earliest.strftime("%Y-%m-%d %H:%M:%S UTC") if earliest else "-"
+        earliest_str = earliest.strftime("%d.%m.%Y, %H:%M:%S UTC") if earliest else "-"
         degree = graph.degree(aid)
         hover_html = (
             f"<b>{ndata['handle']}</b>"
-            f"{' ⭐ (PATIENT ZERO)' if ndata['is_patient_zero'] else ''}<br>"
+            f"{' (PATIENT ZERO)' if ndata['is_patient_zero'] else ''}<br>"
             f"Account-ID: {aid}<br>"
             f"Bot-Score: <b>{ndata['bot_score']:.1f}</b> ({ndata['bot_type']})<br>"
             f"Posts in Kampagne: {ndata['post_count']} | Verbindungen: {degree}<br>"
             f"Erster Post: {earliest_str}"
         )
 
+        # Place label radially outward beyond node marker
+        dist = math.hypot(x, y)
+        if dist > 1e-6:
+            lx, ly = x * 1.15, y * 1.15
+            tpos = _radial_text_position(x, y)
+        else:
+            lx, ly = 0.0, 0.16
+            tpos = "top center"
+
         if ndata["is_patient_zero"]:
             pz_x.append(x)
             pz_y.append(y)
-            pz_text.append(f"⭐ {ndata['handle']}")
             pz_hover.append(hover_html)
+            bx, by, bt, bc = labels_by_pos[tpos]
+            bx.append(lx)
+            by.append(ly)
+            bt.append(f"★ {ndata['handle']}")
+            bc.append("#FACC15")
         else:
             regular_x.append(x)
             regular_y.append(y)
-            regular_text.append(ndata["handle"])
             regular_hover.append(hover_html)
-            regular_size.append(22 + min(18, ndata["post_count"] * 4))
+            regular_size.append(22 + min(14, ndata["post_count"] * 3))
             regular_color.append(ndata["bot_score"])
+            bx, by, bt, bc = labels_by_pos[tpos]
+            bx.append(lx)
+            by.append(ly)
+            bt.append(ndata["handle"])
+            bc.append("#E2E8F0")
+
+    for tpos, (bx, by, bt, bc) in labels_by_pos.items():
+        label_traces.append(
+            go.Scatter(
+                x=bx,
+                y=by,
+                mode="text",
+                text=bt,
+                textposition=tpos,
+                textfont={"color": bc, "size": 11.5, "family": "JetBrains Mono, monospace"},
+                hoverinfo="skip",
+                showlegend=False,
+            )
+        )
 
     traces: list[go.Scatter] = list(edge_traces)
 
@@ -651,21 +885,24 @@ def build_campaign_network_figure(
             go.Scatter(
                 x=regular_x,
                 y=regular_y,
-                mode="markers+text",
+                mode="markers",
                 name="Kampagnen-Accounts",
-                text=regular_text,
-                textposition="top center",
                 hovertext=regular_hover,
                 hoverinfo="text",
                 marker={
                     "size": regular_size,
                     "color": regular_color,
-                    "colorscale": "YlOrRd",
+                    "colorscale": [
+                        [0.0, "#14B8A6"],
+                        [0.45, "#F59E0B"],
+                        [0.75, "#EF4444"],
+                        [1.0, "#DC2626"],
+                    ],
                     "cmin": 0,
                     "cmax": 100,
                     "showscale": True,
-                    "colorbar": {"title": "Bot-Score", "thickness": 14},
-                    "line": {"width": 2, "color": "#ffffff"},
+                    "colorbar": {"title": "Score", "thickness": 11, "len": 0.72},
+                    "line": {"width": 1.8, "color": "#090E1A"},
                 },
             )
         )
@@ -675,39 +912,49 @@ def build_campaign_network_figure(
             go.Scatter(
                 x=pz_x,
                 y=pz_y,
-                mode="markers+text",
-                name="Patient Zero (Erster Account)",
-                text=pz_text,
-                textposition="bottom center",
+                mode="markers",
+                name="Patient Zero",
                 hovertext=pz_hover,
                 hoverinfo="text",
                 marker={
                     "symbol": "star",
                     "size": 34,
-                    "color": "#facc15",
-                    "line": {"width": 2.5, "color": "#111827"},
+                    "color": PALETTE["gold"],
+                    "line": {"width": 2, "color": "#090E1A"},
                 },
             )
         )
 
-    fig = go.Figure(
-        data=traces,
-        layout=go.Layout(
-            title=f"Koordinations-Netzwerk: {campaign.get('campaign_id')}",
-            showlegend=True,
-            hovermode="closest",
-            margin={"b": 20, "l": 10, "r": 10, "t": 50},
-            height=500,
-            xaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
-            yaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
-            legend={"orientation": "h", "yanchor": "bottom", "y": -0.12, "xanchor": "left", "x": 0},
-        ),
+    traces.extend(label_traces)
+
+    fig = go.Figure(data=traces)
+    title_str = graph_title or f"Koordinations-Netzwerk · {campaign.get('campaign_id')}"
+    apply_plotly_theme(fig, height=540, title=title_str)
+    fig.update_layout(
+        showlegend=True,
+        hovermode="closest",
+        xaxis={
+            "showgrid": False,
+            "zeroline": False,
+            "showticklabels": False,
+            "range": [-1.62, 1.62],
+        },
+        yaxis={
+            "showgrid": False,
+            "zeroline": False,
+            "showticklabels": False,
+            "range": [-1.42, 1.42],
+            "scaleanchor": "x",
+            "scaleratio": 1,
+        },
+        legend={"orientation": "h", "yanchor": "bottom", "y": -0.08, "xanchor": "left", "x": 0},
+        margin={"t": 46, "b": 38, "l": 12, "r": 12},
     )
     return fig, dict(edge_counts)
 
 
 # ---------------------------------------------------------------------------
-# Live Collector + Analyzer Subprocess Runners
+# Subprocess Pipeline Runners (UTF-8 safe on Windows & Linux)
 # ---------------------------------------------------------------------------
 
 
@@ -789,38 +1036,228 @@ def run_live_pipeline(
 
 
 # ---------------------------------------------------------------------------
-# Main Streamlit Application
+# Workspace Renderers
+# ---------------------------------------------------------------------------
+
+
+def _render_account_dossier(
+    acc: Mapping[str, Any],
+    account_posts: Sequence[Mapping[str, Any]],
+    context_labels: Mapping[str, str],
+) -> None:
+    """Render the Explainable AI Account Dossier (used inline in Master-Detail view)."""
+    aid = str(acc["account_id"])
+    ind = acc.get("indicators") or {}
+    signals = ind.get("signals") or []
+    reasons = ind.get("reasons") or []
+    nlp_summary = ind.get("nlp_summary") or {}
+    profile_meta = acc.get("profile_metadata") or {}
+    score = float(acc.get("bot_score") or 0.0)
+    iso2, _, country_name = extract_account_country(acc)
+    country_badge = (
+        f'<span class="bd-geo-badge">{html.escape(f"{country_name} ({iso2})")}</span>'
+        if iso2
+        else '<span class="bd-geo-badge">Land: Unbekannt</span>'
+    )
+    created_fmt = _format_dt_short(acc.get("account_created_at"), empty="-")
+
+    render_html(
+        f"""
+        <div class="bd-panel" style="margin-top: 0.45rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.65rem;">
+                <div>
+                    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                        {render_platform_tag(str(acc['platform']))}
+                        <span class="mono" style="font-size:1.15rem; font-weight:700; color:#F8FAFC;">
+                            {html.escape(str(acc.get('handle') or aid))}
+                        </span>
+                        <span style="color:#94A3B8;">{html.escape(str(acc.get('display_name') or ''))}</span>
+                        {country_badge}
+                    </div>
+                    <div class="mono" style="font-size:0.75rem; color:#94A3B8; margin-top:0.28rem;">
+                        ID: {html.escape(aid)} · Erstellt: {html.escape(created_fmt)}
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.55rem;">
+                    {render_severity_pill(score)}
+                    <span style="color:#CBD5E1; font-weight:600; font-size:0.88rem;">{html.escape(str(acc.get('bot_type') or 'Unauffällig'))}</span>
+                </div>
+            </div>
+        </div>
+        """
+    )
+
+    age_val = acc.get("account_age_days")
+    if acc["platform"] == "x":
+        extra_kpis = [
+            {"label": "Follower / Following", "value": f"{acc.get('followers_count') or 0} / {acc.get('following_count') or 0}", "sub": "X-Netzwerkverhältnis", "accent": PALETTE["cyan"]},
+            {"label": "Tweets / Default-Avatar", "value": f"{acc.get('media_count') or 0} / {'Ja' if acc.get('is_default_avatar') else 'Nein'}", "sub": "Profilstatus", "accent": PALETTE["warning"] if acc.get("is_default_avatar") else PALETTE["safe"]},
+        ]
+    else:
+        subs_str = "Versteckt" if acc.get("hidden_subscribers") else str(acc.get("followers_count") or 0)
+        extra_kpis = [
+            {"label": "Abonnenten", "value": subs_str, "sub": "YouTube-Kanal", "accent": PALETTE["cyan"]},
+            {"label": "Eigene Videos", "value": str(acc.get("media_count") if acc.get("media_count") is not None else "-"), "sub": "Uploads auf Kanal", "accent": PALETTE["primary"]},
+        ]
+
+    render_kpi_cards(
+        [
+            {"label": "Bot-Score", "value": f"{score:.1f}", "sub": f"Roh-Score: {float(ind.get('raw_score') or score):.1f}", "accent": risk_color(score)},
+            {"label": "Account-Alter", "value": f"{age_val:.1f}d" if age_val is not None else "-", "sub": f"Starke Signale: {int(ind.get('strong_signal_count') or 0)}", "accent": PALETTE["primary"]},
+            *extra_kpis,
+        ]
+    )
+
+    col_xai, col_24h = st.columns([3, 2])
+    with col_xai:
+        fp_cap = bool(ind.get("false_positive_cap_applied"))
+        organic_damp = bool(ind.get("established_organic_dampening"))
+        render_section_header(
+            "Explainable AI — Indikator-Aufschlüsselung",
+            subtitle=f"False-Positive-Deckel: {'Aktiv' if fp_cap else 'Inaktiv'} · Etablierter-Account-Dämpfung: {'Aktiv' if organic_damp else 'Inaktiv'}",
+            badge=f"{len(signals)} Signale",
+        )
+        if signals:
+            sig_df = pd.DataFrame(signals)
+            sig_df["Signal"] = sig_df["name"].map(_humanize_signal)
+            sig_df["Typ"] = sig_df["strong"].map({True: "Stark", False: "Schwach"})
+            has_multiple_types = sig_df["Typ"].nunique() > 1
+
+            fig_sig = px.bar(
+                sig_df,
+                x="weight",
+                y="Signal",
+                color="Typ",
+                orientation="h",
+                text="weight",
+                color_discrete_map={"Stark": PALETTE["critical"], "Schwach": "#64748B"},
+            )
+            apply_plotly_theme(fig_sig, height=max(230, 38 * len(sig_df) + 70), title="Gewichtung pro Signal")
+            fig_sig.update_layout(
+                xaxis_title="Punkte",
+                yaxis_title="",
+                yaxis={"categoryorder": "total ascending"},
+                showlegend=has_multiple_types,
+                legend={
+                    "orientation": "h",
+                    "yanchor": "bottom",
+                    "y": 1.02,
+                    "xanchor": "right",
+                    "x": 1.0,
+                    "title_text": "",
+                },
+            )
+            st.plotly_chart(fig_sig, width="stretch", config=PLOTLY_CONFIG)
+
+            st.dataframe(
+                sig_df[["Signal", "weight", "Typ", "reason"]].rename(
+                    columns={"weight": "Gewicht", "reason": "Begründung"}
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.success("Keine verdächtigen Bot-Signale für diesen Account ausgelöst.")
+
+        with st.expander("Roh-Indikatoren & Profil-Metadaten (JSON)"):
+            for r in reasons:
+                st.markdown(f"- {r}")
+            st.json({"indicators": ind, "profile_metadata": profile_meta})
+
+    with col_24h:
+        render_section_header(
+            "24h-Aktivitätsprofil (UTC)",
+            subtitle="Zeitliche Verteilung aller erfassten Beiträge (00–23 Uhr UTC).",
+            badge=f"{len(account_posts)} Posts",
+        )
+        hour_counts = Counter(
+            dt.hour for p in account_posts if (dt := _parse_dt(p.get("published_at"))) is not None
+        )
+        total_timed = sum(hour_counts.values())
+        if total_timed >= 2:
+            peak_hour, peak_cnt = hour_counts.most_common(1)[0]
+            peak_pct = peak_cnt / total_timed * 100.0
+            if peak_pct > 70.0:
+                render_html(
+                    f'<div class="bd-burst-badge">⚡ Burst: {peak_pct:.0f} % Aktivität in 1 Stunde ({peak_hour:02d}:00 UTC)</div>'
+                )
+
+        all_hours = [f"{h:02d}" for h in range(24)]
+        hours_df = pd.DataFrame(
+            {
+                "Stunde": all_hours,
+                "Posts": [hour_counts.get(h, 0) for h in range(24)],
+            }
+        )
+        fig_24h = px.bar(hours_df, x="Stunde", y="Posts", color_discrete_sequence=[PALETTE["cyan"]])
+        apply_plotly_theme(fig_24h, height=295, title="Posting-Uhrzeiten (00–23 UTC)")
+        fig_24h.update_layout(
+            xaxis={
+                "type": "category",
+                "categoryorder": "array",
+                "categoryarray": all_hours,
+                "dtick": 2,
+                "title": "Stunde (UTC)",
+            },
+            yaxis={"title": "Posts", "dtick": 1 if max(hours_df["Posts"].max(), 1) <= 10 else None},
+        )
+        st.plotly_chart(fig_24h, width="stretch", config=PLOTLY_CONFIG)
+
+        if nlp_summary:
+            with st.expander("NLP-Zusammenfassung", expanded=True):
+                st.json(nlp_summary)
+
+    render_section_header(
+        "Zugehörige Posts & Kommentare",
+        subtitle="Alle erfassten Beiträge dieses Accounts inkl. Cluster- und Signal-Metriken.",
+        badge=f"{len(account_posts)} Einträge",
+    )
+    if not account_posts:
+        st.info("Keine Posts für diesen Account vorhanden.")
+    else:
+        post_rows = []
+        for p in account_posts:
+            nlp_m = p.get("nlp_metrics") or {}
+            beh_m = p.get("behavior_metrics") or {}
+            ctx = str(p.get("target_context") or "")
+            post_rows.append(
+                {
+                    "Veröffentlicht": _format_dt_short(p.get("published_at"), empty="-"),
+                    "Quelle": context_labels.get(ctx, _extract_context_label(p)),
+                    "Antwort": bool(p.get("is_reply", False)),
+                    "Text": p.get("text") or "",
+                    "cluster_id": p.get("cluster_id") or "-",
+                    "hashtag_similarity": nlp_m.get("target_hashtag_similarity"),
+                    "hashtag_heterogeneity": nlp_m.get("hashtag_heterogeneity"),
+                    "Sync-Burst": bool(beh_m.get("in_sync_burst", False)),
+                    "Likes": int(p.get("like_count") or 0),
+                    "Link": _extract_post_url(p) or "",
+                }
+            )
+        st.dataframe(
+            pd.DataFrame(post_rows),
+            width="stretch",
+            hide_index=True,
+            column_config={"Link": st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗")},
+        )
+
+
+# ---------------------------------------------------------------------------
+# Main Application
 # ---------------------------------------------------------------------------
 
 
 def main() -> None:
-    """Render the interactive botdetec Streamlit dashboard."""
+    """Render the executive 5-workspace botdetec Threat-Intelligence Dashboard."""
     st.set_page_config(
-        page_title="botdetec – Bot-Erkennungs-Dashboard",
-        page_icon="🛡️",
+        page_title="Bot Detector — Detection & Insights",
+        page_icon=str(FAVICON_PATH) if FAVICON_PATH.exists() else "🛡️",
         layout="wide",
         initial_sidebar_state="expanded",
     )
+    inject_global_css()
 
-    st.markdown(
-        """
-        <style>
-        div[data-testid="stMetric"] {
-            background: rgba(148, 163, 184, 0.08);
-            border: 1px solid rgba(148, 163, 184, 0.22);
-            border-radius: 12px;
-            padding: 14px 18px;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.title("🛡️ botdetec – Bot-Erkennungs-Dashboard")
-    st.caption(
-        "Live-Auswertung aus Neon PostgreSQL (YouTube & X) · Explainable AI · NetworkX-Kampagnen · Watchlist"
-    )
-
+    # Load cached data from Neon PostgreSQL (zero ML imports!)
     try:
         all_accounts = load_all_accounts()
         all_posts = load_all_posts()
@@ -829,58 +1266,146 @@ def main() -> None:
     except Exception as exc:
         st.error(
             f"Verbindung zur Neon-Datenbank fehlgeschlagen: {exc}\n\n"
-            "Prüfe `DATABASE_URL` in `.env` und führe bei Bedarf `python3 main.py analyze --input data/raw/` aus."
+            "Prüfe `DATABASE_URL` in `.env`."
         )
         return
 
-    accounts_by_id: dict[str, dict[str, Any]] = {
-        str(a["account_id"]): a for a in all_accounts
-    }
+    accounts_by_id: dict[str, dict[str, Any]] = {str(a["account_id"]): a for a in all_accounts}
     posts_by_account_all: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for p in all_posts:
         posts_by_account_all[str(p["account_id"])].append(p)
 
     context_labels, channel_to_contexts, yt_channel_options = build_context_catalog(all_posts)
+    available_bot_types = sorted(
+        {str(a.get("bot_type") or "Unauffällig") for a in all_accounts}
+        | set(BOT_TYPE_COLORS.keys())
+    )
 
-    # Sync ?dossier=<account_id> query parameter into session state
+    # Programmatic view navigation + ?dossier= query-param deep link
+    if "active_view" not in st.session_state:
+        st.session_state["active_view"] = VIEW_OVERVIEW
+
     qp_dossier = st.query_params.get("dossier")
-    if qp_dossier and qp_dossier in accounts_by_id:
+    if qp_dossier and qp_dossier in accounts_by_id and st.session_state.get("_last_qp_dossier") != qp_dossier:
         st.session_state["dossier_account_id"] = qp_dossier
+        st.session_state["active_view"] = VIEW_INVESTIGATION
+        st.session_state["investigation_mode"] = "Verdächtige Accounts & Dossier"
+        st.session_state["_last_qp_dossier"] = qp_dossier
 
-    # --- Sidebar: Filter, Sortierung, Export & Datenverwaltung ---
+    # --- Slim Executive Sidebar: Brand, Navigation, Collapsed Watchlist & Clean Filters ---
+    total_high_risk_all = sum(1 for a in all_accounts if float(a.get("bot_score") or 0.0) >= 70.0)
+    active_wl_count = sum(1 for w in watchlist_items if w.get("is_active"))
+    logo_uri = get_logo_data_uri()
+    sb_logo_html = (
+        f'<img src="{logo_uri}" class="bd-brand-logo" alt="Bot Detector Logo" />'
+        if logo_uri
+        else ""
+    )
+
     with st.sidebar:
-        st.header("🔍 Filter & Sortierung")
+        render_html(
+            f"""
+            <div class="bd-brand">
+                <div class="bd-brand-row">
+                    {sb_logo_html}
+                    <div>
+                        <div class="bd-brand-title">BOT DETECTOR</div>
+                        <div class="bd-brand-tagline">Detection &amp; Insights</div>
+                    </div>
+                </div>
+                <div class="bd-brand-sub">
+                    <span class="bd-dot"></span>
+                    Neon live · {len(all_accounts)} Acc · {len(all_posts)} Posts
+                </div>
+            </div>
+            """
+        )
 
-        if st.button("🔄 Daten aus Neon neu laden", width="stretch"):
-            st.cache_data.clear()
+        st.caption("ARBEITSBEREICHE")
+        nav_labels = {
+            VIEW_OVERVIEW: "Lagebild & Weltkarte",
+            VIEW_COMPARE: f"Vergleich ({len(context_labels)} Ziele)",
+            VIEW_INVESTIGATION: f"Ermittlung ({total_high_risk_all} krit.)",
+            VIEW_CAMPAIGNS: f"Kampagnen ({len(all_campaigns)})",
+            VIEW_SOURCES: f"Scans & Watchlist ({active_wl_count})",
+        }
+        selected_view = st.radio(
+            "Navigation",
+            options=ALL_VIEWS,
+            index=ALL_VIEWS.index(st.session_state["active_view"])
+            if st.session_state["active_view"] in ALL_VIEWS
+            else 0,
+            format_func=lambda v: nav_labels[v],
+            label_visibility="collapsed",
+        )
+        if selected_view != st.session_state["active_view"]:
+            st.session_state["active_view"] = selected_view
             st.rerun()
+
+        st.divider()
+        with st.expander(f"Watchlist ({active_wl_count} aktiv)", expanded=False):
+            if watchlist_items:
+                wl_lines = []
+                for w in watchlist_items[:8]:
+                    dot = "●" if w.get("is_active") else "○"
+                    color = PALETTE["safe"] if w.get("is_active") else "#64748B"
+                    plat = str(w.get("platform") or "")
+                    plat_tag = "YT" if plat == "youtube" else "X"
+                    clean_lbl, _ = _clean_watchlist_display(
+                        plat, str(w.get("target_value") or ""), w.get("display_label")
+                    )
+                    wl_lines.append(
+                        f'<div class="bd-sb-row">'
+                        f'<span style="color:{color};">{dot}</span> '
+                        f'<span class="mono" style="color:#94A3B8;">[{plat_tag}]</span> {html.escape(clean_lbl)}</div>'
+                    )
+                if len(watchlist_items) > 8:
+                    wl_lines.append(
+                        f'<div style="font-size:0.72rem; color:#64748B; margin-top:0.2rem;">+ {len(watchlist_items) - 8} weitere Ziele</div>'
+                    )
+                render_html(f'<div class="bd-sb-card">{"".join(wl_lines)}</div>')
+            else:
+                st.caption("Noch keine Ziele gespeichert.")
+            if st.button("Watchlist verwalten →", key="sb_open_watchlist", width="stretch"):
+                st.session_state["active_view"] = VIEW_SOURCES
+                st.rerun()
+
+        st.caption("GLOBALE FILTER")
 
         platform_choice = st.selectbox(
             "Plattform",
             options=["Alle", "youtube", "x"],
             index=0,
+            key="gf_platform",
         )
 
-        # YouTube channel dropdown
         selected_yt_channel = st.selectbox(
             "YouTube-Kanal",
             options=["Alle Kanäle", *yt_channel_options],
             index=0,
             disabled=(platform_choice == "x" or not yt_channel_options),
+            key="gf_yt_channel",
         )
 
-        # Target context (Video / Hashtag) dropdown constrained by platform & YT channel
         available_contexts = sorted(
             ctx
             for ctx in context_labels
-            if (platform_choice == "Alle" or (platform_choice == "youtube" and ctx.startswith("video:")) or (platform_choice == "x" and ctx.startswith("hashtag:")))
-            and (selected_yt_channel == "Alle Kanäle" or ctx in channel_to_contexts.get(selected_yt_channel, set()))
+            if (
+                platform_choice == "Alle"
+                or (platform_choice == "youtube" and ctx.startswith("video:"))
+                or (platform_choice == "x" and ctx.startswith("hashtag:"))
+            )
+            and (
+                selected_yt_channel == "Alle Kanäle"
+                or ctx in channel_to_contexts.get(selected_yt_channel, set())
+            )
         )
         selected_context = st.selectbox(
             "Video / Hashtag",
             options=["Alle Videos / Hashtags", *available_contexts],
             format_func=lambda c: c if c == "Alle Videos / Hashtags" else context_labels.get(c, c),
             index=0,
+            key="gf_context",
         )
 
         min_score = st.slider(
@@ -889,806 +1414,1008 @@ def main() -> None:
             max_value=100,
             value=0,
             step=1,
+            key="gf_min_score",
         )
 
-        available_bot_types = sorted(
-            {str(a.get("bot_type") or "Unauffällig") for a in all_accounts}
-            | set(BOT_TYPE_COLORS.keys())
-        )
         selected_bot_types = st.multiselect(
             "Bot-Typ",
             options=available_bot_types,
-            default=available_bot_types,
+            default=[],
+            placeholder="Alle Bot-Typen (zum Filtern wählen)",
+            key="gf_bot_types",
         )
 
-        sort_mode = st.selectbox(
-            "Sortierung (Accounts)",
-            options=[
-                "Bot-Score (absteigend)",
-                "Anzahl verdächtiger Kommentare",
-                "Kanal / Video",
-                "Neueste Aktivität",
-            ],
-            index=0,
+        filters_modified = (
+            platform_choice != "Alle"
+            or selected_yt_channel != "Alle Kanäle"
+            or selected_context != "Alle Videos / Hashtags"
+            or min_score > 0
+            or bool(selected_bot_types)
         )
-
-        # Apply filters to posts first so channel & video/hashtag filters propagate cleanly
-        filtered_posts = [
-            p
-            for p in all_posts
-            if (platform_choice == "Alle" or p.get("platform") == platform_choice)
-            and (
-                selected_yt_channel == "Alle Kanäle"
-                or _extract_yt_channel_label(p) == selected_yt_channel
-            )
-            and (
-                selected_context == "Alle Videos / Hashtags"
-                or str(p.get("target_context")) == selected_context
-            )
-        ]
-
-        posts_by_account_filtered: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for p in filtered_posts:
-            posts_by_account_filtered[str(p["account_id"])].append(p)
-
-        context_filter_active = (
-            selected_yt_channel != "Alle Kanäle" or selected_context != "Alle Videos / Hashtags"
-        )
-        eligible_aids = set(posts_by_account_filtered.keys())
-
-        filtered_accounts = [
-            acc
-            for acc in all_accounts
-            if (platform_choice == "Alle" or acc.get("platform") == platform_choice)
-            and (not context_filter_active or str(acc["account_id"]) in eligible_aids)
-            and float(acc.get("bot_score") or 0.0) >= float(min_score)
-            and str(acc.get("bot_type") or "Unauffällig") in selected_bot_types
-        ]
-
-        filtered_account_ids = {str(a["account_id"]) for a in filtered_accounts}
-        filtered_posts_by_selected_accounts = [
-            p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids
-        ]
-
-        filtered_campaigns = [
-            camp
-            for camp in all_campaigns
-            if (platform_choice == "Alle" or camp.get("platform") == platform_choice)
-            and (
-                selected_yt_channel == "Alle Kanäle"
-                or str(camp.get("target_context")) in channel_to_contexts.get(selected_yt_channel, set())
-            )
-            and (
-                selected_context == "Alle Videos / Hashtags"
-                or str(camp.get("target_context")) == selected_context
-            )
-        ]
-
-        filtered_df = build_accounts_dataframe(
-            filtered_accounts,
-            posts_by_account=posts_by_account_filtered if context_filter_active else posts_by_account_all,
-            context_labels=context_labels,
-        )
-        filtered_df = sort_accounts_dataframe(filtered_df, sort_mode=sort_mode)
-
-        # --- Export ---
-        st.divider()
-        st.subheader("📦 Export (Gefilterte Daten)")
-        st.caption(f"{len(filtered_accounts)} von {len(all_accounts)} Accounts ausgewählt")
-
-        timestamp_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        st.download_button(
-            label="📥 CSV-Export (Accounts)",
-            data=build_export_csv(filtered_df),
-            file_name=f"botdetec_accounts_{timestamp_tag}.csv",
-            mime="text/csv",
-            width="stretch",
-            disabled=filtered_df.empty,
-        )
-        st.download_button(
-            label="📥 JSON-Export (inkl. Indikatoren)",
-            data=build_export_json(filtered_accounts),
-            file_name=f"botdetec_accounts_{timestamp_tag}.json",
-            mime="application/json",
-            width="stretch",
-            disabled=not filtered_accounts,
-        )
-
-        # --- Datenverwaltung / Clear-Funktion ---
-        st.divider()
-        st.subheader("🗄️ Datenverwaltung")
-        with st.expander("🗑️ Datenbank bereinigen", expanded=False):
-            st.warning(
-                "Achtung: Gelöschte Analysedaten (Accounts, Posts, Kampagnen & lokale `data/raw/*.json`) "
-                "können nicht wiederhergestellt werden."
-            )
-            confirm_clear = st.checkbox(
-                "Ja, Analysedaten unwiderruflich löschen",
-                value=False,
-                key="confirm_clear_db_checkbox",
-            )
-
-            if st.button(
-                "Alle Analysedaten leeren (Watchlist behalten)",
-                width="stretch",
-                disabled=not confirm_clear,
-                key="btn_clear_analysis_keep_wl",
-            ):
-                with DatabaseClient() as db:
-                    res = db.clear_analysis_data(keep_watchlist=True, clear_raw_files=True)
-                st.cache_data.clear()
-                st.session_state.pop("yt_resolved_videos", None)
-                st.success(
-                    f"Bereinigt: {res['accounts']} Accounts, {res['posts']} Posts, "
-                    f"{res['campaigns']} Kampagnen, {res['raw_files']} Rohdateien (Watchlist behalten)."
-                )
+        if filters_modified:
+            if st.button("Filter zurücksetzen", key="sb_reset_filters", width="stretch"):
+                for k in ("gf_platform", "gf_yt_channel", "gf_context", "gf_min_score", "gf_bot_types"):
+                    st.session_state.pop(k, None)
                 st.rerun()
 
-            if st.button(
-                "Kompletten Reset durchführen (inkl. Watchlist)",
-                type="primary",
-                width="stretch",
-                disabled=not confirm_clear,
-                key="btn_clear_all_incl_wl",
-            ):
-                with DatabaseClient() as db:
-                    res = db.clear_analysis_data(keep_watchlist=False, clear_raw_files=True)
-                st.cache_data.clear()
-                st.session_state.pop("yt_resolved_videos", None)
-                st.success(
-                    f"Kompletter Reset: {res['accounts']} Accounts, {res['posts']} Posts, "
-                    f"{res['campaigns']} Kampagnen, {res['watchlist']} Watchlist-Einträge gelöscht."
-                )
-                st.rerun()
+        st.divider()
+        if st.button("Neon-Daten aktualisieren", width="stretch"):
+            st.cache_data.clear()
+            st.rerun()
 
-            if context_labels:
-                st.markdown("---")
-                st.caption("Einzelnes Ziel gezielt entfernen:")
-                del_ctx = st.selectbox(
-                    "Ziel zum Löschen",
-                    options=sorted(context_labels.keys()),
-                    format_func=lambda c: context_labels.get(c, c),
-                    key="delete_single_target_select",
-                )
-                if st.button(
-                    "Ausgewähltes Ziel löschen",
-                    width="stretch",
-                    disabled=not confirm_clear,
-                    key="btn_delete_single_target",
-                ):
-                    with DatabaseClient() as db:
-                        res = db.delete_target_data(del_ctx, clear_raw_file=True)
-                    st.cache_data.clear()
-                    st.success(
-                        f"Ziel `{del_ctx}` entfernt ({res['posts']} Posts, {res['campaigns']} Kampagnen, "
-                        f"{res['accounts']} verwaiste Accounts)."
-                    )
-                    st.rerun()
+    # --- Apply Global Filters ---
+    filtered_posts = [
+        p
+        for p in all_posts
+        if (platform_choice == "Alle" or p.get("platform") == platform_choice)
+        and (selected_yt_channel == "Alle Kanäle" or _extract_yt_channel_label(p) == selected_yt_channel)
+        and (selected_context == "Alle Videos / Hashtags" or str(p.get("target_context")) == selected_context)
+    ]
 
-    # --- Main Tabs ---
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
-        [
-            "📊 Übersicht & Bot-Ranking",
-            "🚨 Verdächtige Kommentare & Posts",
-            "🕵️ Verdächtige Accounts",
-            "📋 Account-Steckbrief (Dossier)",
-            "🕸️ Kampagnen & Netzwerk-Graph",
-            "🎯 Ziele & Watchlist",
-        ]
+    posts_by_account_filtered: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for p in filtered_posts:
+        posts_by_account_filtered[str(p["account_id"])].append(p)
+
+    context_filter_active = (
+        selected_yt_channel != "Alle Kanäle" or selected_context != "Alle Videos / Hashtags"
+    )
+    eligible_aids = set(posts_by_account_filtered.keys())
+
+    filtered_accounts = [
+        acc
+        for acc in all_accounts
+        if (platform_choice == "Alle" or acc.get("platform") == platform_choice)
+        and (not context_filter_active or str(acc["account_id"]) in eligible_aids)
+        and float(acc.get("bot_score") or 0.0) >= float(min_score)
+        and (not selected_bot_types or str(acc.get("bot_type") or "Unauffällig") in selected_bot_types)
+    ]
+    filtered_account_ids = {str(a["account_id"]) for a in filtered_accounts}
+    filtered_posts_by_selected_accounts = [
+        p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids
+    ]
+
+    filtered_campaigns = [
+        camp
+        for camp in all_campaigns
+        if (platform_choice == "Alle" or camp.get("platform") == platform_choice)
+        and (
+            selected_yt_channel == "Alle Kanäle"
+            or str(camp.get("target_context")) in channel_to_contexts.get(selected_yt_channel, set())
+        )
+        and (
+            selected_context == "Alle Videos / Hashtags"
+            or str(camp.get("target_context")) == selected_context
+        )
+    ]
+
+    filtered_df = build_accounts_dataframe(
+        filtered_accounts,
+        posts_by_account=posts_by_account_filtered if context_filter_active else posts_by_account_all,
+        context_labels=context_labels,
     )
 
+    active_pills: list[str] = [f"Plattform: {platform_choice}"]
+    if selected_yt_channel != "Alle Kanäle":
+        active_pills.append(f"Kanal: {selected_yt_channel}")
+    if selected_context != "Alle Videos / Hashtags":
+        active_pills.append(context_labels.get(selected_context, selected_context))
+    if min_score > 0:
+        active_pills.append(f"Score >= {min_score}")
+    if selected_bot_types:
+        active_pills.append(f"Typen: {len(selected_bot_types)}")
+
+    timestamp_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    active_view = st.session_state["active_view"]
+
     # =======================================================================
-    # TAB 1: Übersicht & Bot-Ranking
+    # WORKSPACE 1: LAGEBILD & WELTKARTE (Executive Overview + Geo Map)
     # =======================================================================
-    with tab1:
-        total_filtered = len(filtered_accounts)
-        high_risk_count = sum(
-            1 for a in filtered_accounts if float(a.get("bot_score") or 0.0) >= 70.0
+    if active_view == VIEW_OVERVIEW:
+        render_header_bar(
+            title="Lagebild & Herkunftskarte",
+            subtitle="Executive-Überblick über Risikolage, geografische Verteilung der Accounts & Bots sowie prioritären Handlungsbedarf.",
+            context_pills=active_pills,
         )
+
+        if not all_accounts:
+            render_empty_state(
+                title="Noch keine Analysedaten in Neon vorhanden",
+                subtitle=(
+                    "Starte deinen ersten YouTube-Kanal- oder X-Hashtag-Scan unter «Scans & Watchlist», "
+                    "um Accounts, Herkunftsländer, Kommentare und koordinierte Kampagnen auszuwerten."
+                ),
+                show_logo=True,
+            )
+            c_left, c_mid, c_right = st.columns([2, 2, 2])
+            with c_mid:
+                if st.button("Ersten Scan starten →", type="primary", width="stretch"):
+                    st.session_state["active_view"] = VIEW_SOURCES
+                    st.rerun()
+            return
+
+        total_f = len(filtered_accounts)
+        high_risk_cnt = sum(1 for a in filtered_accounts if float(a.get("bot_score") or 0.0) >= 70.0)
+        susp_cnt_all = sum(1 for a in filtered_accounts if float(a.get("bot_score") or 0.0) >= 40.0)
         avg_score = (
-            sum(float(a.get("bot_score") or 0.0) for a in filtered_accounts) / total_filtered
-            if total_filtered
-            else 0.0
+            sum(float(a.get("bot_score") or 0.0) for a in filtered_accounts) / total_f if total_f else 0.0
         )
-        high_risk_pct = (high_risk_count / total_filtered * 100.0) if total_filtered else 0.0
+        high_pct = (high_risk_cnt / total_f * 100.0) if total_f else 0.0
 
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Analysierte Accounts", f"{total_filtered}", f"Gesamt DB: {len(all_accounts)}")
-        k2.metric("Hochverdächtige Bots (≥ 70)", f"{high_risk_count}", f"{high_risk_pct:.1f}% Anteil")
-        k3.metric("Erkannte Kampagnen", f"{len(filtered_campaigns)}")
-        k4.metric("Ø Bot-Score", f"{avg_score:.1f} / 100")
-
-        st.markdown("")
+        render_kpi_cards(
+            [
+                {"label": "Analysierte Accounts", "value": f"{total_f}", "sub": f"Gesamt in Neon: {len(all_accounts)}", "accent": PALETTE["primary"]},
+                {"label": "Hochverdächtig (>= 70)", "value": f"{high_risk_cnt}", "sub": f"{high_pct:.1f}% · Auffällig (>= 40): {susp_cnt_all}", "accent": PALETTE["critical"]},
+                {"label": "Erkannte Kampagnen", "value": f"{len(filtered_campaigns)}", "sub": f"{len(filtered_posts_by_selected_accounts)} Posts im Fokus", "accent": PALETTE["warning"]},
+                {"label": "Ø Bot-Score", "value": f"{avg_score:.1f}", "sub": "Skala 0 – 100 (mit FP-Schutz)", "accent": risk_color(avg_score)},
+            ]
+        )
 
         if filtered_df.empty:
-            st.info("Keine Accounts entsprechen den aktuellen Filterkriterien.")
-        else:
-            c_left, c_right = st.columns([3, 2])
+            st.info("Keine Accounts entsprechen den aktuellen globalen Filtern.")
+            return
 
-            with c_left:
-                type_counts = filtered_df["Bot-Typ"].value_counts().reset_index()
+        # --- SECTION 1: INTERAKTIVE WELTKARTE (HERKUNFTSLÄNDER) ---
+        _, geo_susp_cov = build_country_stats_dataframe(filtered_accounts, min_score=40.0)
+        _, geo_all_cov = build_country_stats_dataframe(filtered_accounts, min_score=0.0)
+
+        cov_pct = (
+            geo_all_cov["with_country"] / geo_all_cov["total"] * 100.0
+            if geo_all_cov["total"]
+            else 0.0
+        )
+        render_section_header(
+            "Weltkarte — Herkunftsländer der Accounts & Bots",
+            subtitle="Geografische Auswertung auf Basis öffentlicher YouTube-Kanal-Länder und X-Profil-Standorte.",
+            badge=f"{geo_all_cov['with_country']} von {geo_all_cov['total']} mit Land ({cov_pct:.1f}%) · {geo_all_cov['countries_count']} Länder",
+        )
+
+        focus_options = [
+            "Auffällig & Bots (>= 40)",
+            "Hochverdächtig (>= 70)",
+            "Alle Accounts (>= 0)",
+        ]
+        default_focus_idx = 0 if geo_susp_cov["with_country"] > 0 else 2
+
+        g_c1, g_c2, g_c3 = st.columns([2.1, 2.0, 1.5])
+        with g_c1:
+            geo_focus = st.selectbox(
+                "Account-Fokus",
+                options=focus_options,
+                index=default_focus_idx,
+                key="geo_map_focus",
+            )
+        with g_c2:
+            geo_metric = st.selectbox(
+                "Farb-Metrik",
+                options=["Accounts", "Verdächtig (>= 40)", "Ø Bot-Score", "Bot-Anteil (%)"],
+                index=0,
+                key="geo_map_metric",
+            )
+        with g_c3:
+            scope_map = {
+                "Weltweit": "world",
+                "Europa": "europe",
+                "Nordamerika": "north america",
+                "Asien": "asia",
+            }
+            geo_region_label = st.selectbox(
+                "Kartenausschnitt",
+                options=list(scope_map.keys()),
+                index=0,
+                key="geo_map_scope",
+            )
+
+        focus_min_score = (
+            70.0 if geo_focus.startswith("Hochverdächtig")
+            else (40.0 if geo_focus.startswith("Auffällig") else 0.0)
+        )
+        country_df, active_cov = build_country_stats_dataframe(
+            filtered_accounts,
+            min_score=focus_min_score,
+        )
+
+        if geo_susp_cov["with_country"] == 0 and geo_all_cov["with_country"] > 0 and focus_min_score == 0.0:
+            st.caption(
+                f"Hinweis: Bei den aktuell erkannten Bots (Score >= 40) ist kein öffentliches Profil-Land hinterlegt "
+                f"({geo_susp_cov['without_country']} ohne Angabe). Die Karte zeigt daher standardmäßig alle "
+                f"{geo_all_cov['with_country']} Accounts mit Länderangabe."
+            )
+
+        map_col, rank_col = st.columns([7.4, 4.6])
+        with map_col:
+            fig_map = build_world_map_figure(
+                country_df,
+                metric=geo_metric,
+                scope=scope_map[geo_region_label],
+                height=430,
+            )
+            st.plotly_chart(fig_map, width="stretch", config=PLOTLY_CONFIG)
+
+        with rank_col:
+            if country_df.empty:
+                render_empty_state(
+                    title="Keine Länderangaben in diesem Fokus",
+                    subtitle=(
+                        f"{active_cov['without_country']} Accounts in dieser Auswahl haben kein öffentliches Land hinterlegt. "
+                        "Wähle oben «Alle Accounts (>= 0)» oder scanne weitere Kanäle/Hashtags."
+                    ),
+                )
+            else:
+                top_country_row = country_df.iloc[0]
+                render_html(
+                    f"""
+                    <div class="bd-panel" style="padding: 0.75rem 1rem; margin-bottom: 0.65rem;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                            <div>
+                                <div class="bd-kpi-label">Häufigstes Herkunftsland</div>
+                                <div style="font-size:1.05rem; font-weight:700; color:#F8FAFC; margin-top:0.15rem;">
+                                    {html.escape(str(top_country_row['Land']))} ({html.escape(str(top_country_row['ISO2']))})
+                                </div>
+                            </div>
+                            <div class="mono" style="text-align:right; font-size:0.78rem; color:#CBD5E1;">
+                                <b>{int(top_country_row['Accounts'])}</b> Acc · Ø {float(top_country_row['Ø Bot-Score']):.1f}<br>
+                                <span style="color:#94A3B8;">Ohne Angabe: {active_cov['without_country']}</span>
+                            </div>
+                        </div>
+                    </div>
+                    """
+                )
+                country_table = country_df[
+                    ["Land", "ISO2", "Accounts", "Verdächtig (>= 40)", "Ø Bot-Score", "Bot-Anteil (%)"]
+                ].rename(
+                    columns={
+                        "Verdächtig (>= 40)": "Verd.",
+                        "Ø Bot-Score": "Ø Score",
+                        "Bot-Anteil (%)": "Bot %",
+                    }
+                )
+                styled_countries = (
+                    country_table.style
+                    .map(style_risk_cell, subset=["Ø Score", "Bot %"])
+                    .format({"Ø Score": "{:.1f}", "Bot %": "{:.1f}%"})
+                )
+                st.dataframe(
+                    styled_countries,
+                    width="stretch",
+                    height=275,
+                    hide_index=True,
+                )
+                st.download_button(
+                    label=f"Länder-Report als CSV ({len(country_df)} Länder)",
+                    data=build_export_csv(country_df),
+                    file_name=f"botdetec_countries_{timestamp_tag}.csv",
+                    mime="text/csv",
+                    width="stretch",
+                )
+
+        # --- SECTION 2: RISIKO- & TYP-VERTEILUNG ---
+        render_section_header(
+            "Risiko- & Typ-Verteilung",
+            subtitle="Klassifizierung aller gefilterten Accounts nach Bot-Typ und Plattform-Score-Profil.",
+            badge=f"{total_f} Accounts",
+        )
+        t_c1, t_c2, _ = st.columns([2.2, 1.8, 3.0])
+        with t_c1:
+            hide_zero_score = st.toggle(
+                "Unauffällige (Score 0) ausblenden",
+                value=False,
+                key="ov_hide_zero_score",
+            )
+        with t_c2:
+            use_log_axis = st.toggle(
+                "Logarithmische Achse",
+                value=False,
+                key="ov_log_axis",
+            )
+
+        chart_df = filtered_df[filtered_df["Bot-Score"] > 0.0] if hide_zero_score else filtered_df
+
+        if chart_df.empty:
+            st.info("Alle gefilterten Accounts haben aktuell einen Bot-Score von 0. Deaktiviere den Toggle, um sie anzuzeigen.")
+        else:
+            col_c1, col_c2 = st.columns([1.15, 1.0])
+            with col_c1:
+                type_counts = chart_df["Bot-Typ"].value_counts().reset_index()
                 type_counts.columns = ["Bot-Typ", "Anzahl"]
                 fig_types = px.bar(
                     type_counts,
-                    x="Bot-Typ",
-                    y="Anzahl",
+                    y="Bot-Typ",
+                    x="Anzahl",
                     color="Bot-Typ",
+                    orientation="h",
                     color_discrete_map=BOT_TYPE_COLORS,
                     text="Anzahl",
-                    title="Verteilung der Bot-Typen",
                 )
+                apply_plotly_theme(fig_types, height=320, title="Verteilung der Bot-Typen")
                 fig_types.update_layout(
                     showlegend=False,
-                    xaxis_title="",
-                    yaxis_title="Anzahl Accounts",
-                    height=340,
-                    margin={"t": 45, "b": 20, "l": 10, "r": 10},
+                    xaxis_title="Accounts (log)" if use_log_axis else "Accounts",
+                    xaxis_type="log" if use_log_axis else "linear",
+                    yaxis_title="",
+                    yaxis={"categoryorder": "total ascending"},
                 )
-                st.plotly_chart(fig_types, width="stretch")
+                st.plotly_chart(fig_types, width="stretch", config=PLOTLY_CONFIG)
 
-            with c_right:
+            with col_c2:
                 fig_hist = px.histogram(
-                    filtered_df,
+                    chart_df,
                     x="Bot-Score",
                     color="Plattform",
                     nbins=20,
-                    title="Bot-Score-Verteilung nach Plattform",
-                    color_discrete_map={"x": "#38bdf8", "youtube": "#ef4444"},
+                    color_discrete_map=PLATFORM_COLORS,
                 )
-                fig_hist.add_vline(x=70, line_dash="dash", line_color="#f59e0b", annotation_text="Schwelle 70")
+                fig_hist.add_vline(x=70, line_dash="dash", line_color=PALETTE["critical"], annotation_text="70")
+                fig_hist.add_vline(x=40, line_dash="dot", line_color=PALETTE["warning"], annotation_text="40")
+                apply_plotly_theme(fig_hist, height=320, title="Score-Verteilung nach Plattform")
                 fig_hist.update_layout(
-                    xaxis_title="Bot-Score (0–100)",
-                    yaxis_title="Accounts",
-                    height=340,
-                    margin={"t": 45, "b": 20, "l": 10, "r": 10},
+                    xaxis_title="Bot-Score",
+                    yaxis_title="Accounts (log)" if use_log_axis else "Accounts",
+                    yaxis_type="log" if use_log_axis else "linear",
+                    legend_title="",
                 )
-                st.plotly_chart(fig_hist, width="stretch")
+                st.plotly_chart(fig_hist, width="stretch", config=PLOTLY_CONFIG)
 
-            st.subheader(f"Interaktives Bot-Ranking (Sortierung: {sort_mode})")
-            display_cols = [
-                "Plattform",
-                "Handle",
-                "Bot-Score",
-                "Bot-Typ",
-                "Verdächtige Posts",
-                "Kanäle / Videos / Hashtags",
-                "Alter (Tage)",
-                "Neueste Aktivität",
-                "Haupt-Begründung",
-            ]
-            st.dataframe(
-                filtered_df[display_cols],
-                width="stretch",
-                hide_index=True,
-                column_config={
-                    "Bot-Score": st.column_config.ProgressColumn(
-                        "Bot-Score",
-                        min_value=0,
-                        max_value=100,
-                        format="%.1f",
-                    ),
-                    "Alter (Tage)": st.column_config.NumberColumn(format="%.1f"),
-                },
+        # --- SECTION 3: TOP-5 HANDLUNGSBEDARF & AKTIVE KAMPAGNEN ---
+        render_section_header(
+            "Handlungsbedarf — Top-Verdächtige",
+            subtitle="Die fünf Accounts mit dem höchsten Risiko-Score inkl. Direktzugriff auf das Explainable-AI-Dossier.",
+            badge="Top 5 nach Score",
+        )
+        top5 = sort_accounts_dataframe(filtered_df, "Bot-Score (absteigend)").head(5)
+        for _, row in top5.iterrows():
+            aid = str(row["account_id"])
+            r_info, r_btn = st.columns([5.2, 1.0])
+            country_txt = str(row.get("Land") or "Unbekannt")
+            country_pill = (
+                f'<span class="bd-geo-badge">{html.escape(country_txt)}</span>'
+                if country_txt != "Unbekannt"
+                else ""
             )
+            with r_info:
+                render_html(
+                    f"""
+                    <div class="bd-panel" style="padding:0.72rem 1.05rem; margin-bottom:0.45rem;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.45rem;">
+                            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.45rem;">
+                                {render_platform_tag(str(row['Plattform']))}
+                                <span class="mono" style="font-weight:700; color:#F8FAFC;">{html.escape(str(row['Handle']))}</span>
+                                {render_severity_pill(float(row['Bot-Score']))}
+                                {country_pill}
+                                <span style="color:#CBD5E1; font-size:0.83rem;">{html.escape(str(row['Bot-Typ']))}</span>
+                            </div>
+                            <div class="mono" style="font-size:0.74rem; color:#94A3B8;">
+                                {int(row['Verdächtige Posts'])} auffällige Posts · {html.escape(str(row['Kanäle / Videos / Hashtags'])[:46])}
+                            </div>
+                        </div>
+                        <div style="font-size:0.79rem; color:#94A3B8; margin-top:0.32rem;">
+                            {html.escape(str(row['Top-3-Indikatoren']))}
+                        </div>
+                    </div>
+                    """
+                )
+            with r_btn:
+                st.markdown("<div style='height: 11px;'></div>", unsafe_allow_html=True)
+                if st.button("Dossier →", key=f"ov_jump_{aid}", width="stretch"):
+                    st.session_state["dossier_account_id"] = aid
+                    st.session_state["active_view"] = VIEW_INVESTIGATION
+                    st.session_state["investigation_mode"] = "Verdächtige Accounts & Dossier"
+                    st.rerun()
+
+        if filtered_campaigns:
+            render_section_header(
+                "Aktive Kampagnen",
+                subtitle="Erkannte koordinierte Netzwerke mit höchstem durchschnittlichem Bot-Score.",
+                badge=f"{len(filtered_campaigns)} aktiv",
+            )
+            camp_top = filtered_campaigns[0]
+            pz_id = str(camp_top.get("patient_zero_account_id") or "")
+            pz_handle = (accounts_by_id.get(pz_id) or {}).get("handle") or pz_id
+            camp_title = _format_campaign_label(camp_top, context_labels, include_count=False)
+            c_txt, c_act = st.columns([4.5, 1.2])
+            with c_txt:
+                st.info(
+                    f"**{camp_title}** ({camp_top['campaign_type']}) · "
+                    f"{camp_top['account_count']} Accounts / {camp_top['post_count']} Posts · "
+                    f"Ø Score {float(camp_top['avg_bot_score']):.1f} · Patient Zero: `{pz_handle}`"
+                )
+            with c_act:
+                if st.button("Netzwerk öffnen →", type="primary", width="stretch"):
+                    st.session_state["active_view"] = VIEW_CAMPAIGNS
+                    st.rerun()
 
     # =======================================================================
-    # TAB 2: 🚨 Verdächtige Kommentare & Posts
+    # WORKSPACE 2: VERGLEICH (Kanäle, Videos, Hashtags & Plattformen)
     # =======================================================================
-    with tab2:
-        st.subheader("🚨 Verdächtige Kommentare & Posts")
-        st.caption(
-            "Alle Posts von Accounts über dem Score-Schwellenwert oder mit konkreten Auffälligkeiten "
-            "(Scam-Links, Spintax-Cluster, Hashtag-Hijacking, Sync-Bursts, Unicode-Obfuskation)."
+    elif active_view == VIEW_COMPARE:
+        render_header_bar(
+            title="Benchmark & Direktvergleich",
+            subtitle="Vergleiche einzelne YouTube-Kanäle, Videos, X-Hashtags oder Plattformen direkt hinsichtlich Bot-Rate, Risiko-Score, Bot-Typen und Herkunft.",
+            context_pills=[f"Datenbasis: {len(all_accounts)} Accounts", f"{len(context_labels)} Ziele in Neon"],
         )
 
-        f1, f2, f3, f4 = st.columns([2, 3, 2, 2])
-        with f1:
-            post_score_threshold = st.slider(
-                "Min. Account-Score für Posts",
-                min_value=0,
-                max_value=100,
-                value=50,
-                step=5,
-                key="susp_posts_threshold",
+        if not all_posts:
+            render_empty_state(
+                title="Noch keine Daten zum Vergleichen vorhanden",
+                subtitle="Scanne mindestens zwei YouTube-Videos, Kanäle oder X-Hashtags unter «Scans & Watchlist», um einen direkten Vergleich zu erstellen.",
             )
-        with f2:
-            search_query = st.text_input(
-                "🔍 Volltextsuche (Text, Handle, Quelle, Verdachtsgrund)",
-                placeholder="z. B. Airdrop, USDT, @wallet, Cluster...",
-                key="susp_posts_search",
-            ).strip()
-        with f3:
-            post_sort = st.selectbox(
-                "Sortieren nach",
-                options=[
-                    "Bot-Score (absteigend)",
-                    "Neueste zuerst",
-                    "Likes (absteigend)",
-                    "Quelle (Kanal / Video / Hashtag)",
-                ],
-                key="susp_posts_sort",
+            return
+
+        ctrl1, ctrl2, ctrl3 = st.columns([1.8, 3.6, 1.6])
+        with ctrl1:
+            cmp_mode = st.selectbox(
+                "Vergleichsebene",
+                options=["Videos & Hashtags", "YouTube-Kanäle", "Plattformen"],
+                index=0,
+                key="cmp_entity_mode",
             )
 
-        susp_posts_df = build_suspicious_posts_dataframe(
-            posts=filtered_posts_by_selected_accounts,
+        ordered_ids, entity_data = build_comparison_entities(
+            posts=all_posts,
             accounts_by_id=accounts_by_id,
+            campaigns=all_campaigns,
             context_labels=context_labels,
-            score_threshold=float(post_score_threshold),
+            extract_yt_channel_label=_extract_yt_channel_label,
+            entity_mode=cmp_mode,
         )
 
-        if search_query and not susp_posts_df.empty:
-            q_lower = search_query.lower()
-            mask = (
-                susp_posts_df["Text"].str.lower().str.contains(q_lower, regex=False)
-                | susp_posts_df["Autor"].str.lower().str.contains(q_lower, regex=False)
-                | susp_posts_df["Quelle"].str.lower().str.contains(q_lower, regex=False)
-                | susp_posts_df["Verdachtsgrund"].str.lower().str.contains(q_lower, regex=False)
+        with ctrl2:
+            default_selection = ordered_ids[: min(6, len(ordered_ids))]
+            selected_cmp_ids = st.multiselect(
+                "Ziele zum Vergleichen auswählen",
+                options=ordered_ids,
+                default=default_selection,
+                format_func=lambda eid: (
+                    f"{entity_data[eid]['label']} ({len(entity_data[eid]['posts'])} Posts)"
+                ),
+                key=f"cmp_select_{cmp_mode}",
             )
-            susp_posts_df = susp_posts_df[mask]
 
-        if not susp_posts_df.empty:
-            if post_sort == "Neueste zuerst":
-                susp_posts_df = susp_posts_df.sort_values(by=["_published_ts", "Bot-Score"], ascending=[False, False])
-            elif post_sort == "Likes (absteigend)":
-                susp_posts_df = susp_posts_df.sort_values(by=["Likes", "Bot-Score"], ascending=[False, False])
-            elif post_sort == "Quelle (Kanal / Video / Hashtag)":
-                susp_posts_df = susp_posts_df.sort_values(by=["Quelle", "Bot-Score"], ascending=[True, False])
-            else:
-                susp_posts_df = susp_posts_df.sort_values(by=["Bot-Score", "_published_ts"], ascending=[False, False])
+        with ctrl3:
+            cmp_threshold = st.slider(
+                "Bot-Schwelle (Rate)",
+                min_value=10,
+                max_value=90,
+                value=40,
+                step=5,
+                key="cmp_bot_threshold",
+                help="Accounts ab diesem Bot-Score zählen für die Bot-Rate (%).",
+            )
 
-        with f4:
-            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        if not ordered_ids:
+            render_empty_state(
+                title=f"Keine Einträge für «{cmp_mode}» gefunden",
+                subtitle="Wähle oben eine andere Vergleichsebene oder scanne entsprechende Ziele unter «Scans & Watchlist».",
+            )
+            return
+
+        if len(selected_cmp_ids) < 2:
+            st.info(
+                "Wähle oben mindestens **2 Ziele** aus, um einen aussagekräftigen Direktvergleich darzustellen."
+                + (
+                    " (Aktuell ist erst 1 Eintrag auf dieser Ebene vorhanden — scanne ein weiteres Ziel oder wechsle auf «Videos & Hashtags».)"
+                    if len(ordered_ids) < 2
+                    else ""
+                )
+            )
+            if not selected_cmp_ids:
+                return
+
+        summary_df = build_comparison_summary_df(
+            selected_cmp_ids,
+            entity_data,
+            suspicious_threshold=float(cmp_threshold),
+            high_risk_threshold=70.0,
+        )
+        # Keep all visual charts strictly aligned with the risk-sorted order (highest risk at top)
+        risk_ordered_ids = summary_df["entity_id"].tolist()
+
+        # Highlight Benchmark KPIs
+        top_rate_row = summary_df.iloc[0]
+        top_score_row = summary_df.sort_values(by=["Ø Bot-Score", "Bot-Rate (%)"], ascending=False).iloc[0]
+        total_cmp_posts = int(summary_df["Posts"].sum())
+        total_cmp_accs = int(summary_df["Accounts"].sum())
+        total_cmp_susp = int(summary_df["Verdächtig"].sum())
+        overall_rate = (total_cmp_susp / total_cmp_accs * 100.0) if total_cmp_accs else 0.0
+
+        render_kpi_cards(
+            [
+                {
+                    "label": "Verglichene Ziele",
+                    "value": f"{len(summary_df)}",
+                    "sub": f"{total_cmp_posts} Posts · {total_cmp_accs} Account-Instanzen",
+                    "accent": PALETTE["primary"],
+                },
+                {
+                    "label": "Höchste Bot-Rate",
+                    "value": f"{float(top_rate_row['Bot-Rate (%)']):.1f}%",
+                    "sub": str(top_rate_row["_short_label"]),
+                    "accent": risk_color(float(top_rate_row["Bot-Rate (%)"])),
+                },
+                {
+                    "label": "Höchster Ø Bot-Score",
+                    "value": f"{float(top_score_row['Ø Bot-Score']):.1f}",
+                    "sub": str(top_score_row["_short_label"]),
+                    "accent": risk_color(float(top_score_row["Ø Bot-Score"])),
+                },
+                {
+                    "label": f"Verdächtig (>= {cmp_threshold})",
+                    "value": f"{total_cmp_susp}",
+                    "sub": f"{overall_rate:.1f}% Ø über gewählte Ziele",
+                    "accent": PALETTE["cyan"],
+                },
+            ]
+        )
+
+        # Side-by-Side Comparison Matrix (risk-colored Bot-Rate & Ø Bot-Score)
+        render_section_header(
+            "Vergleichsmatrix",
+            subtitle="Alle Kernkennzahlen sortiert nach höchster Bot-Rate; kritische Werte sind farblich nach Risiko markiert.",
+            badge=f"Schwelle >= {cmp_threshold}",
+        )
+        display_cmp_cols = [
+            "Ziel",
+            "Plattform",
+            "Accounts",
+            "Posts",
+            "Verdächtig",
+            "Hochverdächtig",
+            "Bot-Rate (%)",
+            "Ø Bot-Score",
+            "Max Score",
+            "Kampagnen",
+            "Top Bot-Typ",
+            "Top Herkunftsland",
+        ]
+        styled_cmp = (
+            summary_df[display_cmp_cols]
+            .style
+            .map(style_risk_cell, subset=["Bot-Rate (%)", "Ø Bot-Score"])
+            .format(
+                {
+                    "Bot-Rate (%)": "{:.1f}%",
+                    "Ø Bot-Score": "{:.1f}",
+                    "Max Score": "{:.1f}",
+                }
+            )
+        )
+        st.dataframe(
+            styled_cmp,
+            width="stretch",
+            hide_index=True,
+        )
+        exp_c1, exp_c2 = st.columns([4.8, 1.4])
+        with exp_c2:
             st.download_button(
-                label=f"📥 CSV-Export ({len(susp_posts_df)} Posts)",
-                data=build_export_csv(susp_posts_df) if not susp_posts_df.empty else b"",
-                file_name=f"botdetec_suspicious_posts_{timestamp_tag}.csv",
+                label="Vergleich als CSV",
+                data=build_export_csv(summary_df),
+                file_name=f"botdetec_comparison_{timestamp_tag}.csv",
                 mime="text/csv",
                 width="stretch",
-                disabled=susp_posts_df.empty,
             )
 
-        if susp_posts_df.empty:
-            st.info("Keine verdächtigen Kommentare oder Posts für die aktuellen Filter gefunden.")
-        else:
-            st.dataframe(
-                susp_posts_df[
-                    [
-                        "Plattform",
-                        "Autor",
-                        "Bot-Score",
-                        "Quelle",
-                        "Verdachtsgrund",
-                        "Text",
-                        "Veröffentlicht",
-                        "Likes",
-                        "Link",
-                    ]
-                ],
-                width="stretch",
-                hide_index=True,
-                column_config={
-                    "Bot-Score": st.column_config.ProgressColumn(
-                        "Bot-Score",
-                        min_value=0,
-                        max_value=100,
-                        format="%.1f",
-                    ),
-                    "Link": st.column_config.LinkColumn("Direkt-Link", display_text="Öffnen ↗"),
-                },
-            )
-
-            st.markdown(f"#### 🔎 Detailkarten ({min(len(susp_posts_df), 30)} von {len(susp_posts_df)})")
-            for idx, row in susp_posts_df.head(30).iterrows():
-                badge = _score_badge(float(row["Bot-Score"]))
-                snippet = row["Text"].replace("\n", " ")
-                short_snippet = snippet if len(snippet) <= 90 else f"{snippet[:87]}..."
-                header = (
-                    f"{badge} · **{row['Autor']}** (`{row['Plattform']}`) · "
-                    f"{row['Quelle']} — \"{short_snippet}\""
-                )
-                with st.expander(header, expanded=(idx == susp_posts_df.index[0])):
-                    c_meta, c_link = st.columns([4, 1])
-                    with c_meta:
-                        st.markdown(
-                            f"**Autor:** `{row['Autor']}` ({row['Bot-Typ']}, Score: **{row['Bot-Score']:.1f}**)  \n"
-                            f"**Quelle:** {row['Quelle']}  \n"
-                            f"**Veröffentlicht:** `{row['Veröffentlicht']}` · **Likes:** `{row['Likes']}` · "
-                            f"**Cluster:** `{row['cluster_id']}`"
-                        )
-                    with c_link:
-                        if row["Link"]:
-                            st.link_button("Quelle öffnen ↗", url=row["Link"], width="stretch")
-
-                    st.info(f"**Verdachtsgrund:** {row['Verdachtsgrund']}")
-                    st.markdown(f"> {row['Text']}")
-                    if row["URLs"] or row["Hashtags"]:
-                        st.caption(
-                            f"Hashtags: `{row['Hashtags'] or '-'}` · URLs: `{row['URLs'] or '-'}`"
-                        )
-
-    # =======================================================================
-    # TAB 3: 🕵️ Verdächtige Accounts (kompakt & handlungsorientiert)
-    # =======================================================================
-    with tab3:
-        st.subheader("🕵️ Verdächtige Accounts – Kompakte Übersicht")
-        st.caption(
-            "Handlungsorientierte Übersicht aller auffälligen Accounts inkl. Top-3-Indikatoren, "
-            "betroffener Kanäle/Videos und Direktzugriff auf das vollständige Account-Dossier."
+        # Visual Side-by-Side Charts (Row 1)
+        render_section_header(
+            "Visueller Direktvergleich",
+            subtitle="Kritischste Ziele stehen konsistent oben; Boxplot-Farben folgen direkt dem Ø-Bot-Score.",
+            badge=cmp_mode,
         )
+        vc1, vc2 = st.columns(2)
+        with vc1:
+            fig_sr = build_comparison_score_rate_figure(summary_df, height=360)
+            st.plotly_chart(fig_sr, width="stretch", config=PLOTLY_CONFIG)
+        with vc2:
+            fig_mix = build_comparison_bot_type_mix_figure(risk_ordered_ids, entity_data, height=360)
+            st.plotly_chart(fig_mix, width="stretch", config=PLOTLY_CONFIG)
 
-        sc1, sc2, sc3 = st.columns([2, 2, 2])
-        with sc1:
-            acc_susp_threshold = st.slider(
-                "Verdachts-Schwellenwert (Bot-Score)",
-                min_value=0,
-                max_value=100,
-                value=50,
-                step=5,
-                key="susp_acc_threshold",
+        # Visual Side-by-Side Charts (Row 2)
+        vc3, vc4 = st.columns(2)
+        with vc3:
+            fig_dist = build_comparison_distribution_figure(risk_ordered_ids, entity_data, height=360)
+            st.plotly_chart(fig_dist, width="stretch", config=PLOTLY_CONFIG)
+        with vc4:
+            sub_chart_choice = st.radio(
+                "Zusatzvergleich",
+                options=["Herkunftsländer (Heatmap)", "24h-Aktivität (UTC)"],
+                horizontal=True,
+                label_visibility="collapsed",
+                key="cmp_secondary_chart",
             )
-        with sc2:
-            acc_group_by = st.selectbox(
-                "Gruppieren nach",
-                options=[
-                    "Keine Gruppierung",
-                    "Bot-Typ",
-                    "Kanal / Video / Hashtag",
-                    "Plattform",
-                ],
-                key="susp_acc_group",
-            )
-        with sc3:
-            acc_sort_by = st.selectbox(
-                "Sortieren nach",
-                options=[
-                    "Bot-Score (absteigend)",
-                    "Anzahl verdächtiger Kommentare",
-                    "Kanal / Video",
-                    "Neueste Aktivität",
-                ],
-                key="susp_acc_sort",
-            )
-
-        susp_accounts_df = (
-            filtered_df[filtered_df["Bot-Score"] >= float(acc_susp_threshold)].copy()
-            if not filtered_df.empty and "Bot-Score" in filtered_df.columns
-            else filtered_df.copy()
-        )
-        susp_accounts_df = sort_accounts_dataframe(susp_accounts_df, sort_mode=acc_sort_by)
-
-        if susp_accounts_df.empty:
-            st.info(
-                f"Keine Accounts mit Bot-Score >= {acc_susp_threshold} in den aktuell gefilterten Daten."
-            )
-        else:
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Verdächtige Accounts", str(len(susp_accounts_df)))
-            m2.metric("Verdächtige Posts gesamt", str(int(susp_accounts_df["Verdächtige Posts"].sum())))
-            m3.metric("Ø Bot-Score (Verdächtige)", f"{susp_accounts_df['Bot-Score'].mean():.1f} / 100")
-
-            # Quick jump to Account Dossier
-            jump_c1, jump_c2 = st.columns([3, 1])
-            with jump_c1:
-                jump_aid = st.selectbox(
-                    "Direkt zum Account-Steckbrief (Dossier) springen",
-                    options=susp_accounts_df["account_id"].tolist(),
-                    format_func=lambda aid: (
-                        f"[{accounts_by_id[aid]['platform']}] {accounts_by_id[aid].get('handle') or aid} "
-                        f"— Score {float(accounts_by_id[aid].get('bot_score') or 0):.1f} "
-                        f"({accounts_by_id[aid].get('bot_type')})"
-                    ),
-                    key="jump_to_dossier_select",
+            if sub_chart_choice == "Herkunftsländer (Heatmap)":
+                fig_geo_cmp, has_geo_cmp = build_comparison_country_figure(
+                    risk_ordered_ids, entity_data, top_n=8, height=325
                 )
-            with jump_c2:
-                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-                if st.button("📋 Im Dossier laden", type="primary", width="stretch"):
-                    st.session_state["dossier_account_id"] = jump_aid
-                    st.query_params["dossier"] = jump_aid
-                    st.success(
-                        f"Account `{accounts_by_id[jump_aid].get('handle') or jump_aid}` wurde im Tab "
-                        "**📋 Account-Steckbrief (Dossier)** vorausgewählt."
+                if has_geo_cmp:
+                    st.plotly_chart(fig_geo_cmp, width="stretch", config=PLOTLY_CONFIG)
+                else:
+                    render_empty_state(
+                        title="Keine öffentlichen Länderangaben in den gewählten Zielen",
+                        subtitle="Wechsle oben auf «24h-Aktivität (UTC)», um die zeitlichen Aktivitätsmuster zu vergleichen.",
                     )
+            else:
+                fig_act = build_comparison_activity_figure(
+                    risk_ordered_ids, entity_data, _parse_dt, height=325
+                )
+                st.plotly_chart(fig_act, width="stretch", config=PLOTLY_CONFIG)
 
-            compact_cols = [
-                "Handle",
-                "Plattform",
-                "Bot-Score",
-                "Bot-Typ",
-                "Verdächtige Posts",
-                "Kanäle / Videos / Hashtags",
-                "Alter (Tage)",
-                "Top-3-Indikatoren",
-                "Dossier-Link",
-            ]
-            compact_col_config = {
-                "Bot-Score": st.column_config.ProgressColumn(
-                    "Bot-Score",
+    # =======================================================================
+    # WORKSPACE 3: ERMITTLUNG (Master-Detail Accounts/Dossier + Evidence Posts)
+    # =======================================================================
+    elif active_view == VIEW_INVESTIGATION:
+        render_header_bar(
+            title="Ermittlung",
+            subtitle="Accounts nach Risiko filtern, per Zeilenklick sofort im Explainable-AI-Dossier prüfen oder verdächtige Kommentare durchsuchen.",
+            context_pills=active_pills,
+        )
+
+        if not all_accounts:
+            render_empty_state(
+                title="Keine Daten für die Ermittlung vorhanden",
+                subtitle="Wechsle zu «Quellen & System», um YouTube-Videos oder X-Hashtags zu analysieren.",
+            )
+            return
+
+        default_mode = st.session_state.get("investigation_mode", "Verdächtige Accounts & Dossier")
+        mode_options = ["Verdächtige Accounts & Dossier", "Verdächtige Kommentare & Posts"]
+        inv_mode = st.radio(
+            "Ansicht",
+            options=mode_options,
+            index=mode_options.index(default_mode) if default_mode in mode_options else 0,
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+        st.session_state["investigation_mode"] = inv_mode
+
+        # --- MODE A: Verdächtige Accounts & Master-Detail Dossier ---
+        if inv_mode == "Verdächtige Accounts & Dossier":
+            tb1, tb2, tb3, tb4, tb5 = st.columns([2.0, 2.0, 1.8, 1.1, 1.1])
+            with tb1:
+                acc_threshold = st.slider(
+                    "Schwellenwert (Bot-Score)",
                     min_value=0,
                     max_value=100,
-                    format="%.1f",
-                ),
-                "Alter (Tage)": st.column_config.NumberColumn(format="%.1f"),
-                "Dossier-Link": st.column_config.LinkColumn(
-                    "Steckbrief",
-                    display_text="Dossier ↗",
-                ),
-            }
+                    value=0 if min_score > 0 else 50,
+                    step=5,
+                    key="inv_acc_threshold",
+                    help="Setze auf 0, um auch unauffällige Accounts im Dossier zu prüfen.",
+                )
+            with tb2:
+                acc_sort = st.selectbox(
+                    "Sortierung",
+                    options=[
+                        "Bot-Score (absteigend)",
+                        "Anzahl verdächtiger Kommentare",
+                        "Kanal / Video",
+                        "Neueste Aktivität",
+                    ],
+                    key="inv_acc_sort",
+                )
+            with tb3:
+                acc_group = st.selectbox(
+                    "Gruppierung",
+                    options=["Keine", "Bot-Typ", "Kanal / Video / Hashtag", "Land", "Plattform"],
+                    key="inv_acc_group",
+                )
 
-            if acc_group_by == "Keine Gruppierung":
-                st.dataframe(
-                    susp_accounts_df[compact_cols],
+            view_df = (
+                filtered_df[filtered_df["Bot-Score"] >= float(acc_threshold)].copy()
+                if not filtered_df.empty and "Bot-Score" in filtered_df.columns
+                else filtered_df.copy()
+            )
+            view_df = sort_accounts_dataframe(view_df, sort_mode=acc_sort).reset_index(drop=True)
+            view_accounts = [accounts_by_id[aid] for aid in view_df["account_id"].tolist() if aid in accounts_by_id]
+
+            with tb4:
+                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                st.download_button(
+                    label="CSV",
+                    data=build_export_csv(view_df),
+                    file_name=f"botdetec_accounts_{timestamp_tag}.csv",
+                    mime="text/csv",
                     width="stretch",
-                    hide_index=True,
-                    column_config=compact_col_config,
+                    disabled=view_df.empty,
+                )
+            with tb5:
+                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                st.download_button(
+                    label="JSON",
+                    data=build_export_json(view_accounts),
+                    file_name=f"botdetec_accounts_{timestamp_tag}.json",
+                    mime="application/json",
+                    width="stretch",
+                    disabled=not view_accounts,
+                )
+
+            if view_df.empty:
+                st.info(
+                    f"Keine Accounts mit Bot-Score >= {acc_threshold} in der aktuellen Auswahl. "
+                    "Regle den Schwellenwert links herunter, um alle Accounts anzuzeigen."
                 )
             else:
-                group_col = {
-                    "Bot-Typ": "Bot-Typ",
-                    "Kanal / Video / Hashtag": "Kanäle / Videos / Hashtags",
-                    "Plattform": "Plattform",
-                }[acc_group_by]
-                for group_val, group_df in susp_accounts_df.groupby(group_col, sort=False):
-                    with st.expander(
-                        f"**{group_val}** — {len(group_df)} Accounts · Ø Score {group_df['Bot-Score'].mean():.1f}",
-                        expanded=True,
-                    ):
-                        st.dataframe(
-                            group_df[compact_cols],
-                            width="stretch",
-                            hide_index=True,
-                            column_config=compact_col_config,
-                        )
+                compact_cols = [
+                    "Handle",
+                    "Plattform",
+                    "Land",
+                    "Bot-Score",
+                    "Bot-Typ",
+                    "Verdächtige Posts",
+                    "Kanäle / Videos / Hashtags",
+                    "Alter (Tage)",
+                    "Top-3-Indikatoren",
+                ]
+                col_cfg = {
+                    "Bot-Score": st.column_config.ProgressColumn(
+                        "Bot-Score", min_value=0, max_value=100, format="%.1f"
+                    ),
+                    "Alter (Tage)": st.column_config.NumberColumn(format="%.1f"),
+                }
 
-    # =======================================================================
-    # TAB 4: 📋 Account-Steckbrief (Dossier)
-    # =======================================================================
-    with tab4:
-        if not all_accounts:
-            st.info("Noch keine Accounts in der Neon-Datenbank vorhanden.")
-        else:
-            selectable_accounts = filtered_accounts if filtered_accounts else all_accounts
-            account_options = [str(a["account_id"]) for a in selectable_accounts]
-
-            # Ensure preselected dossier account is available even if outside narrow filter
-            preselected = st.session_state.get("dossier_account_id")
-            if preselected and preselected in accounts_by_id and preselected not in account_options:
-                account_options = [preselected, *account_options]
-
-            default_idx = account_options.index(preselected) if preselected in account_options else 0
-
-            def _format_account_option(aid: str) -> str:
-                acc = accounts_by_id[aid]
-                return (
-                    f"[{acc['platform']}] {acc.get('handle') or aid} — "
-                    f"Score {float(acc.get('bot_score') or 0.0):.1f} ({acc.get('bot_type')})"
-                )
-
-            selected_aid = st.selectbox(
-                "Account auswählen",
-                options=account_options,
-                index=default_idx,
-                format_func=_format_account_option,
-                key="dossier_selectbox",
-            )
-            st.session_state["dossier_account_id"] = selected_aid
-
-            acc = accounts_by_id[selected_aid]
-            ind = acc.get("indicators") or {}
-            signals = ind.get("signals") or []
-            reasons = ind.get("reasons") or []
-            nlp_summary = ind.get("nlp_summary") or {}
-            profile_meta = acc.get("profile_metadata") or {}
-            account_posts = posts_by_account_all.get(selected_aid, [])
-
-            st.subheader(
-                f"{acc.get('handle') or selected_aid}  ·  {acc.get('display_name') or '-'}"
-            )
-            st.caption(
-                f"Account-ID: `{selected_aid}` | Plattform: `{acc['platform']}` | "
-                f"Erstellt: `{acc.get('account_created_at') or '-'}`"
-            )
-
-            m1, m2, m3, m4, m5 = st.columns(5)
-            m1.metric("Bot-Score", f"{float(acc.get('bot_score') or 0.0):.1f} / 100")
-            m2.metric("Bot-Typ", str(acc.get("bot_type") or "Unauffällig"))
-            age_val = acc.get("account_age_days")
-            m3.metric("Account-Alter", f"{age_val:.1f} Tage" if age_val is not None else "-")
-            if acc["platform"] == "x":
-                m4.metric(
-                    "Follower / Following",
-                    f"{acc.get('followers_count') or 0} / {acc.get('following_count') or 0}",
-                )
-                m5.metric(
-                    "Tweets / Default-Avatar",
-                    f"{acc.get('media_count') or 0} / {'Ja' if acc.get('is_default_avatar') else 'Nein'}",
-                )
-            else:
-                m4.metric(
-                    "Abonnenten",
-                    "Versteckt" if acc.get("hidden_subscribers") else str(acc.get("followers_count") or 0),
-                )
-                m5.metric("Videos", str(acc.get("media_count") if acc.get("media_count") is not None else "-"))
-
-            st.divider()
-            col_xai, col_24h = st.columns([3, 2])
-
-            with col_xai:
-                st.markdown("#### 🧠 Explainable AI – Einzel-Signale & Gewichtungen")
-                fp_cap = bool(ind.get("false_positive_cap_applied"))
-                organic_damp = bool(ind.get("established_organic_dampening"))
-                strong_cnt = int(ind.get("strong_signal_count") or 0)
-                raw_score = float(ind.get("raw_score") or acc.get("bot_score") or 0.0)
-
-                st.caption(
-                    f"Roh-Score: **{raw_score:.1f}** · Starke Signale: **{strong_cnt}** · "
-                    f"FP-Deckel aktiv: **{'Ja' if fp_cap else 'Nein'}** · "
-                    f"Etablierter-Account-Dämpfung: **{'Ja' if organic_damp else 'Nein'}**"
-                )
-
-                if signals:
-                    sig_df = pd.DataFrame(signals)
-                    sig_df["Typ"] = sig_df["strong"].map({True: "Starkes Signal", False: "Schwaches Signal"})
-                    fig_sig = px.bar(
-                        sig_df,
-                        x="weight",
-                        y="name",
-                        color="Typ",
-                        orientation="h",
-                        text="weight",
-                        color_discrete_map={
-                            "Starkes Signal": "#ef4444",
-                            "Schwaches Signal": "#94a3b8",
-                        },
-                        title="Gewichtungsbeiträge pro Indikator",
-                    )
-                    fig_sig.update_layout(
-                        xaxis_title="Gewichtung (Punkte)",
-                        yaxis_title="",
-                        height=max(240, 44 * len(sig_df) + 80),
-                        margin={"t": 40, "b": 15, "l": 10, "r": 10},
-                        yaxis={"categoryorder": "total ascending"},
-                    )
-                    st.plotly_chart(fig_sig, width="stretch")
-
-                    st.dataframe(
-                        sig_df[["name", "weight", "Typ", "reason"]].rename(
-                            columns={"name": "Signal", "weight": "Gewicht", "reason": "Begründung"}
-                        ),
+                if acc_group == "Keine":
+                    st.caption("Tipp: Klicke links auf eine Zeile, um direkt darunter das vollständige Explainable-AI-Dossier zu laden.")
+                    event = st.dataframe(
+                        view_df[compact_cols],
                         width="stretch",
                         hide_index=True,
+                        column_config=col_cfg,
+                        on_select="rerun",
+                        selection_mode="single-row",
+                        key="inv_accounts_table",
                     )
+                    selected_rows = event.selection.rows if event and hasattr(event, "selection") else []
+                    if selected_rows:
+                        chosen_aid = str(view_df.iloc[selected_rows[0]]["account_id"])
+                        st.session_state["dossier_account_id"] = chosen_aid
                 else:
-                    st.success("Keine verdächtigen Bot-Signale für diesen Account ausgelöst.")
+                    group_col = {
+                        "Bot-Typ": "Bot-Typ",
+                        "Kanal / Video / Hashtag": "Kanäle / Videos / Hashtags",
+                        "Land": "Land",
+                        "Plattform": "Plattform",
+                    }[acc_group]
+                    for g_val, g_df in view_df.groupby(group_col, sort=False):
+                        with st.expander(
+                            f"{g_val} — {len(g_df)} Accounts · Ø Score {g_df['Bot-Score'].mean():.1f}",
+                            expanded=True,
+                        ):
+                            st.dataframe(
+                                g_df[compact_cols],
+                                width="stretch",
+                                hide_index=True,
+                                column_config=col_cfg,
+                            )
 
-                if reasons:
-                    with st.expander("Textliche Gesamtbegründung & Roh-JSON (accounts.indicators)"):
-                        for r in reasons:
-                            st.markdown(f"- {r}")
-                        st.json({"indicators": ind, "profile_metadata": profile_meta})
+                # Master-Detail Dossier section compactly connected right below the table
+                selectable_aids = view_df["account_id"].tolist()
+                preselected = st.session_state.get("dossier_account_id")
+                if preselected and preselected in accounts_by_id and preselected not in selectable_aids:
+                    selectable_aids = [preselected, *selectable_aids]
+                default_idx = selectable_aids.index(preselected) if preselected in selectable_aids else 0
 
-            with col_24h:
-                st.markdown("#### 🕒 24h-Aktivitätsverteilung (UTC)")
-                hour_counts = Counter(
-                    dt.hour
-                    for p in account_posts
-                    if (dt := _parse_dt(p.get("published_at"))) is not None
-                )
-                hours_df = pd.DataFrame(
-                    {
-                        "Stunde (UTC)": [f"{h:02d}:00" for h in range(24)],
-                        "Posts": [hour_counts.get(h, 0) for h in range(24)],
-                    }
-                )
-                fig_24h = px.bar(
-                    hours_df,
-                    x="Stunde (UTC)",
-                    y="Posts",
-                    color_discrete_sequence=["#38bdf8"],
-                    title=f"Posting-Uhrzeiten ({len(account_posts)} Posts)",
-                )
-                fig_24h.update_layout(
-                    height=320,
-                    xaxis_tickangle=-45,
-                    margin={"t": 40, "b": 40, "l": 10, "r": 10},
-                )
-                st.plotly_chart(fig_24h, width="stretch")
-
-                if nlp_summary:
-                    st.markdown("#### 📌 NLP-Zusammenfassung")
-                    st.json(nlp_summary)
-
-            st.divider()
-            st.markdown(f"#### 💬 Zugehörige Posts / Kommentare ({len(account_posts)})")
-            if not account_posts:
-                st.info("Keine Posts für diesen Account in der Datenbank gefunden.")
-            else:
-                post_rows: list[dict[str, Any]] = []
-                for p in account_posts:
-                    nlp_m = p.get("nlp_metrics") or {}
-                    beh_m = p.get("behavior_metrics") or {}
-                    ctx = str(p.get("target_context") or "")
-                    post_rows.append(
-                        {
-                            "Veröffentlicht": _format_dt_short(p.get("published_at")),
-                            "Quelle": context_labels.get(ctx, _extract_context_label(p)),
-                            "Antwort": bool(p.get("is_reply", False)),
-                            "Text": p.get("text") or "",
-                            "Hashtags": ", ".join(f"#{h}" for h in (p.get("hashtags") or [])),
-                            "URLs": ", ".join(p.get("urls") or []),
-                            "cluster_id": p.get("cluster_id") or "-",
-                            "hashtag_similarity": nlp_m.get("target_hashtag_similarity"),
-                            "hashtag_heterogeneity": nlp_m.get("hashtag_heterogeneity"),
-                            "hijacking_score": nlp_m.get("hashtag_hijacking_score"),
-                            "Verdächtige URL": bool(beh_m.get("has_suspicious_url", False)),
-                            "Sync-Burst": bool(beh_m.get("in_sync_burst", False)),
-                            "Likes": int(p.get("like_count") or 0),
-                            "Link": _extract_post_url(p) or "",
-                        }
+                st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+                d_lbl, d_sel, d_lnk = st.columns([1.6, 3.2, 1.5])
+                with d_lbl:
+                    st.markdown(
+                        "<div style='padding-top: 0.42rem; font-weight: 600; color: #F8FAFC; font-size: 0.96rem;'>"
+                        "Aktives Account-Dossier</div>",
+                        unsafe_allow_html=True,
                     )
+                with d_sel:
+                    chosen_dossier_aid = st.selectbox(
+                        "Aktives Account-Dossier",
+                        options=selectable_aids,
+                        index=default_idx,
+                        format_func=lambda aid: (
+                            f"[{accounts_by_id[aid]['platform'].upper()}] "
+                            f"{accounts_by_id[aid].get('handle') or aid} — "
+                            f"Score {float(accounts_by_id[aid].get('bot_score') or 0):.1f} "
+                            f"({accounts_by_id[aid].get('bot_type')})"
+                        ),
+                        label_visibility="collapsed",
+                        key="inv_dossier_select",
+                    )
+                    st.session_state["dossier_account_id"] = chosen_dossier_aid
+                with d_lnk:
+                    st.markdown(
+                        f"<div style='padding-top: 0.48rem; text-align: right; font-size: 0.76rem; color: #94A3B8;' class='mono'>"
+                        f"Link: <code>?dossier={html.escape(quote(chosen_dossier_aid, safe=''))}</code></div>",
+                        unsafe_allow_html=True,
+                    )
+
+                _render_account_dossier(
+                    acc=accounts_by_id[chosen_dossier_aid],
+                    account_posts=posts_by_account_all.get(chosen_dossier_aid, []),
+                    context_labels=context_labels,
+                )
+
+        # --- MODE B: Verdächtige Kommentare & Posts (Evidence Cards + Table) ---
+        else:
+            p1, p2, p3, p4, p5 = st.columns([1.8, 2.8, 1.8, 1.4, 1.2])
+            with p1:
+                post_thresh = st.slider(
+                    "Min. Account-Score",
+                    min_value=0,
+                    max_value=100,
+                    value=50,
+                    step=5,
+                    key="ev_post_thresh",
+                )
+            with p2:
+                search_q = st.text_input(
+                    "Volltextsuche",
+                    placeholder="Text, Handle, Land, Quelle, Signal...",
+                    key="ev_post_search",
+                ).strip()
+            with p3:
+                post_sort = st.selectbox(
+                    "Sortierung",
+                    options=[
+                        "Bot-Score (absteigend)",
+                        "Neueste zuerst",
+                        "Likes (absteigend)",
+                        "Quelle",
+                    ],
+                    key="ev_post_sort",
+                )
+            with p4:
+                post_layout = st.selectbox(
+                    "Darstellung",
+                    options=["Evidence Cards", "Kompakte Tabelle"],
+                    key="ev_post_layout",
+                )
+
+            susp_posts_df = build_suspicious_posts_dataframe(
+                posts=filtered_posts_by_selected_accounts,
+                accounts_by_id=accounts_by_id,
+                context_labels=context_labels,
+                score_threshold=float(post_thresh),
+            )
+
+            if search_q and not susp_posts_df.empty:
+                ql = search_q.lower()
+                mask = (
+                    susp_posts_df["Text"].str.lower().str.contains(ql, regex=False)
+                    | susp_posts_df["Autor"].str.lower().str.contains(ql, regex=False)
+                    | susp_posts_df["Land"].str.lower().str.contains(ql, regex=False)
+                    | susp_posts_df["Quelle"].str.lower().str.contains(ql, regex=False)
+                    | susp_posts_df["Verdachtsgrund"].str.lower().str.contains(ql, regex=False)
+                )
+                susp_posts_df = susp_posts_df[mask]
+
+            if not susp_posts_df.empty:
+                if post_sort == "Neueste zuerst":
+                    susp_posts_df = susp_posts_df.sort_values(by=["_published_ts", "Bot-Score"], ascending=[False, False])
+                elif post_sort == "Likes (absteigend)":
+                    susp_posts_df = susp_posts_df.sort_values(by=["Likes", "Bot-Score"], ascending=[False, False])
+                elif post_sort == "Quelle":
+                    susp_posts_df = susp_posts_df.sort_values(by=["Quelle", "Bot-Score"], ascending=[True, False])
+                else:
+                    susp_posts_df = susp_posts_df.sort_values(by=["Bot-Score", "_published_ts"], ascending=[False, False])
+
+            with p5:
+                st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                st.download_button(
+                    label=f"CSV ({len(susp_posts_df)})",
+                    data=build_export_csv(susp_posts_df) if not susp_posts_df.empty else b"",
+                    file_name=f"botdetec_suspicious_posts_{timestamp_tag}.csv",
+                    mime="text/csv",
+                    width="stretch",
+                    disabled=susp_posts_df.empty,
+                )
+
+            if susp_posts_df.empty:
+                st.info("Keine verdächtigen Kommentare oder Posts für die aktuellen Filter gefunden.")
+            elif post_layout == "Kompakte Tabelle":
                 st.dataframe(
-                    pd.DataFrame(post_rows),
+                    susp_posts_df[
+                        ["Plattform", "Autor", "Land", "Bot-Score", "Quelle", "Verdachtsgrund", "Text", "Veröffentlicht", "Likes", "Link"]
+                    ],
                     width="stretch",
                     hide_index=True,
                     column_config={
+                        "Bot-Score": st.column_config.ProgressColumn("Bot-Score", min_value=0, max_value=100, format="%.1f"),
                         "Link": st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗"),
                     },
                 )
+            else:
+                st.caption(f"Zeige {min(len(susp_posts_df), 40)} von {len(susp_posts_df)} verdächtigen Posts")
+                for _, row in susp_posts_df.head(40).iterrows():
+                    render_evidence_card(
+                        author=str(row["Autor"]),
+                        platform=str(row["Plattform"]),
+                        score=float(row["Bot-Score"]),
+                        bot_type=str(row["Bot-Typ"]),
+                        source=str(row["Quelle"]),
+                        published_at=str(row["Veröffentlicht"]),
+                        likes=int(row["Likes"]),
+                        text=str(row["Text"]),
+                        reasons_chips=list(row["_chips"]) if isinstance(row["_chips"], list) else [str(row["Verdachtsgrund"])],
+                        url=str(row["Link"]) or None,
+                        country_label=str(row.get("Land") or ""),
+                    )
 
     # =======================================================================
-    # TAB 5: 🕸️ Kampagnen & Netzwerk-Graph
+    # WORKSPACE 4: KAMPAGNEN & NETZWERK
     # =======================================================================
-    with tab5:
+    elif active_view == VIEW_CAMPAIGNS:
+        render_header_bar(
+            title="Kampagnen & Netzwerk",
+            subtitle="Koordinierte Bot-Cluster aus NetworkX inkl. Patient-Zero-Bestimmung und interaktivem Beziehungsgraphen.",
+            context_pills=active_pills,
+        )
+
         if not filtered_campaigns:
-            st.info(
-                "Keine koordinierten Kampagnen für den aktuellen Filter in Neon gefunden."
+            render_empty_state(
+                title="Keine koordinierten Kampagnen erkannt",
+                subtitle="Für die aktuell gewählten Filter wurden keine verbundenen Bot-Cluster in Neon gefunden.",
             )
-        else:
-            camp_rows = []
-            for camp in filtered_campaigns:
-                pz_id = str(camp.get("patient_zero_account_id") or "")
-                pz_acc = accounts_by_id.get(pz_id) or {}
-                sig = camp.get("coordination_signals") or {}
-                ctx = str(camp.get("target_context") or "")
-                camp_rows.append(
-                    {
-                        "Campaign-ID": camp.get("campaign_id"),
-                        "Plattform": camp.get("platform"),
-                        "Kontext": context_labels.get(ctx, ctx),
-                        "Kampagnentyp": camp.get("campaign_type"),
-                        "Accounts": camp.get("account_count"),
-                        "Posts": camp.get("post_count"),
-                        "Ø Bot-Score": round(float(camp.get("avg_bot_score") or 0.0), 1),
-                        "Patient Zero": f"{pz_acc.get('handle') or pz_id} ({pz_id})",
-                        "Graph-Dichte": sig.get("graph_density"),
-                        "Burst-Spanne (s)": sig.get("burst_span_seconds"),
-                        "Erster Post": _format_dt_short(camp.get("first_post_at")),
-                    }
-                )
+            return
 
-            st.subheader("Erkannte Kampagnen aus Neon (`campaigns`)")
-            st.dataframe(pd.DataFrame(camp_rows), width="stretch", hide_index=True)
+        camp_by_id = {str(c["campaign_id"]): c for c in filtered_campaigns}
+        left_col, right_col = st.columns([1.25, 2.35])
 
-            campaign_ids = [str(c["campaign_id"]) for c in filtered_campaigns]
-            selected_cid = st.selectbox("Kampagne für Netzwerk-Graph auswählen", options=campaign_ids)
-            selected_camp = next(c for c in filtered_campaigns if str(c["campaign_id"]) == selected_cid)
-
+        with left_col:
+            campaign_ids = list(camp_by_id.keys())
+            selected_cid = st.selectbox(
+                "Kampagne auswählen",
+                options=campaign_ids,
+                format_func=lambda cid: _format_campaign_label(
+                    camp_by_id[cid], context_labels, include_count=True
+                ),
+            )
+            selected_camp = camp_by_id[selected_cid]
             pz_id = str(selected_camp.get("patient_zero_account_id") or "")
             pz_acc = accounts_by_id.get(pz_id) or {}
             coord_sig = selected_camp.get("coordination_signals") or {}
-
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Kampagnentyp", str(selected_camp.get("campaign_type")))
-            c2.metric("Patient Zero ⭐", str(pz_acc.get("handle") or pz_id))
-            c3.metric(
-                "Beteiligte Accounts / Posts",
-                f"{selected_camp.get('account_count')} / {selected_camp.get('post_count')}",
-            )
             burst_s = coord_sig.get("burst_span_seconds")
-            c4.metric(
-                "Graph-Dichte / Burst",
-                f"{coord_sig.get('graph_density', 0.0):.2f} / {f'{burst_s:.1f}s' if burst_s is not None else '-'}",
+            ctx = str(selected_camp.get("target_context") or "")
+            avg_camp_score = float(selected_camp.get("avg_bot_score") or 0.0)
+            density_val = float(coord_sig.get("graph_density") or 0.0)
+            clean_ctx = re.sub(r"\s*\([A-Za-z0-9_-]{11}\)\s*$", "", context_labels.get(ctx, ctx)).strip()
+
+            render_html(
+                f"""
+                <div class="bd-panel">
+                    <div class="bd-kpi-label">Kampagnentyp</div>
+                    <div style="font-size:1.05rem; font-weight:700; color:#F8FAFC; margin:0.22rem 0 0.65rem 0;">
+                        {html.escape(str(selected_camp.get('campaign_type') or '-'))}
+                    </div>
+                    <div class="bd-kpi-label">Patient Zero (Frühester Account)</div>
+                    <div class="mono" style="font-size:0.96rem; font-weight:600; color:#FACC15; margin:0.18rem 0 0.65rem 0;">
+                        ★ {html.escape(str(pz_acc.get('handle') or pz_id))}
+                    </div>
+                    <div class="bd-mini-grid">
+                        <div class="bd-mini-cell">
+                            <div class="bd-mini-k">Accounts / Posts</div>
+                            <div class="bd-mini-v">{int(selected_camp.get('account_count') or 0)} / {int(selected_camp.get('post_count') or 0)}</div>
+                        </div>
+                        <div class="bd-mini-cell">
+                            <div class="bd-mini-k">Ø Bot-Score</div>
+                            <div class="bd-mini-v" style="color:{risk_color(avg_camp_score)};">{avg_camp_score:.1f}</div>
+                        </div>
+                        <div class="bd-mini-cell">
+                            <div class="bd-mini-k">Graph-Dichte</div>
+                            <div class="bd-mini-v">{density_val:.2f}</div>
+                        </div>
+                        <div class="bd-mini-cell">
+                            <div class="bd-mini-k">Burst-Spanne</div>
+                            <div class="bd-mini-v">{f'{float(burst_s):.1f}s' if burst_s is not None else '-'}</div>
+                        </div>
+                    </div>
+                    <div class="bd-ev-meta" style="margin-top: 0.7rem; line-height: 1.55;">
+                        Kontext: <span style="color:#CBD5E1;">{html.escape(clean_ctx)}</span><br>
+                        Erster Post: <span style="color:#CBD5E1;">{html.escape(_format_dt_short(selected_camp.get('first_post_at'), empty='-'))}</span>
+                    </div>
+                </div>
+                """
             )
 
+            if pz_id in accounts_by_id:
+                if st.button("Patient Zero im Dossier öffnen →", type="primary", width="stretch"):
+                    st.session_state["dossier_account_id"] = pz_id
+                    st.session_state["active_view"] = VIEW_INVESTIGATION
+                    st.session_state["investigation_mode"] = "Verdächtige Accounts & Dossier"
+                    st.rerun()
+
+        with right_col:
             member_id_set = {str(aid) for aid in (selected_camp.get("account_ids") or [])}
             camp_ctx = str(selected_camp.get("target_context") or "")
             camp_posts = [
@@ -1696,282 +2423,306 @@ def main() -> None:
                 for p in all_posts
                 if str(p["account_id"]) in member_id_set and str(p.get("target_context")) == camp_ctx
             ]
+            edge_filter_opts = ["Alle", "Text-Cluster", "Sync-Burst"]
+            if str(selected_camp.get("platform") or "") == "youtube":
+                edge_filter_opts.append("YouTube-Antwortkette")
 
+            ef_lbl, ef_ctrl = st.columns([1.2, 3.2])
+            with ef_lbl:
+                st.markdown(
+                    "<div style='padding-top: 0.35rem; font-size: 0.78rem; color: #94A3B8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;'>Kanten-Filter</div>",
+                    unsafe_allow_html=True,
+                )
+            with ef_ctrl:
+                edge_filter_choice = st.radio(
+                    "Kanten-Filter",
+                    options=edge_filter_opts,
+                    horizontal=True,
+                    label_visibility="collapsed",
+                    key="camp_edge_filter",
+                )
+
+            readable_graph_title = (
+                f"Koordinations-Netzwerk · "
+                f"{_format_campaign_label(selected_camp, context_labels, include_count=False)}"
+            )
             fig_net, edge_counts = build_campaign_network_figure(
                 campaign=selected_camp,
                 accounts_by_id=accounts_by_id,
                 campaign_posts=camp_posts,
+                edge_filter=edge_filter_choice,
+                graph_title=readable_graph_title,
             )
-            st.plotly_chart(fig_net, width="stretch")
+            st.plotly_chart(fig_net, width="stretch", config=PLOTLY_CONFIG)
 
-            with st.expander("Koordinations-Signale & Kampagnen-Details (JSON)"):
-                st.json(
-                    {
-                        "campaign_id": selected_camp.get("campaign_id"),
-                        "patient_zero_account_id": pz_id,
-                        "patient_zero_handle": pz_acc.get("handle"),
-                        "reconstructed_edges": edge_counts,
-                        "coordination_signals": coord_sig,
-                    }
-                )
+        with left_col:
+            # Compact 2-column summary of coordination signals before raw JSON expander
+            edge_breakdown = coord_sig.get("edge_type_counts") or edge_counts or {}
+            total_edges = int(coord_sig.get("edge_count") or sum(edge_counts.values()))
+            cluster_edges = int(edge_breakdown.get("shared_text_cluster", edge_counts.get("shared_text_cluster", 0)))
+            burst_edges = int(edge_breakdown.get("sync_burst", edge_counts.get("sync_burst", 0)))
+            reply_edges = int(edge_breakdown.get("youtube_reply_chain", edge_counts.get("youtube_reply_chain", 0)))
+            summary_rows = [
+                ("Kanten gesamt", str(total_edges)),
+                ("Text-Cluster-Kanten", str(cluster_edges)),
+                ("Sync-Burst-Kanten", str(burst_edges)),
+                ("Antwortketten-Kanten", str(reply_edges)),
+            ]
+            rows_html = "".join(
+                f'<div style="display:flex; justify-content:space-between; padding:0.24rem 0; border-bottom:1px solid rgba(148,163,184,0.09); font-size:0.80rem;">'
+                f'<span style="color:#94A3B8;">{html.escape(k)}</span>'
+                f'<span class="mono" style="color:#F8FAFC; font-weight:600;">{html.escape(v)}</span></div>'
+                for k, v in summary_rows
+            )
+            render_html(
+                f"""
+                <div class="bd-panel" style="padding: 0.72rem 1rem; margin-top: 0.65rem;">
+                    <div class="bd-kpi-label" style="margin-bottom: 0.35rem;">Koordinations-Kennzahlen</div>
+                    {rows_html}
+                </div>
+                """
+            )
+            with st.expander("Koordinations-Signale (Roh-JSON)", expanded=False):
+                st.json(coord_sig)
 
     # =======================================================================
-    # TAB 6: 🎯 Ziele & Watchlist (Manuelle Auswahl + Persistente Neon-Watchlist)
+    # WORKSPACE 5: SCANS, WATCHLIST & DATENBANK-RESET
     # =======================================================================
-    with tab6:
-        st.subheader("🎯 Manuelle Zielauswahl & Persistente Watchlist")
-        st.caption(
-            "Wähle YouTube-Kanäle (inkl. Video-Auswahl) oder X-Hashtags für Sofort-Scans aus "
-            "und verwalte deine dauerhafte Watchlist direkt in Neon PostgreSQL."
+    else:
+        render_header_bar(
+            title="Scans & Watchlist",
+            subtitle="YouTube-Kanäle oder X-Hashtags scannen, gespeicherte Watchlist steuern und Neon-Datenbank verwalten.",
+            context_pills=[
+                f"Watchlist: {len(watchlist_items)} ({active_wl_count} aktiv)",
+                f"Neon: {len(all_accounts)} Acc / {len(all_posts)} Posts",
+            ],
+        )
+
+        render_section_header(
+            "Neuer Scan — YouTube & X",
+            subtitle="Neue Ziele prüfen, sofort analysieren oder dauerhaft in der Watchlist hinterlegen (Duplikate werden automatisch per Upsert verhindert).",
+            badge="Dedupliziert",
         )
 
         col_yt, col_x = st.columns(2)
 
         with col_yt:
-            st.markdown("### 📺 YouTube-Kanal & Video-Auswahl")
-            yt_target_input = st.text_input(
-                "Kanal-Handle, Kanal-URL, Channel-ID oder Video-URL",
-                placeholder="z. B. @tagesschau, youtube.com/@RickAstleyYT, UC... oder Video-ID",
-                key="yt_target_input",
-            )
-            yt_c1, yt_c2 = st.columns(2)
-            with yt_c1:
-                yt_max_videos = int(
-                    st.number_input(
-                        "Max. Videos prüfen",
-                        min_value=1,
-                        max_value=15,
-                        value=5,
-                        step=1,
-                        key="yt_max_videos",
-                    )
+            with st.container(border=True):
+                st.markdown("#### YouTube-Kanal & Video-Auswahl")
+                yt_target_input = st.text_input(
+                    "Kanal-Handle, Kanal-URL, Channel-ID oder Video-URL",
+                    placeholder="z. B. @Kanalname, youtube.com/@Kanalname, UC... oder Video-ID",
+                    key="yt_target_input",
                 )
-            with yt_c2:
-                yt_max_comments = int(
-                    st.number_input(
-                        "Max. Kommentare / Video",
-                        min_value=10,
-                        max_value=200,
-                        value=100,
-                        step=10,
-                        key="yt_max_comments",
+                yt_c1, yt_c2 = st.columns(2)
+                with yt_c1:
+                    yt_max_videos = int(
+                        st.number_input("Max. Videos prüfen", min_value=1, max_value=15, value=5, step=1, key="yt_max_videos")
                     )
+                with yt_c2:
+                    yt_max_comments = int(
+                        st.number_input("Max. Kommentare / Video", min_value=10, max_value=200, value=100, step=10, key="yt_max_comments")
+                    )
+
+                yt_exclude_shorts = st.checkbox(
+                    "Shorts ausblenden (nur reguläre Videos > 3 Min.)",
+                    value=True,
+                    key="yt_exclude_shorts",
                 )
 
-            yt_exclude_shorts = st.checkbox(
-                "📱 Shorts ausblenden (nur reguläre Videos > 3 Min.)",
-                value=True,
-                key="yt_exclude_shorts",
-            )
+                yt_b1, yt_b2 = st.columns(2)
+                with yt_b1:
+                    check_yt_clicked = st.button("Kanal / Videos prüfen", width="stretch", type="primary")
+                with yt_b2:
+                    save_yt_watchlist = st.button("Zur Watchlist speichern", width="stretch", key="save_yt_wl")
 
-            yt_b1, yt_b2 = st.columns(2)
-            with yt_b1:
-                check_yt_clicked = st.button("🔎 Kanal/Videos prüfen", width="stretch", type="primary")
-            with yt_b2:
-                save_yt_watchlist = st.button("⭐ Kanal zur Watchlist speichern", width="stretch")
-
-            if check_yt_clicked:
-                if not yt_target_input.strip():
-                    st.warning("Bitte gib ein YouTube-Handle, eine Kanal-URL, Channel-ID oder Video-URL ein.")
-                else:
-                    try:
-                        with st.spinner("Löse YouTube-Ziel über YouTube Data API v3 auf..."):
-                            resolved = resolve_youtube_target(
-                                target=yt_target_input.strip(),
-                                max_videos=yt_max_videos,
-                                exclude_shorts=yt_exclude_shorts,
-                            )
-                        st.session_state["yt_resolved_videos"] = resolved
-                        st.session_state["yt_resolved_target"] = yt_target_input.strip()
-                        for v in resolved:
-                            st.session_state[f"yt_vid_cb_{v['video_id']}"] = True
-                        if not resolved:
-                            st.warning("Keine passenden Videos für dieses Ziel gefunden.")
-                    except Exception as exc:
-                        st.error(f"Auflösung fehlgeschlagen: {exc}")
-
-            if save_yt_watchlist:
-                raw_yt = yt_target_input.strip()
-                if not raw_yt:
-                    st.warning("Bitte gib zuerst einen YouTube-Kanal oder ein Ziel ein.")
-                else:
-                    try:
-                        parse_youtube_target(raw_yt)
-                        resolved_cache = st.session_state.get("yt_resolved_videos") or []
-                        display_label = (
-                            resolved_cache[0].get("channel_title")
-                            if resolved_cache and st.session_state.get("yt_resolved_target") == raw_yt
-                            else raw_yt
-                        )
-                        with DatabaseClient() as db:
-                            db.add_watchlist_item(
-                                platform="youtube",
-                                target_value=raw_yt,
-                                display_label=display_label or raw_yt,
-                                config={
-                                    "max_videos": yt_max_videos,
-                                    "max_items": yt_max_comments,
-                                    "exclude_shorts": yt_exclude_shorts,
-                                },
-                                is_active=True,
-                            )
-                        st.cache_data.clear()
-                        st.success(f"YouTube-Ziel `{raw_yt}` wurde zur Watchlist hinzugefügt.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Watchlist-Speicherung fehlgeschlagen: {exc}")
-
-            resolved_videos: list[dict[str, Any]] = st.session_state.get("yt_resolved_videos") or []
-            if resolved_videos:
-                channel_name = resolved_videos[0].get("channel_title") or st.session_state.get("yt_resolved_target")
-                st.markdown(f"**Gefundene Videos für `{channel_name}` ({len(resolved_videos)}):**")
-
-                sel_all_col, desel_all_col = st.columns(2)
-                with sel_all_col:
-                    if st.button("☑️ Alle auswählen", width="stretch", key="yt_select_all"):
-                        for v in resolved_videos:
-                            st.session_state[f"yt_vid_cb_{v['video_id']}"] = True
-                        st.rerun()
-                with desel_all_col:
-                    if st.button("⬜ Auswahl aufheben", width="stretch", key="yt_deselect_all"):
-                        for v in resolved_videos:
-                            st.session_state[f"yt_vid_cb_{v['video_id']}"] = False
-                        st.rerun()
-
-                selected_vids: list[dict[str, Any]] = []
-                for v in resolved_videos:
-                    vid = str(v["video_id"])
-                    pub_short = _format_dt_short(v.get("published_at"))
-                    kind_badge = "📱 Short" if v.get("is_short") else "🎬 Video"
-                    dur_txt = v.get("duration_label") or "-"
-                    cmt_cnt = v.get("comment_count")
-                    cmt_txt = f" · 💬 {cmt_cnt}" if cmt_cnt is not None else ""
-                    label = (
-                        f"{kind_badge} `{dur_txt}`{cmt_txt} · "
-                        f"{v.get('title') or vid} · `{pub_short}` (`{vid}`)"
-                    )
-                    if st.checkbox(label, value=True, key=f"yt_vid_cb_{vid}"):
-                        selected_vids.append(v)
-
-                if st.button(
-                    f"🚀 Ausgewählte Videos abrufen & analysieren ({len(selected_vids)})",
-                    type="primary",
-                    width="stretch",
-                    disabled=not selected_vids,
-                ):
-                    progress = st.progress(0.0, text="Starte YouTube-Scan...")
-                    logs: list[str] = []
-                    success_cnt = 0
-                    for idx, v in enumerate(selected_vids, start=1):
-                        vid = str(v["video_id"])
-                        progress.progress(
-                            (idx - 1) / len(selected_vids),
-                            text=f"Analysiere Video {idx}/{len(selected_vids)}: {vid}...",
-                        )
-                        ok, log_out = run_live_pipeline(
-                            platform="youtube",
-                            target=vid,
-                            max_items=yt_max_comments,
-                        )
-                        logs.append(f"=== YouTube {vid} ({'OK' if ok else 'FEHLER'}) ===\n{log_out}")
-                        if ok:
-                            success_cnt += 1
-                        progress.progress(idx / len(selected_vids))
-
-                    st.cache_data.clear()
-                    if success_cnt == len(selected_vids):
-                        st.success(f"{success_cnt}/{len(selected_vids)} Video(s) erfolgreich analysiert & in Neon gespeichert!")
+                if check_yt_clicked:
+                    if not yt_target_input.strip():
+                        st.warning("Bitte gib ein YouTube-Handle, eine Kanal-URL, Channel-ID oder Video-URL ein.")
                     else:
-                        st.warning(f"{success_cnt}/{len(selected_vids)} Video(s) erfolgreich analysiert.")
-                    with st.expander("Ausgabeprotokoll anzeigen"):
-                        st.code("\n\n".join(logs), language="text")
+                        try:
+                            with st.spinner("Löse YouTube-Ziel über YouTube Data API v3 auf..."):
+                                resolved = resolve_youtube_target(
+                                    target=yt_target_input.strip(),
+                                    max_videos=yt_max_videos,
+                                    exclude_shorts=yt_exclude_shorts,
+                                )
+                            st.session_state["yt_resolved_videos"] = resolved
+                            st.session_state["yt_resolved_target"] = yt_target_input.strip()
+                            for v in resolved:
+                                st.session_state[f"yt_vid_cb_{v['video_id']}"] = True
+                            if not resolved:
+                                st.warning("Keine passenden Videos für dieses Ziel gefunden.")
+                        except Exception as exc:
+                            st.error(f"Auflösung fehlgeschlagen: {exc}")
 
-        with col_x:
-            st.markdown("### 𝕏 X-Hashtag-Auswahl")
-            x_tags_input = st.text_input(
-                "Ein oder mehrere kommagetrennte Hashtags",
-                placeholder="z. B. #KI, #Wahl2026, #Bitcoin",
-                key="x_tags_input",
-            )
-            x_max_tweets = int(
-                st.number_input(
-                    "Max. Tweets pro Hashtag",
-                    min_value=10,
-                    max_value=200,
-                    value=50,
-                    step=10,
-                    key="x_max_tweets",
-                )
-            )
-
-            x_b1, x_b2 = st.columns(2)
-            with x_b1:
-                run_x_now = st.button("🚀 Sofort analysieren", width="stretch", type="primary")
-            with x_b2:
-                save_x_watchlist = st.button("⭐ Zur Watchlist hinzufügen", width="stretch")
-
-            if run_x_now:
-                tags = _parse_hashtag_list(x_tags_input)
-                if not tags:
-                    st.warning("Bitte gib mindestens einen gültigen Hashtag ein.")
-                else:
-                    progress = st.progress(0.0, text="Starte X-Hashtag-Analyse...")
-                    logs = []
-                    success_cnt = 0
-                    for idx, tag in enumerate(tags, start=1):
-                        progress.progress(
-                            (idx - 1) / len(tags),
-                            text=f"Analysiere #{tag} ({idx}/{len(tags)})...",
-                        )
-                        ok, log_out = run_live_pipeline(
-                            platform="x",
-                            target=tag,
-                            max_items=x_max_tweets,
-                        )
-                        logs.append(f"=== X #{tag} ({'OK' if ok else 'FEHLER'}) ===\n{log_out}")
-                        if ok:
-                            success_cnt += 1
-                        progress.progress(idx / len(tags))
-
-                    st.cache_data.clear()
-                    if success_cnt == len(tags):
-                        st.success(f"{success_cnt}/{len(tags)} Hashtag(s) erfolgreich analysiert & in Neon gespeichert!")
+                if save_yt_watchlist:
+                    raw_yt = yt_target_input.strip()
+                    if not raw_yt:
+                        st.warning("Bitte gib zuerst einen YouTube-Kanal oder ein Ziel ein.")
                     else:
-                        st.warning(f"{success_cnt}/{len(tags)} Hashtag(s) erfolgreich analysiert.")
-                    with st.expander("Ausgabeprotokoll anzeigen"):
-                        st.code("\n\n".join(logs), language="text")
-
-            if save_x_watchlist:
-                tags = _parse_hashtag_list(x_tags_input)
-                if not tags:
-                    st.warning("Bitte gib mindestens einen Hashtag ein.")
-                else:
-                    try:
-                        with DatabaseClient() as db:
-                            for tag in tags:
+                        try:
+                            parse_youtube_target(raw_yt)
+                            resolved_cache = st.session_state.get("yt_resolved_videos") or []
+                            clean_lbl, _ = _clean_watchlist_display("youtube", raw_yt)
+                            display_label = (
+                                resolved_cache[0].get("channel_title")
+                                if resolved_cache and st.session_state.get("yt_resolved_target") == raw_yt
+                                else clean_lbl
+                            )
+                            with DatabaseClient() as db:
                                 db.add_watchlist_item(
-                                    platform="x",
-                                    target_value=f"#{tag}",
-                                    display_label=f"#{tag}",
-                                    config={"max_items": x_max_tweets},
+                                    platform="youtube",
+                                    target_value=raw_yt,
+                                    display_label=display_label or clean_lbl,
+                                    config={
+                                        "max_videos": yt_max_videos,
+                                        "max_items": yt_max_comments,
+                                        "exclude_shorts": yt_exclude_shorts,
+                                    },
                                     is_active=True,
                                 )
-                        st.cache_data.clear()
-                        st.success(f"{len(tags)} Hashtag(s) zur Watchlist hinzugefügt.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Watchlist-Speicherung fehlgeschlagen: {exc}")
+                            st.cache_data.clear()
+                            st.success(f"YouTube-Ziel `{clean_lbl}` wurde zur Watchlist hinzugefügt.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Watchlist-Speicherung fehlgeschlagen: {exc}")
 
-        st.divider()
-        header_col, scan_col = st.columns([3, 2])
-        with header_col:
-            active_items = [w for w in watchlist_items if w.get("is_active")]
-            st.markdown(
-                f"### 📋 Gespeicherte Watchlist ({len(watchlist_items)} Einträge, {len(active_items)} aktiv)"
-            )
-        with scan_col:
+                resolved_videos: list[dict[str, Any]] = st.session_state.get("yt_resolved_videos") or []
+                if resolved_videos:
+                    ch_name = resolved_videos[0].get("channel_title") or st.session_state.get("yt_resolved_target")
+                    st.markdown(f"**Gefundene Videos für `{ch_name}` ({len(resolved_videos)}):**")
+
+                    s1, s2 = st.columns(2)
+                    with s1:
+                        if st.button("Alle auswählen", width="stretch", key="yt_select_all"):
+                            for v in resolved_videos:
+                                st.session_state[f"yt_vid_cb_{v['video_id']}"] = True
+                            st.rerun()
+                    with s2:
+                        if st.button("Auswahl aufheben", width="stretch", key="yt_deselect_all"):
+                            for v in resolved_videos:
+                                st.session_state[f"yt_vid_cb_{v['video_id']}"] = False
+                            st.rerun()
+
+                    selected_vids: list[dict[str, Any]] = []
+                    for v in resolved_videos:
+                        vid = str(v["video_id"])
+                        pub_short = _format_dt_short(v.get("published_at"), empty="-")
+                        kind_badge = "[Short]" if v.get("is_short") else "[Video]"
+                        dur_txt = v.get("duration_label") or "-"
+                        cmt_cnt = v.get("comment_count")
+                        cmt_txt = f" · {cmt_cnt} Komm." if cmt_cnt is not None else ""
+                        label = f"{kind_badge} `{dur_txt}`{cmt_txt} · {v.get('title') or vid} · `{pub_short}`"
+                        if st.checkbox(label, value=True, key=f"yt_vid_cb_{vid}"):
+                            selected_vids.append(v)
+
+                    if st.button(
+                        f"Ausgewählte Videos abrufen & analysieren ({len(selected_vids)})",
+                        type="primary",
+                        width="stretch",
+                        disabled=not selected_vids,
+                    ):
+                        progress = st.progress(0.0, text="Starte YouTube-Scan...")
+                        logs: list[str] = []
+                        success_cnt = 0
+                        for idx, v in enumerate(selected_vids, start=1):
+                            vid = str(v["video_id"])
+                            progress.progress((idx - 1) / len(selected_vids), text=f"Analysiere Video {idx}/{len(selected_vids)}: {vid}...")
+                            ok, log_out = run_live_pipeline(platform="youtube", target=vid, max_items=yt_max_comments)
+                            logs.append(f"=== YouTube {vid} ({'OK' if ok else 'FEHLER'}) ===\n{log_out}")
+                            if ok:
+                                success_cnt += 1
+                            progress.progress(idx / len(selected_vids))
+
+                        st.cache_data.clear()
+                        if success_cnt == len(selected_vids):
+                            st.success(f"{success_cnt}/{len(selected_vids)} Video(s) erfolgreich analysiert & in Neon gespeichert.")
+                        else:
+                            st.warning(f"{success_cnt}/{len(selected_vids)} Video(s) erfolgreich analysiert.")
+                        with st.expander("Ausgabeprotokoll anzeigen"):
+                            st.code("\n\n".join(logs), language="text")
+
+        with col_x:
+            with st.container(border=True):
+                st.markdown("#### X-Hashtag-Auswahl")
+                x_tags_input = st.text_input(
+                    "Ein oder mehrere kommagetrennte Hashtags",
+                    placeholder="z. B. #KI, #Wahl2026, #Bitcoin",
+                    key="x_tags_input",
+                )
+                x_max_tweets = int(
+                    st.number_input("Max. Tweets pro Hashtag", min_value=10, max_value=200, value=50, step=10, key="x_max_tweets")
+                )
+                # Vertical spacer matching the YouTube Shorts checkbox row so both primary buttons align evenly
+                st.markdown(
+                    "<div style='height: 36px; display:flex; align-items:center; font-size:0.78rem; color:#64748B;'>"
+                    "Automatischer Sample-Fallback aktiv, falls kein X Bearer Token gesetzt ist.</div>",
+                    unsafe_allow_html=True,
+                )
+
+                x_b1, x_b2 = st.columns(2)
+                with x_b1:
+                    run_x_now = st.button("Sofort analysieren", width="stretch", type="primary")
+                with x_b2:
+                    save_x_watchlist = st.button("Zur Watchlist hinzufügen", width="stretch", key="save_x_wl")
+
+                if run_x_now:
+                    tags = _parse_hashtag_list(x_tags_input)
+                    if not tags:
+                        st.warning("Bitte gib mindestens einen gültigen Hashtag ein.")
+                    else:
+                        progress = st.progress(0.0, text="Starte X-Hashtag-Analyse...")
+                        logs = []
+                        success_cnt = 0
+                        for idx, tag in enumerate(tags, start=1):
+                            progress.progress((idx - 1) / len(tags), text=f"Analysiere #{tag} ({idx}/{len(tags)})...")
+                            ok, log_out = run_live_pipeline(platform="x", target=tag, max_items=x_max_tweets)
+                            logs.append(f"=== X #{tag} ({'OK' if ok else 'FEHLER'}) ===\n{log_out}")
+                            if ok:
+                                success_cnt += 1
+                            progress.progress(idx / len(tags))
+
+                        st.cache_data.clear()
+                        if success_cnt == len(tags):
+                            st.success(f"{success_cnt}/{len(tags)} Hashtag(s) erfolgreich analysiert & in Neon gespeichert.")
+                        else:
+                            st.warning(f"{success_cnt}/{len(tags)} Hashtag(s) erfolgreich analysiert.")
+                        with st.expander("Ausgabeprotokoll anzeigen"):
+                            st.code("\n\n".join(logs), language="text")
+
+                if save_x_watchlist:
+                    tags = _parse_hashtag_list(x_tags_input)
+                    if not tags:
+                        st.warning("Bitte gib mindestens einen Hashtag ein.")
+                    else:
+                        try:
+                            with DatabaseClient() as db:
+                                for tag in tags:
+                                    db.add_watchlist_item(
+                                        platform="x",
+                                        target_value=f"#{tag}",
+                                        display_label=f"#{tag}",
+                                        config={"max_items": x_max_tweets},
+                                        is_active=True,
+                                    )
+                            st.cache_data.clear()
+                            st.success(f"{len(tags)} Hashtag(s) zur Watchlist hinzugefügt.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Watchlist-Speicherung fehlgeschlagen: {exc}")
+
+        # --- Gespeicherte Watchlist ---
+        active_items = [w for w in watchlist_items if w.get("is_active")]
+        render_section_header(
+            "Gespeicherte Watchlist",
+            subtitle="Dauerhaft gespeicherte YouTube-Kanäle und X-Hashtags für wiederkehrende oder gezielte Einzel-Scans.",
+            badge=f"{len(active_items)} aktiv / {len(watchlist_items)} gesamt",
+        )
+        wl_h1, wl_h2 = st.columns([3.5, 2.0])
+        with wl_h2:
             scan_all_clicked = st.button(
-                f"▶️ Alle aktiven Watchlist-Ziele jetzt scannen ({len(active_items)})",
+                f"Alle aktiven Ziele jetzt scannen ({len(active_items)})",
                 type="primary",
                 width="stretch",
                 disabled=not active_items,
@@ -1981,26 +2732,18 @@ def main() -> None:
             progress = st.progress(0.0, text="Starte Watchlist-Durchlauf...")
             scan_logs: list[str] = []
             ok_count = 0
-
             for idx, item in enumerate(active_items, start=1):
                 item_id = int(item["id"])
                 plat = str(item["platform"])
                 target_val = str(item["target_value"])
                 cfg = item.get("config") or {}
-                max_vids = int(cfg.get("max_videos", 3))
-                max_it = int(cfg.get("max_items", 100))
-                excl_shorts = bool(cfg.get("exclude_shorts", False))
-
-                progress.progress(
-                    (idx - 1) / len(active_items),
-                    text=f"Scanne {idx}/{len(active_items)}: [{plat}] {target_val}...",
-                )
+                progress.progress((idx - 1) / len(active_items), text=f"Scanne {idx}/{len(active_items)}: [{plat}] {target_val}...")
                 ok, log_out = run_live_pipeline(
                     platform=plat,
                     target=target_val,
-                    max_items=max_it,
-                    max_videos=max_vids,
-                    exclude_shorts=excl_shorts,
+                    max_items=int(cfg.get("max_items", 100)),
+                    max_videos=int(cfg.get("max_videos", 3)),
+                    exclude_shorts=bool(cfg.get("exclude_shorts", False)),
                 )
                 scan_logs.append(f"=== [{plat}] {target_val} ({'OK' if ok else 'FEHLER'}) ===\n{log_out}")
                 if ok:
@@ -2011,22 +2754,25 @@ def main() -> None:
 
             st.cache_data.clear()
             if ok_count == len(active_items):
-                st.success(f"Alle {ok_count} aktiven Watchlist-Ziele erfolgreich gescannt & in Neon aktualisiert!")
+                st.success(f"Alle {ok_count} aktiven Watchlist-Ziele erfolgreich gescannt.")
             else:
                 st.warning(f"{ok_count}/{len(active_items)} Watchlist-Ziele erfolgreich gescannt.")
             with st.expander("Watchlist-Scan-Protokoll anzeigen"):
                 st.code("\n\n".join(scan_logs), language="text")
 
         if not watchlist_items:
-            st.info("Die Watchlist in Neon ist noch leer. Füge oben einen YouTube-Kanal oder X-Hashtag hinzu.")
+            render_empty_state(
+                title="Watchlist ist leer",
+                subtitle="Füge oben einen YouTube-Kanal oder X-Hashtag zur dauerhaften Watchlist hinzu.",
+            )
         else:
-            h1, h2, h3, h4, h5, h6 = st.columns([1.1, 2.5, 2.0, 2.0, 1.3, 1.1])
+            h1, h2, h3, h4, h5, h6 = st.columns([0.9, 2.3, 2.0, 1.9, 1.35, 1.45])
             h1.markdown("**Plattform**")
-            h2.markdown("**Ziel / Label**")
+            h2.markdown("**Ziel**")
             h3.markdown("**Konfiguration**")
             h4.markdown("**Letzter Scan**")
             h5.markdown("**Status**")
-            h6.markdown("**Aktion**")
+            h6.markdown("**Aktionen**")
 
             for item in watchlist_items:
                 item_id = int(item["id"])
@@ -2040,25 +2786,151 @@ def main() -> None:
                         cfg_parts.append("Ohne Shorts")
                 cfg_parts.append(f"Max: {cfg.get('max_items', 100)}")
 
-                r1, r2, r3, r4, r5, r6 = st.columns([1.1, 2.5, 2.0, 2.0, 1.3, 1.1])
-                r1.write("📺 YouTube" if plat == "youtube" else "𝕏 X")
-                label_txt = item.get("display_label") or item.get("target_value")
-                r2.markdown(f"**{label_txt}**  \n`{item.get('target_value')}`")
-                r3.write(" · ".join(cfg_parts))
-                r4.write(_format_dt_short(item.get("last_scanned_at")))
+                clean_target_lbl, target_url = _clean_watchlist_display(
+                    plat, str(item.get("target_value") or ""), item.get("display_label")
+                )
 
-                toggle_label = "🟢 Aktiv" if is_active else "⚪ Inaktiv"
-                if r5.button(toggle_label, key=f"wl_toggle_{item_id}", width="stretch"):
+                r1, r2, r3, r4, r5, r6 = st.columns([0.9, 2.3, 2.0, 1.9, 1.35, 1.45])
+                with r1:
+                    render_html(render_platform_tag(plat))
+                with r2:
+                    if target_url and plat == "youtube":
+                        render_html(
+                            f'<a class="bd-ev-link mono" style="font-size:0.86rem;" href="{html.escape(target_url, quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(clean_target_lbl)} ↗</a>'
+                        )
+                    else:
+                        render_html(f'<span class="mono" style="font-weight:600; color:#F8FAFC;">{html.escape(clean_target_lbl)}</span>')
+                with r3:
+                    st.caption(" · ".join(cfg_parts))
+                with r4:
+                    scanned_val = item.get("last_scanned_at")
+                    if scanned_val:
+                        st.markdown(f"<span class='mono' style='font-size:0.80rem; color:#CBD5E1;'>{_format_dt_short(scanned_val)}</span>", unsafe_allow_html=True)
+                    else:
+                        render_html('<span class="bd-muted-ts">Noch nie</span>')
+                with r5:
+                    new_active = st.toggle(
+                        "Aktiv" if is_active else "Pausiert",
+                        value=is_active,
+                        key=f"wl_toggle_sw_{item_id}",
+                    )
+                    if new_active != is_active:
+                        with DatabaseClient() as db:
+                            db.toggle_watchlist_item(item_id, is_active=new_active)
+                        st.cache_data.clear()
+                        st.rerun()
+                with r6:
+                    a_run, a_del = st.columns([1.0, 1.35])
+                    with a_run:
+                        if st.button("▶", key=f"wl_scan_one_{item_id}", help=f"{clean_target_lbl} jetzt einzeln scannen", width="stretch"):
+                            with st.spinner(f"Scanne {clean_target_lbl}..."):
+                                ok, log_out = run_live_pipeline(
+                                    platform=plat,
+                                    target=str(item["target_value"]),
+                                    max_items=int(cfg.get("max_items", 100)),
+                                    max_videos=int(cfg.get("max_videos", 3)),
+                                    exclude_shorts=bool(cfg.get("exclude_shorts", False)),
+                                )
+                            if ok:
+                                with DatabaseClient() as db:
+                                    db.update_watchlist_last_scanned(item_id)
+                                st.cache_data.clear()
+                                st.success(f"`{clean_target_lbl}` erfolgreich gescannt.")
+                            else:
+                                st.error(f"Scan für `{clean_target_lbl}` fehlgeschlagen.")
+                            with st.expander("Scan-Protokoll"):
+                                st.code(log_out, language="text")
+                    with a_del:
+                        if st.button("🗑", key=f"wl_del_{item_id}", help=f"{clean_target_lbl} aus Watchlist löschen", width="stretch"):
+                            with DatabaseClient() as db:
+                                db.delete_watchlist_item(item_id)
+                            st.cache_data.clear()
+                            st.rerun()
+
+        # --- Danger Zone eingeklappt in Expander ---
+        st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
+        with st.expander("Danger Zone — Neon-Datenbank zurücksetzen", expanded=False):
+            render_html(
+                """
+                <div class="bd-danger-box">
+                    <div style="font-weight:700; color:#FCA5A5; font-size:0.95rem; margin-bottom:0.28rem;">
+                        Unwiderrufliche Bereinigung der Neon-Datenbank
+                    </div>
+                    <div style="font-size:0.83rem; color:#CBD5E1;">
+                        Gelöschte Analysedaten (Accounts, Posts, Kampagnen sowie lokale JSON-Dateien unter
+                        <code>data/raw/</code>) können nicht wiederhergestellt werden. Aktiviere zur Sicherheit zuerst die Bestätigung.
+                    </div>
+                </div>
+                """
+            )
+
+            confirm_clear = st.checkbox(
+                "Ja, Analysedaten unwiderruflich löschen",
+                value=False,
+                key="confirm_clear_db_checkbox",
+            )
+
+            d1, d2 = st.columns(2)
+            with d1:
+                if st.button(
+                    "Datenbank-Reset (Analysedaten leeren, Watchlist behalten)",
+                    width="stretch",
+                    disabled=not confirm_clear,
+                    key="btn_clear_analysis_keep_wl",
+                ):
                     with DatabaseClient() as db:
-                        db.toggle_watchlist_item(item_id)
+                        res = db.clear_analysis_data(keep_watchlist=True, clear_raw_files=True)
                     st.cache_data.clear()
+                    st.session_state.pop("yt_resolved_videos", None)
+                    st.success(
+                        f"Bereinigt: {res['accounts']} Accounts, {res['posts']} Posts, "
+                        f"{res['campaigns']} Kampagnen, {res['raw_files']} Rohdateien (Watchlist behalten)."
+                    )
                     st.rerun()
 
-                if r6.button("🗑️ Löschen", key=f"wl_del_{item_id}", width="stretch"):
+            with d2:
+                if st.button(
+                    "Kompletten Reset durchführen (inkl. Watchlist)",
+                    type="primary",
+                    width="stretch",
+                    disabled=not confirm_clear,
+                    key="btn_clear_all_incl_wl",
+                ):
                     with DatabaseClient() as db:
-                        db.delete_watchlist_item(item_id)
+                        res = db.clear_analysis_data(keep_watchlist=False, clear_raw_files=True)
                     st.cache_data.clear()
+                    st.session_state.pop("yt_resolved_videos", None)
+                    st.success(
+                        f"Kompletter Reset: {res['accounts']} Accounts, {res['posts']} Posts, "
+                        f"{res['campaigns']} Kampagnen, {res['watchlist']} Watchlist-Einträge gelöscht."
+                    )
                     st.rerun()
+
+            if context_labels:
+                t_col1, t_col2 = st.columns([3.5, 1.5])
+                with t_col1:
+                    del_ctx = st.selectbox(
+                        "Oder einzelnes Ziel (Video / Hashtag) gezielt entfernen",
+                        options=sorted(context_labels.keys()),
+                        format_func=lambda c: context_labels.get(c, c),
+                        key="delete_single_target_select",
+                    )
+                with t_col2:
+                    st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+                    if st.button(
+                        "Ausgewähltes Ziel löschen",
+                        width="stretch",
+                        disabled=not confirm_clear,
+                        key="btn_delete_single_target",
+                    ):
+                        with DatabaseClient() as db:
+                            res = db.delete_target_data(del_ctx, clear_raw_file=True)
+                        st.cache_data.clear()
+                        st.success(
+                            f"Ziel `{del_ctx}` entfernt ({res['posts']} Posts, {res['campaigns']} Kampagnen, "
+                            f"{res['accounts']} verwaiste Accounts)."
+                        )
+                        st.rerun()
 
 
 if __name__ == "__main__":

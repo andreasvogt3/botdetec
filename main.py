@@ -144,6 +144,8 @@ def _load_and_normalize_exports(
                 ch = channels.get(cid) or {}
                 handle = raw_comment.get("author_display_name") or ch.get("customUrl") or ch.get("title")
                 if account_id not in accounts:
+                    from ui.geo import normalize_country_code
+
                     accounts[account_id] = {
                         "account_id": account_id,
                         "platform": "youtube",
@@ -161,7 +163,7 @@ def _load_and_normalize_exports(
                         "bot_type": "Unauffällig",
                         "indicators": {},
                         "profile_metadata": {
-                            "country": ch.get("country"),
+                            "country": normalize_country_code(ch.get("country")),
                             "customUrl": ch.get("customUrl"),
                             "viewCount": ch.get("viewCount"),
                             "description": ch.get("description"),
@@ -220,6 +222,8 @@ def _load_and_normalize_exports(
                 handle = f"@{clean_username}"
 
                 if account_id not in accounts:
+                    from ui.geo import normalize_country_code
+
                     accounts[account_id] = {
                         "account_id": account_id,
                         "platform": "x",
@@ -237,6 +241,8 @@ def _load_and_normalize_exports(
                         "bot_type": "Unauffällig",
                         "indicators": {},
                         "profile_metadata": {
+                            "country": normalize_country_code(user.get("country"), user.get("location")),
+                            "location": user.get("location"),
                             "description": user.get("description"),
                             "profile_image_url": user.get("profile_image_url"),
                             "verified": bool(user.get("verified", False)),
