@@ -133,12 +133,14 @@ def _discover_json_files(input_path: Path) -> list[Path]:
     return sorted(p for p in input_path.glob("*.json") if p.is_file())
 
 
-def _parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
-    """Parse ISO-8601 string into UTC datetime."""
+def _parse_iso_dt(value: Any) -> Optional[datetime]:
+    """Parse ISO-8601 string or datetime into UTC datetime."""
     if not value:
         return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
     try:
-        text = value.strip()
+        text = str(value).strip()
         if text.endswith("Z"):
             text = text[:-1] + "+00:00"
         dt = datetime.fromisoformat(text)
@@ -597,15 +599,40 @@ def _render_analysis_report(
     console.print(camp_table)
 
 
+def _build_nlp_summary_by_account(
+    posts_by_account: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Build lightweight per-account NLP summaries for ML feature extraction."""
+    out: dict[str, dict[str, Any]] = {}
+    for aid, acc_posts in posts_by_account.items():
+        nlp_list = [p.get("nlp_metrics") or {} for p in acc_posts]
+        out[aid] = {
+            "max_hashtag_hijacking_score": max(
+                (float(m.get("hashtag_hijacking_score") or 0.0) for m in nlp_list),
+                default=0.0,
+            ),
+            "max_cluster_account_count": max(
+                (int(m.get("cluster_account_count") or 0) for m in nlp_list),
+                default=0,
+            ),
+            "max_narrative_account_count": max(
+                (int(m.get("narrative_account_count") or 0) for m in nlp_list),
+                default=0,
+            ),
+        }
+    return out
+
+
 def run_analyze_files(
     json_files: Sequence[Path],
     platform_filter: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Run NLP, behavioral analysis, scoring, NetworkX profiling, and Neon upsert on given files."""
+    """Run NLP (incl. narrative clusters), behavior/entropy/co-activity, ML calibration, NetworkX & Neon upsert."""
     # Lazy import heavy ML modules only when analysis actually runs
     from analyzers import (
         BehaviorFeatureExtractor,
         BotScorer,
+        MLBotCalibrator,
         NLPFeatureExtractor,
         NetworkProfiler,
     )
@@ -624,8 +651,18 @@ def run_analyze_files(
         console.print("[yellow]Keine Posts zum Analysieren gefunden.[/yellow]")
         return {"accounts": 0, "posts": 0, "campaigns": 0}
 
+    # Fetch longitudinal history & human analyst labels from Neon for cross-target & Active-Learning calibration
+    historical_activity: list[dict[str, Any]] = []
+    human_labels: dict[str, dict[str, Any]] = {}
+    neon_accounts_map: dict[str, dict[str, Any]] = {}
+    with DatabaseClient() as db:
+        historical_activity = db.list_post_activity_summary(platform=platform_filter)
+        human_labels = db.list_account_labels()
+        if human_labels:
+            neon_accounts_map = {str(a["account_id"]): a for a in db.list_accounts(platform=platform_filter)}
+
     console.print(
-        "[bold cyan]2/5[/bold cyan] Berechne lokale NLP-Embeddings (paraphrase-multilingual-MiniLM-L12-v2) & DBSCAN-Cluster..."
+        "[bold cyan]2/5[/bold cyan] Berechne lokale NLP-Embeddings (MiniLM), DBSCAN- & Narrativ-Cluster..."
     )
     nlp_extractor = NLPFeatureExtractor()
     nlp_by_post = nlp_extractor.analyze_posts(posts)
@@ -635,45 +672,87 @@ def run_analyze_files(
         post["cluster_id"] = metrics.get("cluster_id")
         post["nlp_metrics"] = metrics
 
-    console.print("[bold cyan]3/5[/bold cyan] Berechne Verhaltens- & Zeit-Burst-Features...")
+    console.print("[bold cyan]3/5[/bold cyan] Berechne Verhalten, Entropie/Schlafphasen & Ko-Aktivität...")
     behavior_extractor = BehaviorFeatureExtractor()
     account_behavior, post_behavior = behavior_extractor.analyze_dataset(
         accounts=accounts,
         posts=posts,
         nlp_by_post=nlp_by_post,
         reference_time=ref_time,
+        historical_activity=historical_activity,
     )
     for post in posts:
         pid = str(post["post_id"])
         post["behavior_metrics"] = post_behavior.get(pid) or {}
 
-    console.print("[bold cyan]4/5[/bold cyan] Berechne Bot-Scores (inkl. False-Positive-Schutz) & NetworkX-Kampagnen...")
+    console.print(
+        "[bold cyan]4/5[/bold cyan] Berechne Bot-Scores, IsolationForest-Anomalien, Active-Learning & Kampagnen..."
+    )
     posts_by_account: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for post in posts:
         posts_by_account[str(post["account_id"])].append(post)
+
+    nlp_summary_by_acc = _build_nlp_summary_by_account(posts_by_account)
+    calibrator = MLBotCalibrator()
+    anomalies_by_acc = calibrator.compute_unsupervised_anomalies(
+        accounts=accounts,
+        behavior_by_account=account_behavior,
+        nlp_summary_by_account=nlp_summary_by_acc,
+    )
+
+    # Combine current batch with stored Neon accounts so human labels across all scans train the calibrator
+    combined_for_al: dict[str, Mapping[str, Any]] = {**neon_accounts_map, **accounts}
+    al_result = calibrator.calibrate_with_human_labels(
+        accounts=combined_for_al,
+        human_labels=human_labels,
+        behavior_by_account=account_behavior,
+        nlp_summary_by_account=nlp_summary_by_acc,
+    )
+    al_preds = al_result.get("predictions") or {}
 
     scorer = BotScorer()
     for aid, acc in accounts.items():
         acc_beh = account_behavior.get(aid) or {}
         acc["account_age_days"] = acc_beh.get("account_age_days")
         acc_posts_nlp = [p["nlp_metrics"] for p in posts_by_account.get(aid, [])]
+        pred = al_preds.get(aid) or {}
+        cal_payload = {
+            "active": bool(al_result.get("active")),
+            "blend_weight": al_result.get("blend_weight", 0.0),
+            "bot_labels": al_result.get("bot_labels", 0),
+            "human_labels": al_result.get("human_labels", 0),
+            "ml_bot_probability": pred.get("ml_bot_probability"),
+            "top_ml_factors": pred.get("top_ml_factors", []),
+        }
         scored = scorer.score_account(
             platform=str(acc["platform"]),
             account_behavior=acc_beh,
             account_posts_nlp=acc_posts_nlp,
+            ml_anomaly=anomalies_by_acc.get(aid),
+            ml_calibration=cal_payload,
         )
         acc["bot_score"] = scored["bot_score"]
         acc["bot_type"] = scored["bot_type"]
         acc["indicators"] = scored["indicators"]
 
+    # Include Neon accounts in cross-target campaign profiling when historical activity links them
+    campaign_accounts: dict[str, Mapping[str, Any]] = {**neon_accounts_map, **accounts}
     profiler = NetworkProfiler()
-    campaigns = profiler.detect_campaigns(accounts=accounts, posts=posts)
+    campaigns = profiler.detect_campaigns(
+        accounts=campaign_accounts,
+        posts=posts,
+        historical_activity=historical_activity,
+    )
+    affected_platforms = sorted({str(a["platform"]) for a in accounts.values()})
+    contexts_to_replace = list(
+        dict.fromkeys([*target_contexts, *(f"cross_target:{p}" for p in affected_platforms)])
+    )
 
     console.print("[bold cyan]5/5[/bold cyan] Speichere Ergebnisse per Batch-Upsert in Neon PostgreSQL...")
     with DatabaseClient() as db:
         db.upsert_accounts(list(accounts.values()))
         db.upsert_posts(posts)
-        db.replace_campaigns(campaigns, target_contexts=target_contexts)
+        db.replace_campaigns(campaigns, target_contexts=contexts_to_replace)
         db_counts = db.get_table_counts()
 
     console.print()
@@ -689,6 +768,128 @@ def run_analyze_files(
         "accounts": len(accounts),
         "posts": len(posts),
         "campaigns": len(campaigns),
+    }
+
+
+def run_recalibrate(platform_filter: Optional[str] = None) -> dict[str, Any]:
+    """Recalibrate all accounts & campaigns directly in Neon (entropy, co-activity, IsolationForest, Active Learning).
+
+    Does NOT load PyTorch/MiniLM — reuses persisted ``posts.nlp_metrics`` so recalibration finishes in seconds.
+    """
+    from analyzers.behavior_features import BehaviorFeatureExtractor
+    from analyzers.ml_calibrator import MLBotCalibrator
+    from analyzers.network_profiler import NetworkProfiler
+    from analyzers.scorer import BotScorer
+
+    console = _make_safe_console(width=120)
+    console.print("[bold cyan]1/4[/bold cyan] Lade Bestand (Accounts, Posts & Analyst-Labels) aus Neon...")
+    with DatabaseClient() as db:
+        raw_accounts = db.list_accounts(platform=platform_filter)
+        raw_posts = db.list_posts(platform=platform_filter)
+        human_labels = db.list_account_labels()
+
+    if not raw_accounts or not raw_posts:
+        console.print("[yellow]Keine Accounts/Posts in Neon zur Rekalibrierung vorhanden.[/yellow]")
+        return {"accounts": 0, "campaigns": 0, "active_learning": False}
+
+    accounts: dict[str, dict[str, Any]] = {str(a["account_id"]): dict(a) for a in raw_accounts}
+    posts: list[dict[str, Any]] = [dict(p) for p in raw_posts]
+    nlp_by_post: dict[str, dict[str, Any]] = {
+        str(p["post_id"]): dict(p.get("nlp_metrics") or {}) for p in posts
+    }
+
+    # Derive reference time from latest post timestamp
+    ts_list = [_parse_iso_dt(str(p["published_at"])) for p in posts if p.get("published_at")]
+    ts_valid = [t for t in ts_list if t is not None]
+    ref_time = max(ts_valid) if ts_valid else datetime.now(timezone.utc)
+
+    console.print(
+        f"[bold cyan]2/4[/bold cyan] Berechne Entropie, 24h-Schlafphasen & Ko-Aktivität über {len(accounts)} Accounts / {len(posts)} Posts..."
+    )
+    behavior_extractor = BehaviorFeatureExtractor()
+    account_behavior, post_behavior = behavior_extractor.analyze_dataset(
+        accounts=accounts,
+        posts=posts,
+        nlp_by_post=nlp_by_post,
+        reference_time=ref_time,
+    )
+    for post in posts:
+        post["behavior_metrics"] = post_behavior.get(str(post["post_id"])) or {}
+
+    posts_by_account: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for post in posts:
+        posts_by_account[str(post["account_id"])].append(post)
+
+    console.print("[bold cyan]3/4[/bold cyan] Starte IsolationForest-Anomalie-Scan & Active-Learning-Kalibrierung...")
+    nlp_summary_by_acc = _build_nlp_summary_by_account(posts_by_account)
+    calibrator = MLBotCalibrator()
+    anomalies_by_acc = calibrator.compute_unsupervised_anomalies(
+        accounts=accounts,
+        behavior_by_account=account_behavior,
+        nlp_summary_by_account=nlp_summary_by_acc,
+    )
+    al_result = calibrator.calibrate_with_human_labels(
+        accounts=accounts,
+        human_labels=human_labels,
+        behavior_by_account=account_behavior,
+        nlp_summary_by_account=nlp_summary_by_acc,
+    )
+    al_preds = al_result.get("predictions") or {}
+
+    scorer = BotScorer()
+    for aid, acc in accounts.items():
+        acc_beh = account_behavior.get(aid) or {}
+        if acc_beh.get("account_age_days") is not None:
+            acc["account_age_days"] = acc_beh["account_age_days"]
+        acc_posts_nlp = [p.get("nlp_metrics") or {} for p in posts_by_account.get(aid, [])]
+        pred = al_preds.get(aid) or {}
+        cal_payload = {
+            "active": bool(al_result.get("active")),
+            "blend_weight": al_result.get("blend_weight", 0.0),
+            "bot_labels": al_result.get("bot_labels", 0),
+            "human_labels": al_result.get("human_labels", 0),
+            "ml_bot_probability": pred.get("ml_bot_probability"),
+            "top_ml_factors": pred.get("top_ml_factors", []),
+        }
+        scored = scorer.score_account(
+            platform=str(acc["platform"]),
+            account_behavior=acc_beh,
+            account_posts_nlp=acc_posts_nlp,
+            ml_anomaly=anomalies_by_acc.get(aid),
+            ml_calibration=cal_payload,
+        )
+        acc["bot_score"] = scored["bot_score"]
+        acc["bot_type"] = scored["bot_type"]
+        acc["indicators"] = scored["indicators"]
+
+    profiler = NetworkProfiler()
+    campaigns = profiler.detect_campaigns(accounts=accounts, posts=posts)
+    all_contexts = sorted(
+        {str(p["target_context"]) for p in posts if p.get("target_context")}
+        | {f"cross_target:{a['platform']}" for a in accounts.values()}
+    )
+
+    console.print("[bold cyan]4/4[/bold cyan] Schreibe kalibrierte Scores & Kampagnen nach Neon...")
+    with DatabaseClient() as db:
+        db.upsert_accounts(list(accounts.values()))
+        db.upsert_posts(posts)
+        db.replace_campaigns(campaigns, target_contexts=all_contexts)
+
+    anom_cnt = sum(1 for v in anomalies_by_acc.values() if v.get("is_ml_anomaly"))
+    al_state = (
+        f"AKTIV (Gewicht {al_result['blend_weight']:.0%}, {al_result['bot_labels']} Bot / {al_result['human_labels']} Mensch)"
+        if al_result.get("active")
+        else f"wartet auf Labels ({al_result['bot_labels']}/{al_result['min_per_class']} Bot, {al_result['human_labels']}/{al_result['min_per_class']} Mensch)"
+    )
+    console.print(
+        f"[bold green]Rekalibrierung abgeschlossen:[/bold green] {len(accounts)} Accounts, "
+        f"{len(campaigns)} Kampagnen, {anom_cnt} IsolationForest-Ausreißer, Active Learning: {al_state}."
+    )
+    return {
+        "accounts": len(accounts),
+        "campaigns": len(campaigns),
+        "anomalies": anom_cnt,
+        "active_learning": bool(al_result.get("active")),
     }
 
 
@@ -1049,6 +1250,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional single target context to delete (e.g. video:dQw4w9WgXcQ, hashtag:KI, channel:UC...).",
     )
 
+    recal_parser = subparsers.add_parser(
+        "recalibrate",
+        help="Recalibrate Neon accounts & campaigns (entropy, co-activity, IsolationForest, Active Learning).",
+    )
+    recal_parser.add_argument(
+        "--platform",
+        choices=("youtube", "x", "reddit"),
+        default=None,
+        help="Optional platform filter for recalibration.",
+    )
+
     return parser
 
 
@@ -1105,6 +1317,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         run_analyze(input_path=args.input_path, platform_filter=args.platform)
     elif args.command == "scan-watchlist":
         run_scan_watchlist(platform_filter=args.platform)
+    elif args.command == "recalibrate":
+        run_recalibrate(platform_filter=args.platform)
     elif args.command == "clear-db":
         run_clear_db(
             confirmed=args.yes,

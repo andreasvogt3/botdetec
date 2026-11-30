@@ -120,13 +120,24 @@ CREATE INDEX IF NOT EXISTS idx_campaigns_patient_zero
 CREATE INDEX IF NOT EXISTS idx_watchlist_platform_active
     ON watchlist (platform, is_active);
 
+CREATE TABLE IF NOT EXISTS account_labels (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE,
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x', 'reddit')),
+    label TEXT NOT NULL CHECK (label IN ('bot', 'human')),
+    notes TEXT,
+    labeled_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_labels_label
+    ON account_labels (label);
+
 -- Idempotent constraint migration for existing databases (adds 'reddit')
 DO $$
 DECLARE
     tbl TEXT;
     con TEXT;
 BEGIN
-    FOREACH tbl IN ARRAY ARRAY['accounts', 'posts', 'campaigns', 'watchlist']
+    FOREACH tbl IN ARRAY ARRAY['accounts', 'posts', 'campaigns', 'watchlist', 'account_labels']
     LOOP
         FOR con IN
             SELECT c.conname
@@ -145,4 +156,5 @@ BEGIN
         );
     END LOOP;
 END $$;
+
 

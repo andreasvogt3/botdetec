@@ -767,12 +767,90 @@ class DatabaseClient:
 
         return deleted
 
+    def set_account_label(
+        self,
+        account_id: str,
+        platform: str,
+        label: str,
+        notes: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Store or update a human analyst verification label ('bot' or 'human')."""
+        clean_label = label.strip().lower()
+        if clean_label not in ("bot", "human"):
+            raise ValueError(f"Ungültiges Label '{label}'. Erlaubt: 'bot' oder 'human'.")
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    INSERT INTO account_labels (account_id, platform, label, notes, labeled_at)
+                    VALUES (%s, %s, %s, %s, NOW())
+                    ON CONFLICT (account_id) DO UPDATE SET
+                        platform = EXCLUDED.platform,
+                        label = EXCLUDED.label,
+                        notes = EXCLUDED.notes,
+                        labeled_at = NOW()
+                    RETURNING account_id, platform, label, notes, labeled_at;
+                    """,
+                    (account_id, platform, clean_label, notes),
+                )
+                return dict(cur.fetchone())
+
+    def delete_account_label(self, account_id: str) -> bool:
+        """Remove a manual analyst label for an account."""
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM account_labels WHERE account_id = %s;",
+                    (account_id,),
+                )
+                return cur.rowcount > 0
+
+    def list_account_labels(self) -> dict[str, dict[str, Any]]:
+        """Return all analyst verification labels keyed by account_id."""
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT account_id, platform, label, notes, labeled_at
+                    FROM account_labels
+                    ORDER BY labeled_at DESC;
+                    """
+                )
+                return {str(row["account_id"]): dict(row) for row in cur.fetchall()}
+
+    def list_post_activity_summary(
+        self,
+        platform: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Return lightweight longitudinal post metadata for entropy and cross-target co-activity."""
+        where_sql = "WHERE platform = %s" if platform else ""
+        params = (platform,) if platform else ()
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    f"""
+                    SELECT
+                        post_id,
+                        account_id,
+                        platform,
+                        target_context,
+                        published_at,
+                        raw_metadata->>'source_channel_id' AS source_channel_id,
+                        raw_metadata->>'subreddit' AS subreddit,
+                        raw_metadata->>'post_id' AS reddit_post_id
+                    FROM posts
+                    {where_sql};
+                    """,
+                    params,
+                )
+                return [dict(row) for row in cur.fetchall()]
+
     def get_table_counts(self) -> dict[str, int]:
-        """Return row counts for accounts, posts, campaigns, and watchlist."""
+        """Return row counts for accounts, posts, campaigns, watchlist, and account_labels."""
         with self.get_connection() as conn:
             with conn.cursor() as cur:
                 counts: dict[str, int] = {}
-                for table in ("accounts", "posts", "campaigns", "watchlist"):
+                for table in ("accounts", "posts", "campaigns", "watchlist", "account_labels"):
                     cur.execute(f"SELECT COUNT(*) FROM {table};")
                     counts[table] = int(cur.fetchone()[0])
                 return counts

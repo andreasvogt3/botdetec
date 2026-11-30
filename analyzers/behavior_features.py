@@ -1,10 +1,12 @@
-"""Behavioral feature extraction for YouTube and X accounts and posts."""
+"""Behavioral, temporal-entropy, and cross-target co-activity feature extraction."""
 
 from __future__ import annotations
 
+import itertools
+import math
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import urlparse
@@ -66,12 +68,14 @@ _SCAM_CTA_PATTERNS = [
 _ZERO_WIDTH_OBFUSCATION_RE = re.compile(r"(?<=\w)[\u200b\u200c\ufeff\u2060]+(?=\w)", re.UNICODE)
 
 
-def parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
-    """Parse an ISO-8601 timestamp string into a timezone-aware UTC datetime."""
+def parse_iso_datetime(value: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string or datetime into a timezone-aware UTC datetime."""
     if not value:
         return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
     try:
-        normalized = value.strip()
+        normalized = str(value).strip()
         if normalized.endswith("Z"):
             normalized = normalized[:-1] + "+00:00"
         dt = datetime.fromisoformat(normalized)
@@ -211,21 +215,78 @@ class BehaviorFeatureExtractor:
 
     def extract_temporal_features(
         self,
-        timestamps: Sequence[str],
+        timestamps: Sequence[Any],
     ) -> dict[str, Any]:
-        """Compute inter-arrival timing stats for a sequence of ISO-8601 timestamps."""
-        parsed = sorted(dt for dt in (parse_iso_datetime(ts) for ts in timestamps) if dt)
-        if len(parsed) < 2:
+        """Compute inter-arrival cadence (CV), hourly Shannon entropy, and circular 24h sleep gap."""
+        parsed = sorted(
+            dt
+            for dt in (
+                ts if isinstance(ts, datetime) else parse_iso_datetime(str(ts) if ts else None)
+                for ts in timestamps
+            )
+            if dt is not None
+        )
+        # Ensure timezone-aware UTC
+        parsed = [
+            dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+            for dt in parsed
+        ]
+        n = len(parsed)
+        if n == 0:
             return {
-                "event_count": len(parsed),
+                "event_count": 0,
                 "min_gap_seconds": None,
                 "median_gap_seconds": None,
                 "span_seconds": 0.0,
+                "inter_arrival_cv": None,
+                "regular_posting_cadence": False,
+                "active_hours_count": 0,
+                "hourly_entropy": None,
+                "max_sleep_gap_hours": None,
+                "no_sleep_window_24h": False,
             }
 
-        gaps = [
-            (parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, len(parsed))
-        ]
+        hour_counts = Counter(dt.hour for dt in parsed)
+        active_hours = sorted(hour_counts.keys())
+        active_hours_count = len(active_hours)
+
+        # Circular longest contiguous inactive gap across 24 UTC hours
+        inactive_mask = [h not in hour_counts for h in range(24)]
+        if all(not x for x in inactive_mask):
+            max_sleep_gap = 0
+        else:
+            doubled = inactive_mask + inactive_mask
+            best_run = 0
+            cur_run = 0
+            for flag in doubled:
+                if flag:
+                    cur_run += 1
+                    best_run = max(best_run, cur_run)
+                else:
+                    cur_run = 0
+            max_sleep_gap = min(24, best_run)
+
+        hourly_entropy: Optional[float] = None
+        if n >= 4:
+            probs = [cnt / n for cnt in hour_counts.values()]
+            raw_h = -sum(p * math.log2(p) for p in probs if p > 0)
+            hourly_entropy = round(raw_h / math.log2(24), 4)
+
+        if n < 2:
+            return {
+                "event_count": n,
+                "min_gap_seconds": None,
+                "median_gap_seconds": None,
+                "span_seconds": 0.0,
+                "inter_arrival_cv": None,
+                "regular_posting_cadence": False,
+                "active_hours_count": active_hours_count,
+                "hourly_entropy": hourly_entropy,
+                "max_sleep_gap_hours": max_sleep_gap,
+                "no_sleep_window_24h": False,
+            }
+
+        gaps = [(parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, n)]
         gaps_sorted = sorted(gaps)
         mid = len(gaps_sorted) // 2
         median_gap = (
@@ -233,11 +294,40 @@ class BehaviorFeatureExtractor:
             if len(gaps_sorted) % 2 == 1
             else (gaps_sorted[mid - 1] + gaps_sorted[mid]) / 2.0
         )
+        span_seconds = (parsed[-1] - parsed[0]).total_seconds()
+
+        pos_gaps = [g for g in gaps if g > 0]
+        inter_arrival_cv: Optional[float] = None
+        if len(pos_gaps) >= 3:
+            mean_g = sum(pos_gaps) / len(pos_gaps)
+            if mean_g > 0:
+                var_g = sum((g - mean_g) ** 2 for g in pos_gaps) / len(pos_gaps)
+                inter_arrival_cv = round(math.sqrt(var_g) / mean_g, 4)
+
+        regular_cadence = bool(
+            n >= 4
+            and inter_arrival_cv is not None
+            and inter_arrival_cv <= 0.18
+            and 10.0 <= median_gap <= 86400.0
+        )
+        no_sleep_24h = bool(
+            n >= 12
+            and span_seconds >= 18.0 * 3600.0
+            and active_hours_count >= 20
+            and max_sleep_gap <= 2
+        )
+
         return {
-            "event_count": len(parsed),
+            "event_count": n,
             "min_gap_seconds": round(min(gaps), 2),
             "median_gap_seconds": round(median_gap, 2),
-            "span_seconds": round((parsed[-1] - parsed[0]).total_seconds(), 2),
+            "span_seconds": round(span_seconds, 2),
+            "inter_arrival_cv": inter_arrival_cv,
+            "regular_posting_cadence": regular_cadence,
+            "active_hours_count": active_hours_count,
+            "hourly_entropy": hourly_entropy,
+            "max_sleep_gap_hours": max_sleep_gap,
+            "no_sleep_window_24h": no_sleep_24h,
         }
 
     def extract_account_features(
@@ -342,8 +432,15 @@ class BehaviorFeatureExtractor:
         posts: Sequence[Mapping[str, Any]],
         nlp_by_post: Mapping[str, Mapping[str, Any]],
         reference_time: Optional[datetime] = None,
+        historical_activity: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-        """Compute behavioral features for all accounts and posts, including burst detection.
+        """Compute behavioral, temporal-entropy, and cross-target co-activity features.
+
+        Args:
+            historical_activity: Optional lightweight longitudinal post rows from Neon
+                (``account_id``, ``platform``, ``target_context``, ``published_at``,
+                ``source_channel_id``) used to detect 24/7 sleep-gap anomalies and
+                cross-target co-activity across previous scans.
 
         Returns:
             Tuple of ``(account_behavior_map, post_behavior_map)``.
@@ -448,6 +545,25 @@ class BehaviorFeatureExtractor:
                         for r in suspicious_replies:
                             post_features[str(r["post_id"])]["in_scam_reply_chain"] = True
 
+        # 4. Cross-target co-activity (combining current batch + optional Neon historical activity)
+        coactivity_by_account, _ = self.compute_cross_target_coactivity(
+            posts=posts,
+            historical_activity=historical_activity,
+        )
+
+        # Build longitudinal timestamp pool per account (batch + Neon history, deduplicated by post_id)
+        ts_by_account: dict[str, dict[str, Any]] = defaultdict(dict)
+        for row in historical_activity or ():
+            aid = str(row.get("account_id") or "")
+            pid = str(row.get("post_id") or "")
+            if aid in account_features and row.get("published_at"):
+                ts_by_account[aid][pid or f"h_{len(ts_by_account[aid])}"] = row["published_at"]
+        for p in posts:
+            aid = str(p.get("account_id") or "")
+            pid = str(p.get("post_id") or "")
+            if aid in account_features and p.get("published_at"):
+                ts_by_account[aid][pid or f"p_{len(ts_by_account[aid])}"] = p["published_at"]
+
         # Aggregate post-level behavioral flags back to each account
         posts_by_account: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for p in posts:
@@ -456,12 +572,21 @@ class BehaviorFeatureExtractor:
         for aid, acc_feat in account_features.items():
             acc_posts = posts_by_account.get(aid, [])
             acc_post_feats = [post_features[str(p["post_id"])] for p in acc_posts]
-            acc_timestamps = [
-                str(p["published_at"]) for p in acc_posts if p.get("published_at")
-            ]
+            acc_timestamps = list(ts_by_account.get(aid, {}).values())
+            temporal_stats = self.extract_temporal_features(acc_timestamps)
+            coact = coactivity_by_account.get(aid) or {}
 
             acc_feat["post_count_in_dataset"] = len(acc_posts)
-            acc_feat["temporal_stats"] = self.extract_temporal_features(acc_timestamps)
+            acc_feat["temporal_stats"] = temporal_stats
+            acc_feat["regular_posting_cadence"] = bool(temporal_stats.get("regular_posting_cadence"))
+            acc_feat["no_sleep_window_24h"] = bool(temporal_stats.get("no_sleep_window_24h"))
+            acc_feat["hourly_entropy"] = temporal_stats.get("hourly_entropy")
+            acc_feat["max_sleep_gap_hours"] = temporal_stats.get("max_sleep_gap_hours")
+            acc_feat["inter_arrival_cv"] = temporal_stats.get("inter_arrival_cv")
+            acc_feat["in_cross_target_coactivity"] = bool(coact.get("in_cross_target_coactivity"))
+            acc_feat["coactivity_peer_count"] = int(coact.get("peer_count") or 0)
+            acc_feat["coactivity_shared_targets"] = int(coact.get("max_shared_targets") or 0)
+            acc_feat["coactivity_sync_targets"] = int(coact.get("max_sync_targets") or 0)
             acc_feat["has_suspicious_url"] = any(f["has_suspicious_url"] for f in acc_post_feats)
             acc_feat["has_scam_cta"] = any(f["has_scam_cta"] for f in acc_post_feats)
             acc_feat["has_unicode_obfuscation"] = any(
@@ -480,3 +605,151 @@ class BehaviorFeatureExtractor:
             )
 
         return account_features, post_features
+
+    @staticmethod
+    def compute_cross_target_coactivity(
+        posts: Sequence[Mapping[str, Any]],
+        historical_activity: Optional[Sequence[Mapping[str, Any]]] = None,
+        sync_window_seconds: float = 300.0,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, list[tuple[str, str, dict[str, Any]]]]]:
+        """Detect pairs of accounts co-occurring across multiple distinct targets (videos/subreddits/hashtags).
+
+        Uses false-positive guards so loyal subscribers or debaters commenting on a single
+        YouTube channel are not falsely flagged (YouTube requires >= 2 distinct channels, or
+        >= 3 tightly synchronized videos within <= 120s).
+
+        Returns:
+            Tuple of ``(per_account_summary, edges_by_platform)``.
+        """
+        # Deduplicate records by post_id across historical + current posts
+        merged_by_pid: dict[str, dict[str, Any]] = {}
+        for idx, row in enumerate(historical_activity or ()):
+            pid = str(row.get("post_id") or f"hist_{idx}")
+            merged_by_pid[pid] = {
+                "account_id": str(row.get("account_id") or ""),
+                "platform": str(row.get("platform") or ""),
+                "target_context": str(row.get("target_context") or ""),
+                "published_at": row.get("published_at"),
+                "source_channel_id": row.get("source_channel_id"),
+            }
+        for idx, p in enumerate(posts):
+            pid = str(p.get("post_id") or f"cur_{idx}")
+            meta = p.get("raw_metadata") or {}
+            merged_by_pid[pid] = {
+                "account_id": str(p.get("account_id") or ""),
+                "platform": str(p.get("platform") or ""),
+                "target_context": str(p.get("target_context") or ""),
+                "published_at": p.get("published_at"),
+                "source_channel_id": meta.get("source_channel_id") or p.get("source_channel_id"),
+            }
+
+        # Group by platform -> target_context -> account_id -> list[datetime]
+        by_plat_target: dict[str, dict[str, dict[str, list[datetime]]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(list))
+        )
+        ctx_channel: dict[str, str] = {}
+
+        for rec in merged_by_pid.values():
+            aid = rec["account_id"]
+            plat = rec["platform"]
+            ctx = rec["target_context"]
+            if not aid or not plat or not ctx:
+                continue
+            if rec.get("source_channel_id"):
+                ctx_channel[ctx] = str(rec["source_channel_id"])
+            raw_ts = rec.get("published_at")
+            dt = parse_iso_datetime(raw_ts)
+            if dt is not None:
+                by_plat_target[plat][ctx][aid].append(dt)
+            else:
+                # Ensure account presence in target even if timestamp missing
+                by_plat_target[plat][ctx].setdefault(aid, [])
+
+        per_account: dict[str, dict[str, Any]] = {}
+        edges_by_platform: dict[str, list[tuple[str, str, dict[str, Any]]]] = defaultdict(list)
+
+        for plat, targets_map in by_plat_target.items():
+            # Build inverted index: account -> set of targets (only keep accounts appearing in >= 2 targets)
+            acc_targets: dict[str, set[str]] = defaultdict(set)
+            for ctx, acc_map in targets_map.items():
+                for aid in acc_map:
+                    acc_targets[aid].add(ctx)
+
+            multi_target_accs = {aid for aid, ctxs in acc_targets.items() if len(ctxs) >= 2}
+            if len(multi_target_accs) < 2:
+                continue
+
+            # Collect candidate pairs sharing >= 2 targets
+            pair_shared: dict[tuple[str, str], set[str]] = defaultdict(set)
+            for ctx, acc_map in targets_map.items():
+                eligible = sorted(aid for aid in acc_map if aid in multi_target_accs)
+                # Guard against O(N^2) blowup on massive single targets
+                if len(eligible) > 400:
+                    eligible = eligible[:400]
+                for u, v in itertools.combinations(eligible, 2):
+                    pair_shared[(u, v)].add(ctx)
+
+            peer_sets: dict[str, set[str]] = defaultdict(set)
+            max_shared_map: dict[str, int] = defaultdict(int)
+            max_sync_map: dict[str, int] = defaultdict(int)
+
+            for (u, v), shared_ctxs in pair_shared.items():
+                if len(shared_ctxs) < 2:
+                    continue
+
+                # Count how many shared targets had synchronized posts (<= sync_window_seconds / <= 120s tight)
+                sync_targets = 0
+                tight_sync_targets = 0
+                for ctx in shared_ctxs:
+                    dts_u = targets_map[ctx].get(u) or []
+                    dts_v = targets_map[ctx].get(v) or []
+                    if dts_u and dts_v:
+                        min_gap = min(
+                            abs((du - dv).total_seconds()) for du in dts_u for dv in dts_v
+                        )
+                        if min_gap <= sync_window_seconds:
+                            sync_targets += 1
+                        if min_gap <= 120.0:
+                            tight_sync_targets += 1
+
+                distinct_channels = {ctx_channel[c] for c in shared_ctxs if c in ctx_channel}
+
+                is_coordinated = False
+                if plat == "youtube":
+                    # Strict single-channel FP guard: require >= 2 distinct channels OR >= 3 tight-sync (<=120s) videos
+                    if len(distinct_channels) >= 2 and len(shared_ctxs) >= 2:
+                        is_coordinated = True
+                    elif tight_sync_targets >= 3:
+                        is_coordinated = True
+                else:
+                    if sync_targets >= 2 or len(shared_ctxs) >= 3:
+                        is_coordinated = True
+
+                if not is_coordinated:
+                    continue
+
+                edge_meta = {
+                    "shared_targets": sorted(shared_ctxs),
+                    "shared_target_count": len(shared_ctxs),
+                    "sync_target_count": sync_targets,
+                    "distinct_channel_count": len(distinct_channels),
+                }
+                edges_by_platform[plat].append((u, v, edge_meta))
+                peer_sets[u].add(v)
+                peer_sets[v].add(u)
+                max_shared_map[u] = max(max_shared_map[u], len(shared_ctxs))
+                max_shared_map[v] = max(max_shared_map[v], len(shared_ctxs))
+                max_sync_map[u] = max(max_sync_map[u], sync_targets)
+                max_sync_map[v] = max(max_sync_map[v], sync_targets)
+
+            for aid, peers in peer_sets.items():
+                per_account[aid] = {
+                    "in_cross_target_coactivity": bool(
+                        len(peers) >= 2 or max_sync_map[aid] >= 2
+                    ),
+                    "peer_count": len(peers),
+                    "max_shared_targets": max_shared_map[aid],
+                    "max_sync_targets": max_sync_map[aid],
+                }
+
+        return per_account, dict(edges_by_platform)

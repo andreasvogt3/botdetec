@@ -95,6 +95,11 @@ SIGNAL_LABELS: dict[str, str] = {
     "reddit_sleeper_account": "Reddit Sleeper-Account (alt, kaum Karma)",
     "reddit_auto_handle": "Auto-generiertes Reddit-Handle",
     "reddit_reply_chain": "Reddit-Antwortkette",
+    "narrative_cluster_coordination": "Semantisches Narrativ-Cluster (LLM)",
+    "cross_target_coactivity": "Zielübergreifende Ko-Aktivität",
+    "regular_posting_cadence": "Maschinelle Posting-Taktung (Entropie)",
+    "no_sleep_window_24h": "24/7-Aktivität ohne Schlafpause",
+    "ml_anomaly_outlier": "ML-Anomalie-Ausreißer (IsolationForest)",
 }
 
 
@@ -215,6 +220,10 @@ def _format_campaign_label(
         clean_ctx = f"RD · r/{ctx.split(':', 1)[1]}"
     elif ctx.startswith("reddit_post:"):
         clean_ctx = f"RD · Thread {ctx.split(':', 1)[1]}"
+    elif ctx.startswith("cross_target:"):
+        ct_plat = ctx.split(":", 1)[1] or plat
+        plat_tag = {"youtube": "YT", "x": "X", "reddit": "RD"}.get(ct_plat, ct_plat.upper() or "?")
+        clean_ctx = f"{plat_tag} · Zielübergreifend"
     else:
         plat_tag = {"youtube": "YT", "x": "X", "reddit": "RD"}.get(plat, plat.upper() or "?")
         clean_ctx = f"{plat_tag} · {ctx or cid}"
@@ -333,7 +342,7 @@ def _is_post_suspicious(
     ):
         return True
 
-    if post.get("cluster_id") and acc_score >= 30.0:
+    if (post.get("cluster_id") or nlp.get("narrative_cluster_id")) and acc_score >= 30.0:
         return True
 
     return False
@@ -356,6 +365,9 @@ def _build_post_suspicion_chips(
     if post.get("cluster_id"):
         short_cluster = str(post["cluster_id"]).split(":")[-1]
         parts.append(f"Spintax-Cluster {short_cluster}")
+    elif nlp.get("narrative_cluster_id"):
+        n_acc = int(nlp.get("narrative_account_count") or 0)
+        parts.append(f"Narrativ-Cluster ({n_acc} Acc)")
     hijack = float(nlp.get("hashtag_hijacking_score") or 0.0)
     if hijack >= 0.45:
         parts.append(f"Hashtag-Hijacking {hijack:.2f}")
@@ -366,6 +378,13 @@ def _build_post_suspicion_chips(
         parts.append("Unicode-Obfuskation")
     if beh.get("in_scam_reply_chain"):
         parts.append("Scam-Antwortkette")
+    if acc_beh.get("in_cross_target_coactivity"):
+        co_p = int(acc_beh.get("coactivity_peer_count") or 0)
+        parts.append(f"Ko-Aktivität ({co_p} Peers)")
+    if acc_beh.get("regular_posting_cadence"):
+        parts.append("Bot-Taktung")
+    if acc_beh.get("no_sleep_window_24h"):
+        parts.append("24/7 ohne Schlaf")
 
     age = acc.get("account_age_days")
     if age is not None and float(age) < 14.0:
@@ -419,6 +438,13 @@ def load_watchlist_items() -> list[dict[str, Any]]:
     """Load all saved watchlist entries from Neon PostgreSQL."""
     with DatabaseClient() as db:
         return db.list_watchlist_items()
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def load_account_labels() -> dict[str, dict[str, Any]]:
+    """Load all analyst verification labels ('bot'/'human') from Neon PostgreSQL."""
+    with DatabaseClient() as db:
+        return db.list_account_labels()
 
 
 # ---------------------------------------------------------------------------
@@ -740,13 +766,31 @@ def build_campaign_network_figure(
             graph.add_edge(u, v, signals={signal})
 
     by_cluster: dict[str, set[str]] = defaultdict(set)
+    by_narrative: dict[str, set[str]] = defaultdict(set)
     for post in campaign_posts:
         cid = post.get("cluster_id")
         if cid:
             by_cluster[str(cid)].add(str(post["account_id"]))
+        nid = (post.get("nlp_metrics") or {}).get("narrative_cluster_id")
+        if nid:
+            by_narrative[str(nid)].add(str(post["account_id"]))
     for members in by_cluster.values():
         for u, v in itertools.combinations(sorted(members), 2):
             add_edge(u, v, "shared_text_cluster")
+    for members in by_narrative.values():
+        if len(members) >= 3:
+            for u, v in itertools.combinations(sorted(members), 2):
+                add_edge(u, v, "narrative_cluster")
+
+    if str(campaign.get("target_context") or "").startswith("cross_target:"):
+        targets_by_acc: dict[str, set[str]] = defaultdict(set)
+        for post in campaign_posts:
+            tctx = str(post.get("target_context") or "")
+            if tctx:
+                targets_by_acc[str(post["account_id"])].add(tctx)
+        for u, v in itertools.combinations(sorted(member_ids), 2):
+            if len(targets_by_acc.get(u, set()) & targets_by_acc.get(v, set())) >= 2:
+                add_edge(u, v, "cross_target_coactivity")
 
     timed = []
     for post in campaign_posts:
@@ -796,6 +840,8 @@ def build_campaign_network_figure(
     filter_to_signal: dict[str, Optional[str]] = {
         "Alle": None,
         "Text-Cluster": "shared_text_cluster",
+        "Narrativ-Cluster": "narrative_cluster",
+        "Ko-Aktivität": "cross_target_coactivity",
         "Sync-Burst": "sync_burst",
         "YouTube-Antwortkette": "youtube_reply_chain",
         "Reddit-Antwortkette": "reddit_reply_chain",
@@ -808,6 +854,8 @@ def build_campaign_network_figure(
     # Slight perpendicular offset when dual signals share the exact same edge (e.g. density 1.00)
     sig_offset_map = {
         "shared_text_cluster": -0.018,
+        "narrative_cluster": -0.028,
+        "cross_target_coactivity": 0.028,
         "sync_burst": 0.018,
         "youtube_reply_chain": 0.0,
         "reddit_reply_chain": 0.0,
@@ -1152,6 +1200,7 @@ def _render_account_dossier(
     acc: Mapping[str, Any],
     account_posts: Sequence[Mapping[str, Any]],
     context_labels: Mapping[str, str],
+    account_labels: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> None:
     """Render the Explainable AI Account Dossier (used inline in Master-Detail view)."""
     aid = str(acc["account_id"])
@@ -1159,10 +1208,18 @@ def _render_account_dossier(
     signals = ind.get("signals") or []
     reasons = ind.get("reasons") or []
     nlp_summary = ind.get("nlp_summary") or {}
+    beh_summary = ind.get("behavior_summary") or {}
+    ml_meta = ind.get("ml_calibrator") or {}
     profile_meta = acc.get("profile_metadata") or {}
     score = float(acc.get("bot_score") or 0.0)
     plat = str(acc.get("platform") or "")
     handle_str = str(acc.get("handle") or aid)
+    labels_map = account_labels or {}
+    current_label_row = labels_map.get(aid)
+    current_label = str(current_label_row.get("label") or "").lower() if current_label_row else ""
+    total_bot_labels = sum(1 for v in labels_map.values() if str(v.get("label") or "").lower() == "bot")
+    total_human_labels = sum(1 for v in labels_map.values() if str(v.get("label") or "").lower() == "human")
+
     iso2, _, country_name = extract_account_country(acc)
     if iso2:
         country_badge = f'<span class="bd-geo-badge">{html.escape(f"{country_name} ({iso2})")}</span>'
@@ -1174,6 +1231,13 @@ def _render_account_dossier(
         )
     else:
         country_badge = '<span class="bd-geo-badge">Land: Unbekannt</span>'
+
+    if current_label == "bot":
+        analyst_pill = '<span class="bd-sev bd-sev-crit">ANALYST: BOT</span>'
+    elif current_label == "human":
+        analyst_pill = '<span class="bd-sev bd-sev-safe">ANALYST: MENSCH</span>'
+    else:
+        analyst_pill = ""
 
     profile_url: Optional[str] = None
     if plat == "reddit":
@@ -1216,6 +1280,7 @@ def _render_account_dossier(
                         </span>
                         {display_name_html}
                         {country_badge}
+                        {analyst_pill}
                     </div>
                     <div class="mono" style="font-size:0.75rem; color:#94A3B8; margin-top:0.28rem;">
                         ID: {html.escape(aid)} · Aktiv seit: {html.escape(created_fmt)}{profile_link_html}
@@ -1272,6 +1337,128 @@ def _render_account_dossier(
             *extra_kpis,
         ]
     )
+
+    # --- Compact ML, Entropy & Co-Activity Telemetry Strip ---
+    anom_score = ml_meta.get("anomaly_score")
+    anom_val = f"{float(anom_score):.1f} / 100" if anom_score is not None else "Noch nicht kalibriert"
+    anom_color = PALETTE["critical"] if ml_meta.get("is_anomaly") else ("#E2E8F0" if anom_score is not None else "#64748B")
+    anom_sub = (
+        f"Ausreißer (Kohorte: {int(ml_meta.get('cohort_size') or 0)})"
+        if ml_meta.get("is_anomaly")
+        else (f"Unauffällig (Kohorte: {int(ml_meta.get('cohort_size') or 0)})" if anom_score is not None else "Unter «Scans & Watchlist» kalibrierbar")
+    )
+
+    if ml_meta.get("active_learning_active") and ml_meta.get("ml_bot_probability") is not None:
+        al_prob = float(ml_meta["ml_bot_probability"])
+        al_weight = float(ml_meta.get("blend_weight") or 0.0)
+        al_val = f"{al_prob:.1f}% Bot"
+        al_color = risk_color(al_prob)
+        top_factors = ml_meta.get("top_ml_factors") or []
+        fac_txt = ", ".join(
+            f"{f.get('label')} ({float(f.get('contribution') or 0):+.2f})" for f in top_factors[:2]
+        )
+        al_sub = f"Gewicht {al_weight:.0%}" + (f" · {fac_txt}" if fac_txt else "")
+    else:
+        al_val = f"{total_bot_labels}/6 Bot · {total_human_labels}/6 Mensch"
+        al_color = "#94A3B8"
+        al_sub = "Active Learning startet ab 6 Bot & 6 Mensch"
+
+    h_ent = beh_summary.get("hourly_entropy")
+    sleep_h = beh_summary.get("max_sleep_gap_hours")
+    ent_val = f"{float(h_ent):.2f}" if h_ent is not None else "-"
+    sleep_val = f"{int(sleep_h)}h" if sleep_h is not None else "-"
+    ent_color = PALETTE["critical"] if beh_summary.get("no_sleep_window_24h") else "#E2E8F0"
+    ent_sub = "24/7-Anomalie!" if beh_summary.get("no_sleep_window_24h") else "Stunden-Entropie & längste Pause"
+
+    co_peers = int(beh_summary.get("coactivity_peer_count") or 0)
+    co_targets = int(beh_summary.get("coactivity_shared_targets") or 0)
+    cv_val = beh_summary.get("inter_arrival_cv")
+    co_val = f"{co_peers} Peers ({co_targets} Ziele)" if co_peers > 0 else "Keine"
+    co_color = PALETTE["warning"] if (beh_summary.get("in_cross_target_coactivity") or beh_summary.get("regular_posting_cadence")) else "#E2E8F0"
+    co_sub = (
+        f"Taktung CV: {float(cv_val):.2f}" + (" (Bot-Takt!)" if beh_summary.get("regular_posting_cadence") else "")
+        if cv_val is not None
+        else "Zielübergreifende Ko-Aktivität"
+    )
+
+    render_html(
+        f"""
+        <div class="bd-panel" style="padding: 0.72rem 1rem; margin-bottom: 0.75rem;">
+            <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem;">
+                <div>
+                    <div class="bd-mini-k">IsolationForest Anomalie</div>
+                    <div class="mono" style="font-size:0.92rem; font-weight:700; color:{anom_color}; margin-top:0.15rem;">{html.escape(anom_val)}</div>
+                    <div style="font-size:0.72rem; color:#94A3B8;">{html.escape(anom_sub)}</div>
+                </div>
+                <div>
+                    <div class="bd-mini-k">Active Learning (ML)</div>
+                    <div class="mono" style="font-size:0.92rem; font-weight:700; color:{al_color}; margin-top:0.15rem;">{html.escape(al_val)}</div>
+                    <div style="font-size:0.72rem; color:#94A3B8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="{html.escape(al_sub)}">{html.escape(al_sub)}</div>
+                </div>
+                <div>
+                    <div class="bd-mini-k">Entropie / Schlafpause</div>
+                    <div class="mono" style="font-size:0.92rem; font-weight:700; color:{ent_color}; margin-top:0.15rem;">{html.escape(ent_val)} / {html.escape(sleep_val)}</div>
+                    <div style="font-size:0.72rem; color:#94A3B8;">{html.escape(ent_sub)}</div>
+                </div>
+                <div>
+                    <div class="bd-mini-k">Ko-Aktivität / Taktung</div>
+                    <div class="mono" style="font-size:0.92rem; font-weight:700; color:{co_color}; margin-top:0.15rem;">{html.escape(co_val)}</div>
+                    <div style="font-size:0.72rem; color:#94A3B8;">{html.escape(co_sub)}</div>
+                </div>
+            </div>
+        </div>
+        """
+    )
+
+    # --- Human-in-the-Loop Analyst Verification Bar ---
+    with st.container(border=True):
+        fb_info, fb_bot, fb_hum, fb_clr = st.columns([2.7, 1.25, 1.25, 1.1])
+        with fb_info:
+            if current_label:
+                lbl_ts = _format_dt_short((current_label_row or {}).get("labeled_at"), empty="-")
+                lbl_word = "BOT" if current_label == "bot" else "MENSCH"
+                st.markdown(
+                    f"**Human-in-the-Loop Bewertung:** Aktuell als **{lbl_word}** verifiziert (`{lbl_ts}`) · "
+                    f"Bestand: `{total_bot_labels}` Bot / `{total_human_labels}` Mensch"
+                )
+            else:
+                st.markdown(
+                    f"**Human-in-the-Loop Bewertung:** Noch unbewertet · "
+                    f"Bestand: `{total_bot_labels}/6` Bot · `{total_human_labels}/6` Mensch für Active Learning"
+                )
+        with fb_bot:
+            if st.button(
+                "Als Bot bestätigen",
+                key=f"lbl_bot_{aid}",
+                type="primary" if current_label != "bot" else "secondary",
+                width="stretch",
+            ):
+                with DatabaseClient() as db:
+                    db.set_account_label(account_id=aid, platform=plat, label="bot")
+                st.cache_data.clear()
+                st.rerun()
+        with fb_hum:
+            if st.button(
+                "Als Mensch markieren",
+                key=f"lbl_hum_{aid}",
+                type="secondary",
+                width="stretch",
+            ):
+                with DatabaseClient() as db:
+                    db.set_account_label(account_id=aid, platform=plat, label="human")
+                st.cache_data.clear()
+                st.rerun()
+        with fb_clr:
+            if st.button(
+                "Label entfernen",
+                key=f"lbl_del_{aid}",
+                disabled=not bool(current_label),
+                width="stretch",
+            ):
+                with DatabaseClient() as db:
+                    db.delete_account_label(account_id=aid)
+                st.cache_data.clear()
+                st.rerun()
 
     col_xai, col_24h = st.columns([3, 2])
     with col_xai:
@@ -1428,6 +1615,7 @@ def main() -> None:
         all_posts = load_all_posts()
         all_campaigns = load_all_campaigns()
         watchlist_items = load_watchlist_items()
+        account_labels = load_account_labels()
     except Exception as exc:
         st.error(
             f"Verbindung zur Neon-Datenbank fehlgeschlagen: {exc}\n\n"
@@ -1640,19 +1828,21 @@ def main() -> None:
         p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids
     ]
 
-    filtered_campaigns = [
-        camp
-        for camp in all_campaigns
-        if (platform_choice == "Alle" or camp.get("platform") == platform_choice)
-        and (
-            selected_yt_channel == "Alle Kanäle"
-            or str(camp.get("target_context")) in channel_to_contexts.get(selected_yt_channel, set())
-        )
-        and (
-            selected_context == "Alle Videos / Posts / Hashtags"
-            or str(camp.get("target_context")) == selected_context
-        )
-    ]
+    def _campaign_matches_scope(camp: Mapping[str, Any]) -> bool:
+        if platform_choice != "Alle" and camp.get("platform") != platform_choice:
+            return False
+        ctx = str(camp.get("target_context") or "")
+        shared = set((camp.get("coordination_signals") or {}).get("shared_targets") or ())
+        if selected_yt_channel != "Alle Kanäle":
+            ch_ctxs = channel_to_contexts.get(selected_yt_channel, set())
+            if ctx not in ch_ctxs and not (shared & ch_ctxs):
+                return False
+        if selected_context != "Alle Videos / Posts / Hashtags":
+            if ctx != selected_context and selected_context not in shared:
+                return False
+        return True
+
+    filtered_campaigns = [camp for camp in all_campaigns if _campaign_matches_scope(camp)]
 
     filtered_df = build_accounts_dataframe(
         filtered_accounts,
@@ -2395,6 +2585,7 @@ def main() -> None:
                     acc=accounts_by_id[chosen_dossier_aid],
                     account_posts=posts_by_account_all.get(chosen_dossier_aid, []),
                     context_labels=context_labels,
+                    account_labels=account_labels,
                 )
 
         # --- MODE B: Verdächtige Kommentare & Posts (Evidence Cards + Table) ---
@@ -2538,9 +2729,14 @@ def main() -> None:
             coord_sig = selected_camp.get("coordination_signals") or {}
             burst_s = coord_sig.get("burst_span_seconds")
             ctx = str(selected_camp.get("target_context") or "")
+            camp_plat = str(selected_camp.get("platform") or "")
             avg_camp_score = float(selected_camp.get("avg_bot_score") or 0.0)
             density_val = float(coord_sig.get("graph_density") or 0.0)
-            clean_ctx = re.sub(r"\s*\([A-Za-z0-9_-]{11}\)\s*$", "", context_labels.get(ctx, ctx)).strip()
+            if ctx.startswith("cross_target:"):
+                shared_t_list = coord_sig.get("shared_targets") or []
+                clean_ctx = f"Zielübergreifend ({camp_plat.upper()}) · {len(shared_t_list)} geteilte Ziele"
+            else:
+                clean_ctx = re.sub(r"\s*\([A-Za-z0-9_-]{11}\)\s*$", "", context_labels.get(ctx, ctx)).strip()
 
             render_html(
                 f"""
@@ -2589,13 +2785,26 @@ def main() -> None:
         with right_col:
             member_id_set = {str(aid) for aid in (selected_camp.get("account_ids") or [])}
             camp_ctx = str(selected_camp.get("target_context") or "")
-            camp_posts = [
-                p
-                for p in all_posts
-                if str(p["account_id"]) in member_id_set and str(p.get("target_context")) == camp_ctx
-            ]
+            is_cross_target = camp_ctx.startswith("cross_target:")
+            if is_cross_target:
+                camp_posts = [
+                    p
+                    for p in all_posts
+                    if str(p["account_id"]) in member_id_set and str(p.get("platform")) == camp_plat
+                ]
+            else:
+                camp_posts = [
+                    p
+                    for p in all_posts
+                    if str(p["account_id"]) in member_id_set and str(p.get("target_context")) == camp_ctx
+                ]
+
+            stored_edge_types = coord_sig.get("edge_type_counts") or coord_sig.get("edge_counts") or {}
             edge_filter_opts = ["Alle", "Text-Cluster", "Sync-Burst"]
-            camp_plat = str(selected_camp.get("platform") or "")
+            if is_cross_target or stored_edge_types.get("narrative_cluster"):
+                edge_filter_opts.append("Narrativ-Cluster")
+            if is_cross_target or stored_edge_types.get("cross_target_coactivity"):
+                edge_filter_opts.append("Ko-Aktivität")
             if camp_plat == "youtube":
                 edge_filter_opts.append("YouTube-Antwortkette")
             elif camp_plat == "reddit":
@@ -2634,11 +2843,15 @@ def main() -> None:
             edge_breakdown = coord_sig.get("edge_type_counts") or edge_counts or {}
             total_edges = int(coord_sig.get("edge_count") or sum(edge_counts.values()))
             cluster_edges = int(edge_breakdown.get("shared_text_cluster", edge_counts.get("shared_text_cluster", 0)))
+            narr_edges = int(edge_breakdown.get("narrative_cluster", edge_counts.get("narrative_cluster", 0)))
+            coact_edges = int(edge_breakdown.get("cross_target_coactivity", edge_counts.get("cross_target_coactivity", 0)))
             burst_edges = int(edge_breakdown.get("sync_burst", edge_counts.get("sync_burst", 0)))
             reply_edges = int(edge_breakdown.get("youtube_reply_chain", edge_counts.get("youtube_reply_chain", 0))) + int(edge_breakdown.get("reddit_reply_chain", edge_counts.get("reddit_reply_chain", 0)))
             summary_rows = [
                 ("Kanten gesamt", str(total_edges)),
                 ("Text-Cluster-Kanten", str(cluster_edges)),
+                ("Narrativ-Cluster-Kanten", str(narr_edges)),
+                ("Ko-Aktivitäts-Kanten", str(coact_edges)),
                 ("Sync-Burst-Kanten", str(burst_edges)),
                 ("Antwortketten-Kanten", str(reply_edges)),
             ]
@@ -2673,7 +2886,7 @@ def main() -> None:
         )
 
         render_section_header(
-            "Neuer Scan — YouTube & X",
+            "Neuer Scan — YouTube, X & Reddit",
             subtitle="Neue Ziele prüfen, sofort analysieren oder dauerhaft in der Watchlist hinterlegen (Duplikate werden automatisch per Upsert verhindert).",
             badge="Dedupliziert",
         )
@@ -3095,6 +3308,76 @@ def main() -> None:
                                 db.delete_watchlist_item(item_id)
                             st.cache_data.clear()
                             st.rerun()
+
+        # --- ML-Kalibrierung & Active Learning ---
+        n_bot_lbl = sum(1 for v in account_labels.values() if str(v.get("label") or "").lower() == "bot")
+        n_hum_lbl = sum(1 for v in account_labels.values() if str(v.get("label") or "").lower() == "human")
+        al_ready = n_bot_lbl >= 6 and n_hum_lbl >= 6
+        calibrated_cnt = sum(
+            1
+            for a in all_accounts
+            if ((a.get("indicators") or {}).get("ml_calibrator") or {}).get("anomaly_score") is not None
+        )
+        anomaly_cnt = sum(
+            1
+            for a in all_accounts
+            if ((a.get("indicators") or {}).get("ml_calibrator") or {}).get("is_anomaly")
+        )
+        render_section_header(
+            "ML-Kalibrierung & Active Learning",
+            subtitle="Rekalibriert Entropie, 24h-Schlafphasen, zielübergreifende Ko-Aktivität, IsolationForest-Anomalien und Active-Learning-Gewichte direkt über den Neon-Bestand (ohne MiniLM-Neuladen).",
+            badge="Active Learning AKTIV" if al_ready else f"Labels: {n_bot_lbl}/6 Bot · {n_hum_lbl}/6 Mensch",
+        )
+        with st.container(border=True):
+            mc1, mc2, mc3 = st.columns([2.4, 1.5, 2.0])
+            with mc1:
+                status_pill = (
+                    '<span class="bd-sev bd-sev-safe">ACTIVE LEARNING AKTIV</span>'
+                    if al_ready
+                    else '<span class="bd-sev bd-sev-warn">SAMMELT LABELS (AB 6/6)</span>'
+                )
+                render_html(
+                    f"""
+                    <div style="display:flex; flex-direction:column; gap:0.3rem;">
+                        <div>{status_pill}</div>
+                        <div style="font-size:0.82rem; color:#CBD5E1;">
+                            Verifizierte Analyst-Labels: <b>{n_bot_lbl} Bot</b> · <b>{n_hum_lbl} Mensch</b><br>
+                            IsolationForest kalibriert: <b>{calibrated_cnt}/{len(all_accounts)}</b> Accounts ({anomaly_cnt} Ausreißer)
+                        </div>
+                        <div style="font-size:0.75rem; color:#94A3B8;">
+                            Bewerte Accounts im Bereich <i>Ermittlung → Dossier</i> als Bot oder Mensch und starte anschließend die Rekalibrierung.
+                        </div>
+                    </div>
+                    """
+                )
+            with mc2:
+                recal_plat = st.selectbox(
+                    "Plattform-Umfang",
+                    options=["Alle Plattformen", "youtube", "x", "reddit"],
+                    index=0,
+                    key="ml_recal_platform",
+                )
+            with mc3:
+                st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "Neon-Bestand neu kalibrieren",
+                    type="primary",
+                    width="stretch",
+                    disabled=not bool(all_accounts),
+                    key="btn_run_recalibrate",
+                ):
+                    cli_args = ["recalibrate"]
+                    if recal_plat != "Alle Plattformen":
+                        cli_args.extend(["--platform", recal_plat])
+                    with st.spinner("Kalibriere Entropie, Ko-Aktivität, IsolationForest & Active Learning in Neon..."):
+                        ok_rec, log_rec = _run_cli(cli_args)
+                    st.cache_data.clear()
+                    if ok_rec:
+                        st.success("Neon-Bestand erfolgreich neu kalibriert!")
+                    else:
+                        st.error("Rekalibrierung fehlgeschlagen — Details im Protokoll.")
+                    with st.expander("Rekalibrierungs-Protokoll", expanded=not ok_rec):
+                        st.code(log_rec, language="text")
 
         # --- Danger Zone eingeklappt in Expander ---
         st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)

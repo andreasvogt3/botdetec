@@ -10,11 +10,13 @@ from __future__ import annotations
 import itertools
 import re
 from collections import defaultdict
-from typing import Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
 from sklearn.cluster import DBSCAN
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 DEFAULT_MODEL_NAME = "paraphrase-multilingual-MiniLM-L12-v2"
 
@@ -60,16 +62,26 @@ class NLPFeatureExtractor:
         cluster_eps: float = 0.22,
         cluster_min_samples: int = 2,
         min_cluster_text_len: int = 15,
+        narrative_eps: float = 0.38,
+        narrative_min_accounts: int = 3,
+        min_narrative_text_len: int = 28,
+        min_narrative_avg_sim: float = 0.62,
     ) -> None:
         self.model_name = model_name
         self.cluster_eps = cluster_eps
         self.cluster_min_samples = cluster_min_samples
         self.min_cluster_text_len = min_cluster_text_len
+        self.narrative_eps = narrative_eps
+        self.narrative_min_accounts = narrative_min_accounts
+        self.min_narrative_text_len = min_narrative_text_len
+        self.min_narrative_avg_sim = min_narrative_avg_sim
         self._model: Optional[SentenceTransformer] = None
 
     def _get_model(self) -> SentenceTransformer:
         """Lazily load the local multilingual sentence-transformers model."""
         if self._model is None:
+            from sentence_transformers import SentenceTransformer
+
             self._model = SentenceTransformer(self.model_name)
         return self._model
 
@@ -135,7 +147,7 @@ class NLPFeatureExtractor:
         self,
         posts: Sequence[Mapping[str, Any]],
     ) -> dict[str, dict[str, Any]]:
-        """Analyze all posts for hashtag hijacking, hashtag heterogeneity, and DBSCAN clusters.
+        """Analyze all posts for hashtag hijacking, tight Spintax DBSCAN clusters, and semantic narrative clusters.
 
         Returns:
             Mapping of ``post_id`` -> dictionary of NLP metrics (no raw embeddings).
@@ -150,6 +162,10 @@ class NLPFeatureExtractor:
                 "cluster_id": None,
                 "cluster_size": 0,
                 "cluster_account_count": 0,
+                "narrative_cluster_id": None,
+                "narrative_cluster_size": 0,
+                "narrative_account_count": 0,
+                "narrative_avg_similarity": None,
                 "hashtag_count": len(post.get("hashtags") or []),
                 "target_hashtag_similarity": None,
                 "avg_hashtag_text_similarity": None,
@@ -160,7 +176,7 @@ class NLPFeatureExtractor:
         # 1. Semantic hashtag-to-text similarity & hashtag heterogeneity (for X posts)
         self._compute_x_hashtag_semantics(posts, results)
 
-        # 2. DBSCAN clustering across posts per (platform, target_context)
+        # 2. Tight Spintax/copy-paste DBSCAN + broader LLM narrative clustering (reusing embeddings)
         self._compute_dbscan_clusters(posts, results)
 
         return results
@@ -274,44 +290,100 @@ class NLPFeatureExtractor:
         posts: Sequence[Mapping[str, Any]],
         results: dict[str, dict[str, Any]],
     ) -> None:
-        """Cluster identical and near-duplicate/Spintax texts across multiple accounts via DBSCAN."""
-        grouped: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
+        """Cluster identical/Spintax texts per target AND wider LLM narrative clusters per platform."""
+        # Pre-encode all eligible texts once per platform (embeddings stay in RAM only)
+        by_platform: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
         for post in posts:
             platform = str(post.get("platform") or "unknown")
             target_context = str(post.get("target_context") or "unknown")
-            grouped[(platform, target_context)].append(post)
+            cleaned = _strip_urls(str(post.get("text") or ""))
+            if len(cleaned) >= self.min_cluster_text_len:
+                by_platform[platform].append(
+                    (str(post["post_id"]), str(post["account_id"]), target_context, cleaned)
+                )
 
-        for (platform, target_context), group_posts in grouped.items():
-            eligible: list[tuple[str, str, str]] = []
-            for post in group_posts:
-                cleaned = _strip_urls(str(post.get("text") or ""))
-                if len(cleaned) >= self.min_cluster_text_len:
-                    eligible.append((str(post["post_id"]), str(post["account_id"]), cleaned))
-
-            if len(eligible) < self.cluster_min_samples:
+        for platform, plat_items in by_platform.items():
+            if len(plat_items) < self.cluster_min_samples:
                 continue
 
-            embeddings = self._encode([item[2] for item in eligible])
-            clustering = DBSCAN(
-                eps=self.cluster_eps,
-                min_samples=self.cluster_min_samples,
+            plat_embeddings = self._encode([item[3] for item in plat_items])
+
+            # --- A. Tight Spintax / near-duplicate clustering per (platform, target_context) ---
+            by_ctx_idx: dict[str, list[int]] = defaultdict(list)
+            for idx, (_, _, target_context, _) in enumerate(plat_items):
+                by_ctx_idx[target_context].append(idx)
+
+            for target_context, idxs in by_ctx_idx.items():
+                if len(idxs) < self.cluster_min_samples:
+                    continue
+                sub_emb = plat_embeddings[idxs]
+                labels = DBSCAN(
+                    eps=self.cluster_eps,
+                    min_samples=self.cluster_min_samples,
+                    metric="cosine",
+                ).fit_predict(sub_emb)
+
+                cluster_members: dict[int, list[tuple[str, str]]] = defaultdict(list)
+                for local_i, label in enumerate(labels):
+                    if int(label) != -1:
+                        pid, aid, _, _ = plat_items[idxs[local_i]]
+                        cluster_members[int(label)].append((pid, aid))
+
+                for label, members in cluster_members.items():
+                    distinct_accounts = {aid for _, aid in members}
+                    if len(distinct_accounts) < 2:
+                        continue
+                    cluster_id = f"{platform}:{target_context}:c{label}"
+                    for pid, _ in members:
+                        results[pid]["cluster_id"] = cluster_id
+                        results[pid]["cluster_size"] = len(members)
+                        results[pid]["cluster_account_count"] = len(distinct_accounts)
+
+            # --- B. Broader semantic narrative clustering across platform (LLM-paraphrased coordination) ---
+            narr_idxs = [
+                idx
+                for idx, (_, _, _, cleaned) in enumerate(plat_items)
+                if len(cleaned) >= self.min_narrative_text_len
+            ]
+            if len(narr_idxs) < self.narrative_min_accounts:
+                continue
+
+            narr_emb = plat_embeddings[narr_idxs]
+            narr_labels = DBSCAN(
+                eps=self.narrative_eps,
+                min_samples=self.narrative_min_accounts,
                 metric="cosine",
-            )
-            labels = clustering.fit_predict(embeddings)
+            ).fit_predict(narr_emb)
 
-            cluster_members: dict[int, list[tuple[str, str]]] = defaultdict(list)
-            for (pid, aid, _), label in zip(eligible, labels):
+            narr_members: dict[int, list[int]] = defaultdict(list)
+            for local_i, label in enumerate(narr_labels):
                 if int(label) != -1:
-                    cluster_members[int(label)].append((pid, aid))
+                    narr_members[int(label)].append(local_i)
 
-            for label, members in cluster_members.items():
-                distinct_accounts = {aid for _, aid in members}
-                # Only assign cross-account clusters (>= 2 distinct accounts)
-                if len(distinct_accounts) < 2:
+            for label, local_indices in narr_members.items():
+                pids_aids = [
+                    (plat_items[narr_idxs[li]][0], plat_items[narr_idxs[li]][1])
+                    for li in local_indices
+                ]
+                distinct_accounts = {aid for _, aid in pids_aids}
+                if len(distinct_accounts) < self.narrative_min_accounts:
                     continue
 
-                cluster_id = f"{platform}:{target_context}:c{label}"
-                for pid, _ in members:
-                    results[pid]["cluster_id"] = cluster_id
-                    results[pid]["cluster_size"] = len(members)
-                    results[pid]["cluster_account_count"] = len(distinct_accounts)
+                # Compute average pairwise cosine similarity inside the narrative cluster
+                sub = narr_emb[local_indices]
+                sim_mat = np.matmul(sub, sub.T)
+                n = len(local_indices)
+                if n > 1:
+                    tri_sum = float(np.sum(sim_mat) - np.trace(sim_mat))
+                    avg_sim = tri_sum / (n * (n - 1))
+                else:
+                    avg_sim = 1.0
+                if avg_sim < self.min_narrative_avg_sim:
+                    continue
+
+                narr_id = f"{platform}:narrative:n{label}"
+                for pid, _ in pids_aids:
+                    results[pid]["narrative_cluster_id"] = narr_id
+                    results[pid]["narrative_cluster_size"] = len(pids_aids)
+                    results[pid]["narrative_account_count"] = len(distinct_accounts)
+                    results[pid]["narrative_avg_similarity"] = round(avg_sim, 4)

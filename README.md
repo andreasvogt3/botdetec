@@ -28,15 +28,16 @@
   - **YouTube Data API v3:** Automatische Auflösung von Kanal-Handles (`@Kanalname`), Kanal-URLs, Channel-IDs (`UC...`) und Video-/Shorts-URLs inkl. **Shorts-Filter (> 3 Min.)**, Videolänge, Kommentaranzahl, Top-Level-Kommentaren, Antworten (Replies) sowie 50er-Batch-Kanal-Metadaten (inkl. `country`).
   - **Reddit via Arctic Shift (Live-API, kostenlos ohne Key) + optional PRAW OAuth2:** Scannt Subreddits (`r/<Subreddit>`) oder einzelne Threads (`<POST_ID>` / Thread-URL) inkl. Kommentar-Antwortbäumen, historischem Karma, Account-Alter, Default-Avatar-Status, Sleeper-Account-Erkennung und Auto-Handle-Prüfung.
   - **X API v2 (Tweepy), Playwright-Session-Collector + Sample-Fallback:** Ruft aktuelle Hashtag-Tweets inkl. Profil-Metadaten und Standort (`location`) ab. Ohne `X_BEARER_TOKEN` und ohne lokale Playwright-Session greift automatisch ein realistischer Demo-Fallback im identischen Schema (inkl. normaler Nutzer, Ironie/Gegenrede als False-Positive-Test und koordinierter Spam-Bots).
-- **Lokale NLP-, Verhaltens- & Netzwerkanalyse (keine Vektoren in der DB):**
-  - Lokale Satz-Embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) für **Hashtag-Hijacking-Erkennung** und **DBSCAN-Spintax-Clustering** (Embeddings bleiben im RAM und werden nicht in Neon gespeichert).
-  - Verhaltens- & Profilsignale: Account-Alter, numerische & auto-generierte Handles, Follower/Following-Ratio, Reddit-Karma-/Sleeper-Anomalien, Default-Avatar, Phishing-/Krypto-URLs, Unicode-Homoglyphen (ohne Emoji-Fehlalarme), zeitliche Sync-Bursts (`<= 60s`) sowie YouTube- & Reddit-Scam-Antwortketten.
-  - **NetworkX-Kampagnenerkennung** inkl. automatischer Bestimmung von **Patient Zero** (frühester Account im Netzwerk).
+- **Lokale NLP-, Verhaltens-, ML- & Netzwerkanalyse (keine Vektoren in der DB):**
+  - Lokale Satz-Embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) für **Hashtag-Hijacking-Erkennung**, enges **DBSCAN-Spintax-Clustering** (`eps = 0,22`) und plattformweites **semantisches Narrativ-Clustering** (`eps = 0,38`, `>= 3` Accounts) gegen LLM-umformulierte Bots (Embeddings bleiben im RAM und werden nie in Neon gespeichert).
+  - Verhaltens-, Entropie- & Profilsignale: Account-Alter, numerische & auto-generierte Handles, Follower/Following-Ratio, Reddit-Karma-/Sleeper-Anomalien, Default-Avatar, Phishing-/Krypto-URLs, Unicode-Homoglyphen (ohne Emoji-Fehlalarme), zeitliche Sync-Bursts (`<= 60s`), YouTube- & Reddit-Scam-Antwortketten, **zeitliche Entropie / 24h-Schlafpausen-Analyse** (`inter_arrival_cv`, `hourly_entropy`, zirkuläre Schlafpause) sowie **zielübergreifende Ko-Aktivität** über historische Neon-Scans hinweg.
+  - **Unsupervised ML & Human-in-the-Loop Active Learning:** Plattform-gruppierter `IsolationForest` erkennt statistische Verhaltens-Ausreißer ohne Trainingsdaten; über **Bot/Mensch-Feedback** im Account-Dossier (`account_labels`) lernt eine balancierte, erklärbare L2-`LogisticRegression` (ab `6` Bot- & `6` Mensch-Labels) und kalibriert den Score transparent mit White-Box-Faktoren.
+  - **NetworkX-Kampagnenerkennung** auf Ziel-Ebene **und zielübergreifend** (`cross_target:<plattform>`) inkl. automatischer Bestimmung von **Patient Zero** (frühester Account im Netzwerk).
 - **Interaktives Threat-Intelligence-Dashboard (Streamlit + Plotly):**
   - **Weltkarte der Herkunftsländer** (YouTube-Kanal-Länder & X-Profil-Standorte; Reddit stellt kein öffentliches Länderfeld bereit) mit Regionen-Fokus, Risikometriken und CSV-Export.
   - **Benchmark & Direktvergleich** auf drei Ebenen: *Kanäle, Subreddits & Hashtags*, *Videos & Reddit-Posts* sowie *Plattformen* (`YouTube`, `X`, `Reddit`).
-  - **Explainable-AI-Dossier** pro Account (aufgeschlüsselte Signalgewichte, plattformspezifische KPIs inkl. Reddit-Karma, 24h-Aktivitätsprofil, zugehörige Posts & Direktlinks) und **Evidence Cards** für verdächtige Kommentare.
-  - **Persistente Watchlist** und geschützte **Datenbank-Reset-Werkzeuge** in Neon PostgreSQL.
+  - **Explainable-AI-Dossier** pro Account (aufgeschlüsselte Signalgewichte, ML-/Entropie-/Ko-Aktivitäts-Telemetrie, 1-Klick-Analyst-Bewertung für Active Learning, plattformspezifische KPIs inkl. Reddit-Karma, 24h-Aktivitätsprofil, zugehörige Posts & Direktlinks) und **Evidence Cards** für verdächtige Kommentare.
+  - **Persistente Watchlist**, **1-Klick-ML-Rekalibrierung** des Neon-Bestands und geschützte **Datenbank-Reset-Werkzeuge** in Neon PostgreSQL.
 
 ---
 
@@ -45,43 +46,45 @@
 ```text
 botdetec/
 ├── assets/
-│   ├── logo.png                # Freigestelltes Rund-Emblem (Dashboard, 512x512)
-│   ├── favicon.png             # Browser-Tab-Favicon (128x128)
-│   └── logo_banner.png         # Hero-Banner "DETECT • ANALYZE • OSINT" (16:9, README)
+│   ├── logo.png                 # Freigestelltes Rund-Emblem (Dashboard, 512x512)
+│   ├── favicon.png              # Browser-Tab-Favicon (128x128)
+│   └── logo_banner.png          # Hero-Banner "DETECT • ANALYZE • OSINT" (16:9, README)
 ├── collectors/
-│   ├── youtube_collector.py    # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
-│   ├── x_collector.py          # X-Quellenkette: API v2 -> Playwright -> Sample-Fallback
-│   ├── x_scraper.py            # Playwright-Collector (SearchTimeline-GraphQL, x-login)
-│   ├── x_source.py             # Leichtgewichtige X-Quellenerkennung (für Dashboard-Status)
-│   ├── reddit_collector.py     # Reddit via Arctic Shift Live-API, PRAW OAuth2 & Sample-Fallback
-│   └── reddit_source.py        # Leichtgewichtige Reddit-Quellenerkennung & Ziel-Parser
+│   ├── youtube_collector.py     # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
+│   ├── x_collector.py           # X-Quellenkette: API v2 -> Playwright -> Sample-Fallback
+│   ├── x_scraper.py             # Playwright-Collector (SearchTimeline-GraphQL, x-login)
+│   ├── x_source.py              # Leichtgewichtige X-Quellenerkennung (für Dashboard-Status)
+│   ├── reddit_collector.py      # Reddit via Arctic Shift Live-API, PRAW OAuth2 & Sample-Fallback
+│   └── reddit_source.py         # Leichtgewichtige Reddit-Quellenerkennung & Ziel-Parser
 ├── analyzers/
-│   ├── nlp_features.py         # Lokale MiniLM-Embeddings, Hashtag-Hijacking, DBSCAN-Cluster
-│   ├── behavior_features.py    # Account-Alter, Handles, Karma, URLs, Homoglyphen, Bursts, Reply-Chains
-│   ├── scorer.py               # Gewichteter Bot-Score (0–100), FP-Schutz & 5 Bot-Typen
-│   └── network_profiler.py     # NetworkX-Kampagnenerkennung & Patient-Zero-Bestimmung
+│   ├── nlp_features.py          # MiniLM-Embeddings, Hashtag-Hijacking, Spintax- & Narrativ-Cluster
+│   ├── behavior_features.py     # Profilsignale, Entropie/24h-Schlafanalyse, Bursts & Ko-Aktivität
+│   ├── ml_calibrator.py         # IsolationForest-Anomalie-Score & Active-Learning-Kalibrierung
+│   ├── scorer.py                # Gewichteter Bot-Score (0–100), FP-Schutz, ML-Blend & 5 Bot-Typen
+│   └── network_profiler.py      # NetworkX-Kampagnenerkennung (Ziel & Cross-Target) + Patient Zero
 ├── database/
-│   ├── schema.sql              # Neon-PostgreSQL-Schema (accounts, posts, campaigns, watchlist)
-│   └── db_client.py            # Pooled Neon-Client, Batch-Upserts, Watchlist-CRUD & Clear/Delete
+│   ├── schema.sql               # Neon-PostgreSQL-Schema (accounts, posts, campaigns, watchlist, account_labels)
+│   └── db_client.py             # Pooled Neon-Client, Upserts, Watchlist-, Label- & Reset-Methoden
 ├── ui/
-│   ├── theme.py                # OSINT Dark-Slate Design-System, CSS, Plotly-Theme & HTML-Cards
-│   ├── geo.py                  # ISO-Ländercodes, Standort-Normalisierung & Plotly-Weltkarte
-│   └── comparison.py           # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
+│   ├── theme.py                 # OSINT Dark-Slate Design-System, CSS, Plotly-Theme & HTML-Cards
+│   ├── geo.py                   # ISO-Ländercodes, Standort-Normalisierung & Plotly-Weltkarte
+│   └── comparison.py            # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
 ├── scripts/
-│   ├── inspect_data.py         # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
-│   └── test_db.py              # End-to-End-Verifikation des Neon-Schemas
+│   ├── inspect_data.py          # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
+│   └── test_db.py               # End-to-End-Verifikation des Neon-Schemas
 ├── tests/
-│   ├── test_comparison.py      # Unit-Tests für plattformübergreifende Vergleichsebenen
+│   ├── test_comparison.py       # Unit-Tests für plattformübergreifende Vergleichsebenen
 │   ├── test_reddit_collector.py # Unit-Tests für Reddit/Arctic-Shift-Parser & Pipeline
-│   └── test_x_scraper.py       # Unit-Tests für SearchTimeline-GraphQL-Parser & Pipeline
+│   ├── test_sota_analyzers.py   # Unit-Tests für Narrativ-Cluster, Entropie, Ko-Aktivität & ML
+│   └── test_x_scraper.py        # Unit-Tests für SearchTimeline-GraphQL-Parser & Pipeline
 ├── data/
-│   └── raw/                    # Lokale Rohdaten-Exporte (*.json, über .gitignore ausgeschlossen)
+│   └── raw/                     # Lokale Rohdaten-Exporte (*.json, über .gitignore ausgeschlossen)
 ├── .streamlit/
-│   └── config.toml             # Deep-Slate Dark Theme & minimal Toolbar
-├── app.py                      # 5-Workspace Threat-Intelligence Dashboard (ohne ML-Startlast)
-├── main.py                     # Zentraler CLI-Einstiegspunkt
-├── requirements.txt            # Python-Abhängigkeiten
-└── .env.example                # Vorlage für Umgebungsvariablen
+│   └── config.toml              # Deep-Slate Dark Theme & minimal Toolbar
+├── app.py                       # 5-Workspace Threat-Intelligence Dashboard (ohne ML-Startlast)
+├── main.py                      # Zentraler CLI-Einstiegspunkt (inkl. recalibrate)
+├── requirements.txt             # Python-Abhängigkeiten
+└── .env.example                 # Vorlage für Umgebungsvariablen
 ```
 
 ---
@@ -141,7 +144,7 @@ python3 scripts/test_db.py
 streamlit run app.py
 ```
 
-> **Hinweis zur Startzeit:** Das Dashboard importiert beim Start bewusst **kein** PyTorch, keine NLP-Modelle, kein Playwright und kein PRAW. Es liest direkt und gecacht aus Neon PostgreSQL. Live-Scans aus der Oberfläche starten die Analyse-Pipeline in einem isolierten UTF-8-Subprozess.
+> **Hinweis zur Startzeit:** Das Dashboard importiert beim Start bewusst **kein** PyTorch, kein `scikit-learn`, keine NLP-Modelle, kein Playwright und kein PRAW. Es liest direkt und gecacht aus Neon PostgreSQL. Live-Scans und ML-Rekalibrierungen aus der Oberfläche laufen in einem isolierten UTF-8-Subprozess.
 
 ---
 
@@ -210,18 +213,21 @@ In der linken **Sidebar** findest du die Navigation, eine eingeklappte Live-Übe
   - **Top-Herkunftsländer (Heatmap)** oder **normiertes 24h-Aktivitätsprofil (UTC)**
 
 ### 3. Ermittlung (Accounts, Dossier & Kommentare)
-- **Verdächtige Accounts & Dossier:** Kompakt-Tabelle mit Bot-Score-Fortschrittsbalken, Herkunftsland, Gruppierung (Bot-Typ, Quelle / Ziel, Land, Plattform) und CSV-/JSON-Export. Ein Klick auf eine Tabellenzeile lädt direkt darunter das **Explainable-AI-Dossier** (alle ausgelösten Signale mit deutschen Klartext-Labels + Gewichtungen, plattformspezifische KPIs inkl. Reddit-Karma, festes 24h-Profil `00–23 UTC` mit Burst-Badge, Direktlink zum Profil und alle Posts des Accounts).
-- **Verdächtige Kommentare & Posts:** Darstellung als **Evidence Cards** oder kompakte Tabelle mit Volltextsuche, Direktlink zum Original-Kommentar/Post, Signal-Chips und CSV-Export.
+- **Verdächtige Accounts & Dossier:** Kompakt-Tabelle mit Bot-Score-Fortschrittsbalken, Herkunftsland, Gruppierung (Bot-Typ, Quelle / Ziel, Land, Plattform) und CSV-/JSON-Export. Ein Klick auf eine Tabellenzeile lädt direkt darunter das **Explainable-AI-Dossier** (alle ausgelösten Signale mit deutschen Klartext-Labels + Gewichtungen, **ML- & Verhaltens-Telemetrie** mit IsolationForest-Anomalie-Score, Active-Learning-Wahrscheinlichkeit, Stunden-Entropie, 24h-Schlafpause & Ko-Aktivität, plattformspezifische KPIs inkl. Reddit-Karma, festes 24h-Profil `00–23 UTC` mit Burst-Badge, Direktlink zum Profil und alle Posts des Accounts).
+- **Human-in-the-Loop Feedback:** Direkt im Dossier kannst du jeden Account per 1-Klick als **Bot bestätigen**, **Als Mensch markieren** oder das Label wieder entfernen (`account_labels` in Neon). Ab **`6` Bot-** und **`6` Mensch-Labels** aktiviert sich automatisch das erklärbare Active-Learning-Modell.
+- **Verdächtige Kommentare & Posts:** Darstellung als **Evidence Cards** oder kompakte Tabelle mit Volltextsuche, Direktlink zum Original-Kommentar/Post, Signal-Chips (inkl. Narrativ-Cluster, Ko-Aktivität, Bot-Taktung & 24/7-Aktivität) und CSV-Export.
 
 ### 4. Kampagnen & Netzwerk
-- Interaktiver **NetworkX-/Plotly-Graph** koordinierter Bot-Cluster mit Kanten-Filter (`Alle`, `Text-Cluster`, `Sync-Burst`, `YouTube-Antwortkette` bzw. `Reddit-Antwortkette`).
+- Interaktiver **NetworkX-/Plotly-Graph** koordinierter Bot-Cluster — sowohl **zielbezogen** (einzelnes Video, Subreddit oder Hashtag) als auch **zielübergreifend** (`cross_target:<plattform>`) über mehrere Scans hinweg.
+- Kanten-Filter für `Alle`, `Text-Cluster`, `Narrativ-Cluster` (LLM-Paraphrasen), `Ko-Aktivität` (zielübergreifende Überlappung), `Sync-Burst` sowie `YouTube-Antwortkette` bzw. `Reddit-Antwortkette`.
 - Der früheste Account wird als **★ Patient Zero** hervorgehoben und lässt sich direkt im Dossier öffnen.
 
-### 5. Scans, Watchlist & Datenbank-Reset
+### 5. Scans, Watchlist, ML-Rekalibrierung & Datenbank-Reset
 - **YouTube-Kanal & Video-Auswahl:** Kanal-Handle (`@Kanalname`), Kanal-URL, Channel-ID oder Video-URL prüfen, **Shorts (> 3 Min.) optional ausblenden**, gewünschte Videos per Checkbox wählen und mit einem Klick abrufen & analysieren.
 - **X-Hashtag-Auswahl:** Kommagetrennte Hashtags (`#<Hashtag1>, #<Hashtag2>`) sofort analysieren oder speichern, inkl. Status-Hinweis (`X API`, `Playwright-Session aktiv` oder `Demo-Fallback`).
 - **Reddit-Subreddit & Thread:** Subreddits (`r/<Subreddit>`) oder einzelne Thread-URLs scannen, inkl. Status-Hinweis (`Arctic Shift (Live-API)`, `Reddit API (OAuth2)` oder `Demo-Fallback`).
 - **Gespeicherte Watchlist:** Aktiv/Pausiert-Schalter, gezielter Einzel-Scan (`▶`), Löschen oder **alle aktiven Ziele mit einem Klick scannen**.
+- **ML-Kalibrierung & Active Learning:** Zeigt den aktuellen Stand der verifizierten Bot-/Mensch-Labels sowie der IsolationForest-Kalibrierung und startet per 1-Klick eine schnelle **Neon-Bestands-Rekalibrierung** (`python3 main.py recalibrate` — ohne MiniLM/PyTorch neu zu laden).
 - **Danger Zone (eingeklappt):** Nach Aktivieren der Bestätigungs-Checkbox kannst du alle Analysedaten leeren (Watchlist bleibt erhalten), einen kompletten Reset inkl. Watchlist durchführen oder gezielt ein einzelnes Ziel (Video, Post, Subreddit oder Hashtag) entfernen.
 
 ---
@@ -254,7 +260,11 @@ python3 main.py analyze --input data/raw/youtube_<VIDEO_ID>.json
 python3 main.py scan-watchlist
 python3 main.py scan-watchlist --platform reddit
 
-# 7. Datenbank bereinigen (Watchlist bleibt standardmäßig erhalten)
+# 7. Bestand in Neon neu kalibrieren (Entropie, 24h-Schlaf, Ko-Aktivität, IsolationForest & Active Learning — ohne PyTorch)
+python3 main.py recalibrate
+python3 main.py recalibrate --platform reddit
+
+# 8. Datenbank bereinigen (Watchlist bleibt standardmäßig erhalten)
 python3 main.py clear-db --yes
 python3 main.py clear-db --yes --include-watchlist
 python3 main.py clear-db --yes --target "video:<VIDEO_ID>"
@@ -264,24 +274,29 @@ python3 main.py clear-db --yes --target "video:<VIDEO_ID>"
 
 ## Methodik: Bot-Score-Vergabe, False-Positive- & Duplikat-Schutz
 
-Jeder Account erhält einen kalibrierten **Bot-Score zwischen `0` und `100`**, der im Dashboard (Arbeitsbereich *Ermittlung → Explainable-AI-Dossier*) für jeden einzelnen Account transparent aufgeschlüsselt wird.
+Jeder Account erhält einen kalibrierten **Bot-Score zwischen `0` und `100`**, der im Dashboard (Arbeitsbereich *Ermittlung → Explainable-AI-Dossier*) für jeden einzelnen Account transparent aufgeschlüsselt wird. Das Verfahren kombiniert **regelbasiertes Multi-Signal-Scoring**, **semantisches Narrativ-Clustering**, **zeitliche Entropie-/Schlafpausen-Analyse**, **zielübergreifende Ko-Aktivität**, **unüberwachte ML-Anomalie-Erkennung (`IsolationForest`)** und **Human-in-the-Loop Active Learning (`LogisticRegression`)**.
 
-### 1. Ablauf der Score-Berechnung (4 Stufen)
+### 1. Ablauf der Score-Berechnung (5 Stufen)
 
-1. **Indikator-Prüfung & Roh-Score:** Alle ausgelösten Profil-, Inhalts-, NLP- und Koordinations-Signale (siehe Tabellen unten) werden zu einem Roh-Score aufsummiert (`raw_score = Summe der Gewichte`). Jedes Signal ist dabei klar als **Stark** oder **Schwach** klassifiziert.
-2. **Dämpfung etablierter, organischer Accounts (`× 0,35`):** Hat ein Account höchstens **1 starkes Signal** und **keinerlei Hochrisiko-Merkmale** (keine verdächtige URL/Scam-CTA, kein numerisches Bot-Handle, kein auffälliges Follower-Verhältnis, kein Sync-Burst, Hashtag-Hijacking `< 0,45`), wird der Roh-Score mit **`0,35`** multipliziert, sobald eine der beiden Bedingungen zutrifft:
+1. **Indikator-Prüfung & Roh-Score:** Alle ausgelösten Profil-, Inhalts-, NLP-, Entropie-, Ko-Aktivitäts- und ML-Anomalie-Signale (siehe Tabellen unten) werden zu einem Roh-Score aufsummiert (`raw_score = Summe der Gewichte`). Jedes Signal ist eindeutig als **Stark** oder **Schwach** klassifiziert.
+2. **Dämpfung etablierter, organischer Accounts (`× 0,35`):** Hat ein Account höchstens **1 starkes Signal** und **keinerlei Hochrisiko-Merkmale** (keine verdächtige URL/Scam-CTA, kein numerisches Bot-Handle, kein auffälliges Follower-Verhältnis, kein Sync-Burst, keine zielübergreifende Ko-Aktivität, keine maschinelle Taktung, keine 24/7-Schlaflosigkeit, Hashtag-Hijacking `< 0,45`), wird der Roh-Score mit **`0,35`** multipliziert, sobald eine der beiden Bedingungen zutrifft:
    - Account-Alter `>= 365` Tage ohne Default-Avatar, **oder**
    - etablierter Reddit-Account (Subreddit-Moderator **oder** `>= 180` Tage alt mit `>= 500` Comment-Karma).
-3. **Strenger Multi-Signal-False-Positive-Deckel:** Kein einzelnes isoliertes Merkmal (z. B. ein neuer Account, Ironie, scharfe Gegenrede oder fehlende YouTube-Uploads) kann allein einen hohen Bot-Score auslösen. Der finale Score wird anhand der Anzahl **starker** Signale gedeckelt (`final_score = min(raw_score, Deckel)`, begrenzt auf `0–100`):
+3. **Strenger Multi-Signal-False-Positive-Deckel:** Kein einzelnes isoliertes Merkmal (z. B. ein neuer Account, Ironie, scharfe Gegenrede, fehlende YouTube-Uploads oder ein einzelner IsolationForest-Ausreißer) kann allein einen hohen Bot-Score auslösen. Der Regel-Score wird anhand der Anzahl **starker** Signale gedeckelt (`rule_score = min(raw_score, Deckel)`):
 
-| Anzahl starker Signale | Maximal möglicher Bot-Score | Wirkung |
+| Anzahl starker Signale | Maximal möglicher Regel-Score | Wirkung |
 | :---: | :---: | :--- |
 | **0** | **20** | Bleibt immer im unauffälligen Bereich (`< 40`) |
 | **1** | **35** | Bleibt unterhalb der Verdachtsschwelle (`< 40`) |
 | **2** | **64** | Maximal mittleres Risiko (`40–69`), niemals Hochrisiko (`>= 70`) |
 | **>= 3** | **100** | Voller Risiko-Bereich ab `70` freigeschaltet |
 
-4. **Risikostufen im Dashboard:**
+4. **Optionale Active-Learning-Kalibrierung (Human-in-the-Loop):** Sobald mindestens **`6` als Bot** und **`6` als Mensch** bestätigte Accounts in `account_labels` vorliegen, trainiert `MLBotCalibrator` eine L2-regularisierte, klassenbalancierte `LogisticRegression` auf einem 14-dimensionalen Feature-Vektor (standardisiert via `StandardScaler`) und mischt die ML-Bot-Wahrscheinlichkeit (`0–100 %`) kontrolliert ein:
+   - `final_score = (1 - w) × rule_score + w × ml_bot_probability`
+   - Das Mischgewicht `w` steigt linear von **`25 %`** (ab 12 Labels) bis maximal **`40 %`** (ab 40+ Labels).
+   - **False-Positive-Garantie bleibt aktiv:** Accounts mit **`0` starken Signalen** bleiben selbst nach ML-Blending auf maximal **`35`** begrenzt.
+   - **White-Box-Erklärbarkeit:** Für jeden Account werden die wichtigsten positiven/negativen Feature-Beiträge (`w_i × z_i`) direkt im Dossier ausgewiesen.
+5. **Risikostufen im Dashboard:**
    - **`< 40`** (Petrol/Grün): Unauffällig
    - **`40 – 69`** (Orange): Mittleres Risiko / Auffällig
    - **`>= 70`** (Rot): Hohes Risiko / Bot-Verdacht
@@ -296,12 +311,17 @@ Jeder Account erhält einen kalibrierten **Bot-Score zwischen `0` und `100`**, d
 | :--- | :---: | :---: | :--- |
 | `suspicious_url_or_scam_cta` | **+22** | Stark | Verdächtige TLD (`.xyz`, `.top`, `.click`, `.vip`, `.icu`, …), URL-Shortener (`bit.ly`, `tinyurl.com`, …), Scam-URL-Keywords (`airdrop`, `claim`, `usdt`, `wallet`, `giveaway`, …) oder typische Scam-CTAs (z. B. Wallet-Connect, Instant-Payout, WhatsApp-/Telegram-Kontaktdaten) |
 | `very_young_account` | **+18** | Stark | Account-Alter `< 14` Tage *(alternativ zu `young_account`)* |
-| `text_cluster_coordination` | **+18** | Stark | Mindestens 2 verschiedene Accounts posten semantisch nahezu identische / Spintax-Texte (DBSCAN auf MiniLM-Embeddings mit Kosinus-Distanz `eps = 0,22`, `min_samples = 2`) |
+| `text_cluster_coordination` | **+18** | Stark | Mindestens 2 verschiedene Accounts posten semantisch nahezu identische / Spintax-Texte im selben Ziel (DBSCAN auf MiniLM-Embeddings mit Kosinus-Distanz `eps = 0,22`, `min_samples = 2`) |
 | `scam_reply_chain` | **+16** | Stark | Teilnahme an einer YouTube- oder Reddit-Antwortkette, in der verdächtige URLs, Scam-CTAs oder Unicode-Obfuskation auftreten |
+| `cross_target_coactivity` | **+16** | Stark | Zielübergreifende Ko-Aktivität über mehrere gescannte Videos, Subreddits oder Hashtags (inkl. historischer Neon-Posts) mit `>= 2` Peers oder `>= 2` zeitnah synchronen Zielen (`<= 5 Min.`) — geschützt gegen Stammzuschauer- & Einzelkanal-Fehlalarme (siehe Abschnitt 3) |
+| `no_sleep_window_24h` | **+16** | Stark | Durchgehende 24/7-Aktivität ohne menschliche Schlafpause: `>= 12` Beiträge über mind. `18h` Zeitspanne, aktiv in `>= 20` von 24 UTC-Stunden und längste zirkuläre Pause (inkl. Mitternachtsübergang) `<= 2h` |
 | `unicode_obfuscation` | **+15** | Stark | Unsichtbare Zero-Width-Zeichen innerhalb von Wörtern, `>= 3` mathematische Zierzeichen (Fancy-Font) oder gemischte Schriftsysteme (z. B. Latein + Kyrillisch) im selben Wort — **ausdrücklich ohne** Fehlalarme bei Emojis (ZWJ) oder rein kyrillischen Texten |
 | `numeric_handle` | **+14** | Stark | Typisches Bot-Präfix mit Ziffern (`user_`, `crypto_`, `wallet_`, `trader_`, …), `>= 5` angehängte Ziffern, `>= 4` angehängte Ziffern bei `>= 30 %` Ziffernanteil oder `>= 6` Ziffern bei `>= 45 %` Ziffernanteil |
 | `temporal_sync_burst` | **+14** | Stark | Zeitlich synchrones Posten innerhalb von `<= 60` Sekunden mit `>= 2` anderen Accounts im selben Text-Cluster, mit `>= 2` gemeinsamen Hashtags, beidseitigen Scam-URLs/CTAs oder im selben Antwort-Thread |
+| `narrative_cluster_coordination` | **+14** | Stark | Plattformweites semantisches Narrativ-Cluster gegen LLM-Paraphrasen: `>= 3` verschiedene Accounts teilen dieselbe Kernbotschaft (DBSCAN `eps = 0,38`, Textlänge `>= 28` Zeichen, Ø Kosinus-Ähnlichkeit `>= 0,62`) *(greift alternativ, wenn `text_cluster_coordination` nicht auslöst)* |
+| `regular_posting_cadence` | **+14** | Stark | Maschinell regelmäßige Posting-Taktung (Cron-Muster): `>= 4` Zeitstempel mit Variationskoeffizient `CV <= 0,18` der positiven Posting-Intervalle bei Median-Abstand `10s – 24h` |
 | `young_account` | **+10** | Stark | Account-Alter `14` bis `< 30` Tage *(greift nur, wenn `very_young_account` nicht aktiv ist)* |
+| `ml_anomaly_outlier` | **+10** | **Schwach** | Unüberwachter `IsolationForest`-Ausreißer innerhalb der Plattform-Kohorte (`>= 15` Accounts, `contamination = 0,12`, `decision < 0` und Anomalie-Score `>= 78 / 100`). Bewusst **Schwach** gewichtet, damit das Multi-Signal-FP-Gate nie umgangen wird |
 
 #### X-spezifische Signale
 
@@ -334,30 +354,49 @@ Jeder Account erhält einen kalibrierten **Bot-Score zwischen `0` und `100`**, d
 
 ---
 
-### 3. Zuordnung der 5 Bot-Typen
+### 3. Erweiterte State-of-the-Art-Erkennungsmodule im Überblick
+
+- **Zielübergreifende Ko-Aktivität (`Cross-Target Co-Activity`) & False-Positive-Schutz:**
+  - Vergleicht Account-Auftritte über alle gespeicherten Ziele einer Plattform in Neon (`posts` + aktueller Scan).
+  - **YouTube (strenger Einzelkanal-FP-Schutz):** Zwei Accounts werden nur verknüpft, wenn sie über `>= 2` **verschiedene Kanäle** (`source_channel_id`) hinweg gemeinsam auftreten **oder** über `>= 3` Videos innerhalb von `<= 120` Sekunden synchron posten. Stammzuschauer oder Diskutanten unter Videos desselben Creators werden bewusst **nicht** markiert.
+  - **X & Reddit:** Zwei Accounts werden verknüpft, wenn sie in `>= 2` gemeinsamen Zielen innerhalb von `<= 5` Minuten synchron auftreten **oder** in `>= 3` verschiedenen Zielen ko-auftreten.
+  - Verbundene Gruppen ab `>= 3` Accounts (`Ø Score >= 35`) erscheinen im Arbeitsbereich *Kampagnen* als plattformweite **`cross_target:<plattform>`**-Kampagne.
+- **Semantisches Narrativ-Clustering (gegen LLM-umformulierte Bots):**
+  - Nutzt die bereits einmalig pro Plattform im RAM berechneten, L2-normalisierten MiniLM-Embeddings ohne Zusatz-Rechenzeit für ein zweites, breiteres Clustering (`eps = 0,38`, mindestens `3` Accounts, Mindesttextlänge `28` Zeichen, mittlere paarweise Kosinus-Ähnlichkeit `>= 0,62`).
+  - Dadurch werden auch koordinierte Kampagnen erkannt, bei denen jeder Bot denselben politischen oder kommerziellen Talking-Point individuell per LLM umschreibt.
+- **Zeitliche Entropie & 24h-Schlafpausen-Analyse:**
+  - Berechnet aus allen gespeicherten Zeitstempeln eines Accounts den Variationskoeffizienten der Posting-Intervalle (`inter_arrival_cv`), die normierte 24h-Shannon-Entropie (`hourly_entropy ∈ [0, 1]`) und die längste zusammenhängende Inaktivitätslücke auf dem zirkulären 24h-Kreis (`max_sleep_gap_hours`, inkl. Übergang 23 → 00 Uhr UTC).
+- **Unsupervised ML (`IsolationForest`) & Human-in-the-Loop Active Learning:**
+  - **Ohne Trainingsdaten:** Plattform-gruppierter `IsolationForest` (`100` Bäume, `14` standardisierte Features) vergibt einen `0–100`-Anomalie-Score pro Account und markiert statistische Ausreißer (`>= 78 / 100`) als schwaches Zusatzsignal.
+  - **Mit Analyst-Feedback:** Über die Buttons *Als Bot bestätigen* / *Als Mensch markieren* im Dossier wächst der Trainingsbestand in `account_labels`. Mit `python3 main.py recalibrate` (oder per 1-Klick unter *Scans & Watchlist*) werden alle Scores, Anomalien und Active-Learning-Gewichte in wenigen Sekunden ohne PyTorch-Neuladen aktualisiert.
+
+---
+
+### 4. Zuordnung der 5 Bot-Typen
 
 Ein Account wird erst als Bot-Typ klassifiziert, wenn **`Bot-Score >= 45`** **und** mindestens **`2` starke Signale** vorliegen (andernfalls immer **`Unauffällig`**). Die Zuweisung erfolgt in fester Prioritätsreihenfolge:
 
 1. **`Krypto/Phishing-Spam`** — Scam-CTA erkannt **oder** verdächtige URL in Kombination mit Hashtag-Hijacking (`>= 0,45`) bzw. einer Scam-Antwortkette.
 2. **`Klick-Bait/Malware`** — Verdächtige URL, Unicode-Obfuskation oder Teilnahme an einer Scam-Antwortkette.
-3. **`Koordinierte Kampagne / Astroturfing`** — Mitglied eines Multi-Account-Text-Clusters (mit oder ohne zeitlichen Sync-Burst).
-4. **`Engagement-Farming`** — Auffälliges Follower/Following-Verhältnis oder zeitlicher Sync-Burst.
+3. **`Koordinierte Kampagne / Astroturfing`** — Multi-Account-Text-Cluster, semantisches Narrativ-Cluster oder zielübergreifende Ko-Aktivität.
+4. **`Engagement-Farming`** — Auffälliges Follower/Following-Verhältnis, zeitlicher Sync-Burst, maschinelle Taktung (`regular_posting_cadence`) oder 24/7-Aktivität ohne Schlafpause (`no_sleep_window_24h`).
 5. **`Unauffällig`** — Alle übrigen Accounts unterhalb der Schwelle.
 
 ---
 
-### 4. Rechenbeispiele
+### 5. Rechenbeispiele
 
-- **Regulärer Zuschauer (YouTube):** 3 Jahre alter Account, eigenes Profilbild, 0 eigene Videos, sachlicher Kommentar → `+4` (`yt_zero_videos_only`, Schwach), `0` starke Signale → organische Dämpfung `4 × 0,35` = **`1,4` (`Unauffällig`)**.
-- **Neuer, aber harmloser Nutzer (Reddit):** 5 Tage altes Konto (`+18`), auto-generiertes Handle (`+10`), Standard-Avatar (`+8`), aber normales Karma und normaler Kommentar → `1` starkes Signal, Roh-Score `36` → Multi-Signal-Deckel greift bei `35` → **`35,0` (`Unauffällig`)**.
+- **Regulärer Zuschauer (YouTube):** 3 Jahre alter Account, eigenes Profilbild, 0 eigene Videos, sachlicher Kommentar unter mehreren Videos desselben Kanals → `+4` (`yt_zero_videos_only`, Schwach), Ko-Aktivitäts-FP-Schutz verhindert Fehlalarm auf Einzelkanal, `0` starke Signale → organische Dämpfung `4 × 0,35` = **`1,4` (`Unauffällig`)**.
+- **Neuer, aber harmloser Nutzer (Reddit):** 5 Tage altes Konto (`+18`), auto-generiertes Handle (`+10`), Standard-Avatar (`+8`), normales Karma und normaler Kommentar → `1` starkes Signal, Roh-Score `36` → Multi-Signal-Deckel greift bei `35` → **`35,0` (`Unauffällig`)**.
+- **LLM-Astroturfing-Bot ohne identischen Text:** 10 Tage alt (`+18`), semantisches Narrativ-Cluster über 4 Accounts (`+14`), zielübergreifende Ko-Aktivität über 3 Subreddits (`+16`), maschinelle Cron-Taktung (`+14`), IsolationForest-Ausreißer (`+10`) → `4` starke Signale, kein Deckel, Roh-Score `72` → **`72,0` (`Koordinierte Kampagne / Astroturfing`)**.
 - **Koordinierter Spam-Bot:** 2 Tage alt (`+18`), numerisches Handle (`+14`), Scam-URL (`+22`), DBSCAN-Text-Cluster (`+18`), Sync-Burst (`+14`) → `5` starke Signale, kein Deckel, Roh-Score `86` → **`86,0` (`Krypto/Phishing-Spam`)**.
 
 ---
 
-### 5. Duplikat-Schutz & Datensparsamkeit
+### 6. Duplikat-Schutz & Datensparsamkeit
 
 - **Automatischer Duplikat-Schutz in Neon:**
-  - `accounts` und `posts` nutzen `PRIMARY KEY` + `UNIQUE (platform, platform_*_id)` mit atomarem `ON CONFLICT DO UPDATE` (Upsert).
-  - `campaigns` werden pro analysiertem `target_context` transaktional ersetzt.
+  - `accounts`, `posts` und `account_labels` nutzen Primärschlüssel bzw. `UNIQUE`-Constraints mit atomarem `ON CONFLICT DO UPDATE` (Upsert).
+  - `campaigns` werden pro analysiertem `target_context` (inkl. `cross_target:<plattform>`) transaktional ersetzt.
   - `watchlist` normalisiert YouTube-URLs/Handles, X-Hashtags und Reddit-Subreddits/-Threads case-insensitiv, sodass dasselbe Ziel niemals doppelt angelegt wird.
 - **Datensparsamkeit:** Roh-Embeddings werden ausschließlich im lokalen Arbeitsspeicher berechnet und nie in Neon gespeichert; lokale JSON-Rohdaten (`data/raw/*.json`), `.env` und `data/x_session.json` bleiben über `.gitignore` geschützt.

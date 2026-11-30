@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 BOT_TYPE_CRYPTO_SPAM = "Krypto/Phishing-Spam"
 BOT_TYPE_CAMPAIGN = "Koordinierte Kampagne / Astroturfing"
@@ -55,8 +55,11 @@ class BotScorer:
         platform: str,
         account_behavior: Mapping[str, Any],
         account_posts_nlp: Sequence[Mapping[str, Any]],
+        *,
+        ml_anomaly: Optional[Mapping[str, Any]] = None,
+        ml_calibration: Optional[Mapping[str, Any]] = None,
     ) -> dict[str, Any]:
-        """Score an account using all NLP and behavioral signals with FP protection.
+        """Score an account using NLP, behavioral, temporal-entropy, co-activity, and ML signals.
 
         Returns:
             Dictionary with ``bot_score`` (0-100), ``bot_type``, and structured
@@ -104,6 +107,23 @@ class BotScorer:
             (int(m.get("cluster_account_count") or 0) for m in account_posts_nlp),
             default=0,
         )
+        narrative_clusters = sorted(
+            {
+                str(m["narrative_cluster_id"])
+                for m in account_posts_nlp
+                if m.get("narrative_cluster_id")
+            }
+        )
+        max_narrative_accounts = max(
+            (int(m.get("narrative_account_count") or 0) for m in account_posts_nlp),
+            default=0,
+        )
+        narrative_sims = [
+            float(m["narrative_avg_similarity"])
+            for m in account_posts_nlp
+            if m.get("narrative_avg_similarity") is not None
+        ]
+        max_narrative_sim = max(narrative_sims) if narrative_sims else None
 
         # --- 1. Account age signals ---
         age_days = account_behavior.get("account_age_days")
@@ -164,7 +184,6 @@ class BotScorer:
                     strong=False,
                 )
             elif account_behavior.get("zero_videos"):
-                # Weak signal only: many legitimate viewers never upload videos!
                 add_signal(
                     "yt_zero_videos_only",
                     4.0,
@@ -245,12 +264,20 @@ class BotScorer:
                 strong=True,
             )
 
-        # --- 6. Cross-account coordination (DBSCAN cluster, temporal burst, scam reply chain) ---
+        # --- 6. Cross-account coordination (DBSCAN Spintax, LLM narrative cluster, burst, reply chain, co-activity) ---
         if clusters:
             add_signal(
                 "text_cluster_coordination",
                 18.0,
                 f"Identischer oder Spintax-ähnlicher Text über {max_cluster_accounts} Accounts im Cluster ({', '.join(clusters[:2])}).",
+                strong=True,
+            )
+        elif narrative_clusters:
+            sim_note = f", Ø Ähnlichkeit {max_narrative_sim:.2f}" if max_narrative_sim is not None else ""
+            add_signal(
+                "narrative_cluster_coordination",
+                14.0,
+                f"Semantisches Narrativ-Cluster (umformulierte Kernbotschaft über {max_narrative_accounts} Accounts{sim_note}).",
                 strong=True,
             )
 
@@ -270,6 +297,47 @@ class BotScorer:
                 16.0,
                 f"Teilnahme an verdächtiger {chain_plat}-Scam-Antwortkette.",
                 strong=True,
+            )
+
+        if account_behavior.get("in_cross_target_coactivity"):
+            co_peers = int(account_behavior.get("coactivity_peer_count") or 0)
+            co_targets = int(account_behavior.get("coactivity_shared_targets") or 0)
+            co_sync = int(account_behavior.get("coactivity_sync_targets") or 0)
+            add_signal(
+                "cross_target_coactivity",
+                16.0,
+                f"Zielübergreifende Ko-Aktivität mit {co_peers} Account(s) über {co_targets} geteilte Ziele ({co_sync} zeitnah synchron).",
+                strong=True,
+            )
+
+        # --- 6b. Temporal entropy & sleep-gap automation anomalies ---
+        if account_behavior.get("regular_posting_cadence"):
+            cv_val = account_behavior.get("inter_arrival_cv")
+            add_signal(
+                "regular_posting_cadence",
+                14.0,
+                f"Maschinell regelmäßige Posting-Taktung (Inter-Arrival-Variationskoeffizient CV={cv_val:.3f} <= 0,18).",
+                strong=True,
+            )
+
+        if account_behavior.get("no_sleep_window_24h"):
+            sleep_h = account_behavior.get("max_sleep_gap_hours")
+            add_signal(
+                "no_sleep_window_24h",
+                16.0,
+                f"Durchgehende 24/7-Aktivität ohne menschliche Schlafpause (längste Inaktivität: {sleep_h}h).",
+                strong=True,
+            )
+
+        # --- 6c. Unsupervised ML Anomaly Detection (IsolationForest — weak booster, respects FP gate) ---
+        anomaly_info = ml_anomaly or {}
+        if anomaly_info.get("is_ml_anomaly"):
+            anom_score = float(anomaly_info.get("ml_anomaly_score") or 0.0)
+            add_signal(
+                "ml_anomaly_outlier",
+                10.0,
+                f"Statistischer Verhaltens-Ausreißer laut IsolationForest (Anomalie-Score {anom_score:.1f}/100).",
+                strong=False,
             )
 
         # --- 7. Weighted aggregation + False-Positive Protection Gate ---
@@ -292,6 +360,9 @@ class BotScorer:
             and not account_behavior.get("has_numeric_handle")
             and not account_behavior.get("suspicious_follow_ratio")
             and not account_behavior.get("in_sync_burst")
+            and not account_behavior.get("in_cross_target_coactivity")
+            and not account_behavior.get("regular_posting_cadence")
+            and not account_behavior.get("no_sleep_window_24h")
             and max_hijacking < 0.45
         )
         if is_established_organic and strong_count <= 1:
@@ -308,9 +379,21 @@ class BotScorer:
         else:
             cap = 100.0
 
-        final_score = min(raw_score, cap)
+        rule_score = min(raw_score, cap)
         if cap < 100.0 and raw_score > cap:
             fp_cap_applied = True
+
+        # Optional Human-in-the-Loop Active-Learning probability blend
+        cal = ml_calibration or {}
+        final_score = rule_score
+        if cal.get("active") and cal.get("ml_bot_probability") is not None:
+            blend_w = float(cal.get("blend_weight") or 0.0)
+            ml_prob = float(cal["ml_bot_probability"])
+            blended = (1.0 - blend_w) * rule_score + blend_w * ml_prob
+            # Preserve FP safety: accounts with 0 strong signals stay <= 35 even after blending
+            if strong_count == 0:
+                blended = min(blended, 35.0)
+            final_score = blended
 
         final_score = round(max(0.0, min(100.0, final_score)), 2)
 
@@ -323,6 +406,11 @@ class BotScorer:
             "max_hashtag_count": max_hashtag_count,
             "clusters": clusters,
             "max_cluster_account_count": max_cluster_accounts,
+            "narrative_clusters": narrative_clusters,
+            "max_narrative_account_count": max_narrative_accounts,
+            "max_narrative_similarity": round(max_narrative_sim, 4)
+            if max_narrative_sim is not None
+            else None,
         }
 
         bot_type = self._determine_bot_type(
@@ -337,8 +425,25 @@ class BotScorer:
             reasons.append(
                 f"False-Positive-Schutz aktiv: Score auf {cap:.0f} begrenzt ({strong_count} starke(s) Signal(e) reichen allein nicht für > 70)."
             )
+        if cal.get("active") and cal.get("ml_bot_probability") is not None:
+            reasons.append(
+                f"Active-Learning-Kalibrierung aktiv: ML-Bot-Wahrscheinlichkeit {float(cal['ml_bot_probability']):.1f}% (Gewicht {float(cal.get('blend_weight') or 0):.0%})."
+            )
         if not reasons:
             reasons.append("Keine auffälligen Bot-Indikatoren erkannt.")
+
+        ml_calibrator_meta = {
+            "anomaly_score": anomaly_info.get("ml_anomaly_score"),
+            "is_anomaly": bool(anomaly_info.get("is_ml_anomaly", False)),
+            "cohort_size": int(anomaly_info.get("cohort_size") or 0),
+            "active_learning_active": bool(cal.get("active", False)),
+            "ml_bot_probability": cal.get("ml_bot_probability"),
+            "blend_weight": float(cal.get("blend_weight") or 0.0),
+            "bot_labels": int(cal.get("bot_labels") or 0),
+            "human_labels": int(cal.get("human_labels") or 0),
+            "top_ml_factors": list(cal.get("top_ml_factors") or []),
+            "rule_score_before_blend": round(rule_score, 2),
+        }
 
         indicators = {
             "bot_score": final_score,
@@ -349,6 +454,7 @@ class BotScorer:
             "established_organic_dampening": is_established_organic and strong_count <= 1,
             "signals": signals,
             "nlp_summary": nlp_summary,
+            "ml_calibrator": ml_calibrator_meta,
             "behavior_summary": {
                 "account_age_days": account_behavior.get("account_age_days"),
                 "has_numeric_handle": account_behavior.get("has_numeric_handle"),
@@ -357,11 +463,23 @@ class BotScorer:
                 "suspicious_follow_ratio": account_behavior.get("suspicious_follow_ratio"),
                 "zero_videos": account_behavior.get("zero_videos"),
                 "hidden_subscribers": account_behavior.get("hidden_subscribers"),
+                "yt_young_zero_video_hidden": account_behavior.get("yt_young_zero_video_hidden"),
+                "reddit_low_karma_new": account_behavior.get("reddit_low_karma_new"),
+                "reddit_sleeper": account_behavior.get("reddit_sleeper"),
                 "has_suspicious_url": account_behavior.get("has_suspicious_url"),
                 "has_scam_cta": account_behavior.get("has_scam_cta"),
                 "has_unicode_obfuscation": account_behavior.get("has_unicode_obfuscation"),
                 "in_sync_burst": account_behavior.get("in_sync_burst"),
                 "in_scam_reply_chain": account_behavior.get("in_scam_reply_chain"),
+                "in_cross_target_coactivity": account_behavior.get("in_cross_target_coactivity"),
+                "coactivity_peer_count": account_behavior.get("coactivity_peer_count"),
+                "coactivity_shared_targets": account_behavior.get("coactivity_shared_targets"),
+                "coactivity_sync_targets": account_behavior.get("coactivity_sync_targets"),
+                "regular_posting_cadence": account_behavior.get("regular_posting_cadence"),
+                "no_sleep_window_24h": account_behavior.get("no_sleep_window_24h"),
+                "hourly_entropy": account_behavior.get("hourly_entropy"),
+                "max_sleep_gap_hours": account_behavior.get("max_sleep_gap_hours"),
+                "inter_arrival_cv": account_behavior.get("inter_arrival_cv"),
             },
             "reasons": reasons,
         }
@@ -389,8 +507,13 @@ class BotScorer:
         has_obfuscation = bool(behavior.get("has_unicode_obfuscation"))
         in_burst = bool(behavior.get("in_sync_burst"))
         has_cluster = bool(nlp_summary.get("clusters"))
+        has_narrative = bool(nlp_summary.get("narrative_clusters"))
+        in_coactivity = bool(behavior.get("in_cross_target_coactivity"))
         susp_follow = bool(behavior.get("suspicious_follow_ratio"))
         in_scam_chain = bool(behavior.get("in_scam_reply_chain"))
+        cadence_anom = bool(
+            behavior.get("regular_posting_cadence") or behavior.get("no_sleep_window_24h")
+        )
 
         if has_scam_cta or (
             has_susp_url
@@ -401,10 +524,10 @@ class BotScorer:
         if has_susp_url or has_obfuscation or in_scam_chain:
             return BOT_TYPE_CLICKBAIT
 
-        if has_cluster and in_burst:
+        if (has_cluster and in_burst) or in_coactivity or has_narrative:
             return BOT_TYPE_CAMPAIGN
 
-        if susp_follow or in_burst:
+        if susp_follow or in_burst or cadence_anom:
             return BOT_TYPE_ENGAGEMENT
 
         if has_cluster:
