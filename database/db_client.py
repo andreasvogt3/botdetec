@@ -1,4 +1,7 @@
-"""PostgreSQL database client for Neon using psycopg2 and python-dotenv."""
+"""PostgreSQL database client for Neon using psycopg2 and python-dotenv.
+
+Optimized for Neon serverless compute efficiency via batched execute_values upserts.
+"""
 
 from __future__ import annotations
 
@@ -94,101 +97,78 @@ class DatabaseClient:
             with conn.cursor() as cur:
                 cur.execute(sql)
 
-    def upsert_bot_record(self, record: Mapping[str, Any]) -> dict[str, Any]:
-        """Insert or update a single bot record and return the stored row."""
-        rows = self.batch_insert_bot_records([record])
-        return rows[0]
-
-    def batch_insert_bot_records(
+    def upsert_accounts(
         self,
-        records: Sequence[Mapping[str, Any]],
+        accounts: Sequence[Mapping[str, Any]],
         page_size: int = 500,
-    ) -> list[dict[str, Any]]:
-        """Batch-insert (upsert on external_id) bot records using execute_values."""
-        if not records:
-            return []
-
-        query = """
-            INSERT INTO bot_records (
-                external_id,
-                platform,
-                username,
-                bot_score,
-                is_bot,
-                confidence,
-                detection_reason,
-                features
-            )
-            VALUES %s
-            ON CONFLICT (external_id) DO UPDATE SET
-                platform = EXCLUDED.platform,
-                username = EXCLUDED.username,
-                bot_score = EXCLUDED.bot_score,
-                is_bot = EXCLUDED.is_bot,
-                confidence = EXCLUDED.confidence,
-                detection_reason = EXCLUDED.detection_reason,
-                features = EXCLUDED.features,
-                last_seen_at = NOW(),
-                updated_at = NOW()
-            RETURNING *;
-        """
-
-        values = [
-            (
-                r["external_id"],
-                r.get("platform", "unknown"),
-                r.get("username"),
-                float(r["bot_score"]),
-                bool(r.get("is_bot", False)),
-                float(r["confidence"]) if r.get("confidence") is not None else None,
-                r.get("detection_reason"),
-                Json(r.get("features") or {}),
-            )
-            for r in records
-        ]
-
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                rows = execute_values(
-                    cur,
-                    query,
-                    values,
-                    page_size=page_size,
-                    fetch=True,
-                )
-                return [dict(row) for row in rows]
-
-    def batch_insert_bot_events(
-        self,
-        events: Sequence[Mapping[str, Any]],
-        page_size: int = 1000,
     ) -> int:
-        """Batch-insert bot activity/detection events using execute_values."""
-        if not events:
+        """Batch-upsert account records into Neon using psycopg2.extras.execute_values."""
+        if not accounts:
             return 0
 
+        # Deduplicate by account_id within the same batch (last write wins)
+        deduped: dict[str, Mapping[str, Any]] = {
+            str(acc["account_id"]): acc for acc in accounts
+        }
+
         query = """
-            INSERT INTO bot_events (
-                bot_record_id,
-                event_type,
-                source_ip,
-                user_agent,
-                payload,
-                score_delta
+            INSERT INTO accounts (
+                account_id,
+                platform,
+                platform_account_id,
+                handle,
+                display_name,
+                account_created_at,
+                account_age_days,
+                followers_count,
+                following_count,
+                media_count,
+                hidden_subscribers,
+                is_default_avatar,
+                bot_score,
+                bot_type,
+                indicators,
+                profile_metadata
             )
-            VALUES %s;
+            VALUES %s
+            ON CONFLICT (account_id) DO UPDATE SET
+                handle = EXCLUDED.handle,
+                display_name = EXCLUDED.display_name,
+                account_created_at = COALESCE(EXCLUDED.account_created_at, accounts.account_created_at),
+                account_age_days = EXCLUDED.account_age_days,
+                followers_count = EXCLUDED.followers_count,
+                following_count = EXCLUDED.following_count,
+                media_count = EXCLUDED.media_count,
+                hidden_subscribers = EXCLUDED.hidden_subscribers,
+                is_default_avatar = EXCLUDED.is_default_avatar,
+                bot_score = EXCLUDED.bot_score,
+                bot_type = EXCLUDED.bot_type,
+                indicators = EXCLUDED.indicators,
+                profile_metadata = EXCLUDED.profile_metadata,
+                last_seen_at = NOW(),
+                updated_at = NOW();
         """
 
         values = [
             (
-                int(e["bot_record_id"]),
-                e["event_type"],
-                e.get("source_ip"),
-                e.get("user_agent"),
-                Json(e.get("payload") or {}),
-                float(e["score_delta"]) if e.get("score_delta") is not None else None,
+                str(a["account_id"]),
+                a["platform"],
+                str(a["platform_account_id"]),
+                a.get("handle"),
+                a.get("display_name"),
+                a.get("account_created_at"),
+                float(a["account_age_days"]) if a.get("account_age_days") is not None else None,
+                int(a["followers_count"]) if a.get("followers_count") is not None else None,
+                int(a["following_count"]) if a.get("following_count") is not None else None,
+                int(a["media_count"]) if a.get("media_count") is not None else None,
+                bool(a.get("hidden_subscribers", False)),
+                bool(a.get("is_default_avatar", False)),
+                round(float(a.get("bot_score", 0.0)), 2),
+                str(a.get("bot_type", "Unauffällig")),
+                Json(a.get("indicators") or {}),
+                Json(a.get("profile_metadata") or {}),
             )
-            for e in events
+            for a in deduped.values()
         ]
 
         with self.get_connection() as conn:
@@ -196,58 +176,199 @@ class DatabaseClient:
                 execute_values(cur, query, values, page_size=page_size)
         return len(values)
 
-    def get_bot_record_by_external_id(
-        self, external_id: str
-    ) -> Optional[dict[str, Any]]:
-        """Fetch a single bot record by its unique external_id."""
-        with self.get_connection() as conn:
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute(
-                    "SELECT * FROM bot_records WHERE external_id = %s;",
-                    (external_id,),
-                )
-                row = cur.fetchone()
-                return dict(row) if row is not None else None
-
-    def list_bot_records(
+    def upsert_posts(
         self,
-        is_bot: Optional[bool] = None,
+        posts: Sequence[Mapping[str, Any]],
+        page_size: int = 500,
+    ) -> int:
+        """Batch-upsert post records into Neon using psycopg2.extras.execute_values."""
+        if not posts:
+            return 0
+
+        deduped: dict[str, Mapping[str, Any]] = {
+            str(p["post_id"]): p for p in posts
+        }
+
+        query = """
+            INSERT INTO posts (
+                post_id,
+                platform,
+                platform_post_id,
+                account_id,
+                target_context,
+                parent_post_id,
+                is_reply,
+                text,
+                lang,
+                hashtags,
+                urls,
+                published_at,
+                like_count,
+                cluster_id,
+                nlp_metrics,
+                behavior_metrics
+            )
+            VALUES %s
+            ON CONFLICT (post_id) DO UPDATE SET
+                account_id = EXCLUDED.account_id,
+                target_context = EXCLUDED.target_context,
+                parent_post_id = EXCLUDED.parent_post_id,
+                is_reply = EXCLUDED.is_reply,
+                text = EXCLUDED.text,
+                lang = EXCLUDED.lang,
+                hashtags = EXCLUDED.hashtags,
+                urls = EXCLUDED.urls,
+                published_at = EXCLUDED.published_at,
+                like_count = EXCLUDED.like_count,
+                cluster_id = EXCLUDED.cluster_id,
+                nlp_metrics = EXCLUDED.nlp_metrics,
+                behavior_metrics = EXCLUDED.behavior_metrics,
+                updated_at = NOW();
+        """
+
+        values = [
+            (
+                str(p["post_id"]),
+                p["platform"],
+                str(p["platform_post_id"]),
+                str(p["account_id"]),
+                str(p["target_context"]),
+                str(p["parent_post_id"]) if p.get("parent_post_id") else None,
+                bool(p.get("is_reply", False)),
+                str(p.get("text") or ""),
+                p.get("lang"),
+                Json(list(p.get("hashtags") or [])),
+                Json(list(p.get("urls") or [])),
+                p.get("published_at"),
+                int(p.get("like_count") or 0),
+                str(p["cluster_id"]) if p.get("cluster_id") else None,
+                Json(p.get("nlp_metrics") or {}),
+                Json(p.get("behavior_metrics") or {}),
+            )
+            for p in deduped.values()
+        ]
+
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                execute_values(cur, query, values, page_size=page_size)
+        return len(values)
+
+    def replace_campaigns(
+        self,
+        campaigns: Sequence[Mapping[str, Any]],
+        target_contexts: Optional[Sequence[str]] = None,
+        page_size: int = 500,
+    ) -> int:
+        """Replace campaigns for the given target_contexts (or all) in one transaction."""
+        insert_query = """
+            INSERT INTO campaigns (
+                campaign_id,
+                platform,
+                target_context,
+                cluster_id,
+                campaign_type,
+                patient_zero_account_id,
+                account_ids,
+                account_count,
+                post_count,
+                avg_bot_score,
+                first_post_at,
+                last_post_at,
+                coordination_signals
+            )
+            VALUES %s
+            ON CONFLICT (campaign_id) DO UPDATE SET
+                platform = EXCLUDED.platform,
+                target_context = EXCLUDED.target_context,
+                cluster_id = EXCLUDED.cluster_id,
+                campaign_type = EXCLUDED.campaign_type,
+                patient_zero_account_id = EXCLUDED.patient_zero_account_id,
+                account_ids = EXCLUDED.account_ids,
+                account_count = EXCLUDED.account_count,
+                post_count = EXCLUDED.post_count,
+                avg_bot_score = EXCLUDED.avg_bot_score,
+                first_post_at = EXCLUDED.first_post_at,
+                last_post_at = EXCLUDED.last_post_at,
+                coordination_signals = EXCLUDED.coordination_signals,
+                updated_at = NOW();
+        """
+
+        values = [
+            (
+                str(c["campaign_id"]),
+                c["platform"],
+                str(c["target_context"]),
+                str(c["cluster_id"]) if c.get("cluster_id") else None,
+                str(c["campaign_type"]),
+                str(c["patient_zero_account_id"]) if c.get("patient_zero_account_id") else None,
+                Json(list(c.get("account_ids") or [])),
+                int(c.get("account_count") or 0),
+                int(c.get("post_count") or 0),
+                round(float(c.get("avg_bot_score", 0.0)), 2),
+                c.get("first_post_at"),
+                c.get("last_post_at"),
+                Json(c.get("coordination_signals") or {}),
+            )
+            for c in campaigns
+        ]
+
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                if target_contexts is not None:
+                    contexts = list(dict.fromkeys(str(ctx) for ctx in target_contexts if ctx))
+                    if contexts:
+                        cur.execute(
+                            "DELETE FROM campaigns WHERE target_context = ANY(%s);",
+                            (contexts,),
+                        )
+                else:
+                    cur.execute("DELETE FROM campaigns;")
+
+                if values:
+                    execute_values(cur, insert_query, values, page_size=page_size)
+
+        return len(values)
+
+    def get_top_accounts(
+        self,
+        limit: int = 20,
         platform: Optional[str] = None,
-        limit: int = 100,
     ) -> list[dict[str, Any]]:
-        """List bot records with optional filtering by is_bot and platform."""
-        clauses: list[str] = []
+        """Fetch highest-scoring accounts ordered by bot_score descending."""
         params: list[Any] = []
-
-        if is_bot is not None:
-            clauses.append("is_bot = %s")
-            params.append(is_bot)
+        where_sql = ""
         if platform is not None:
-            clauses.append("platform = %s")
+            where_sql = "WHERE platform = %s"
             params.append(platform)
-
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
 
         query = f"""
             SELECT *
-            FROM bot_records
+            FROM accounts
             {where_sql}
-            ORDER BY bot_score DESC, id DESC
+            ORDER BY bot_score DESC, account_id ASC
             LIMIT %s;
         """
-
         with self.get_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(query, params)
                 return [dict(row) for row in cur.fetchall()]
 
-    def delete_bot_record_by_external_id(self, external_id: str) -> int:
-        """Delete a bot record by external_id and return number of deleted rows."""
+    def list_campaigns(self) -> list[dict[str, Any]]:
+        """Return all stored campaigns ordered by average bot score descending."""
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    "SELECT * FROM campaigns ORDER BY avg_bot_score DESC, account_count DESC;"
+                )
+                return [dict(row) for row in cur.fetchall()]
+
+    def get_table_counts(self) -> dict[str, int]:
+        """Return row counts for accounts, posts, and campaigns."""
         with self.get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM bot_records WHERE external_id = %s;",
-                    (external_id,),
-                )
-                return cur.rowcount
+                counts: dict[str, int] = {}
+                for table in ("accounts", "posts", "campaigns"):
+                    cur.execute(f"SELECT COUNT(*) FROM {table};")
+                    counts[table] = int(cur.fetchone()[0])
+                return counts

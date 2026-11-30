@@ -1,42 +1,103 @@
--- Bot detection PostgreSQL schema for Neon
--- Safe to run repeatedly (idempotent).
+-- Final Neon PostgreSQL schema for botdetec (Phase 2)
+-- Replaces legacy test tables (bot_records, bot_events) with accounts, posts, and campaigns.
 
-CREATE TABLE IF NOT EXISTS bot_records (
-    id BIGSERIAL PRIMARY KEY,
-    external_id TEXT NOT NULL UNIQUE,
-    platform TEXT NOT NULL DEFAULT 'unknown',
-    username TEXT,
-    bot_score DOUBLE PRECISION NOT NULL CHECK (bot_score >= 0.0 AND bot_score <= 1.0),
-    is_bot BOOLEAN NOT NULL DEFAULT FALSE,
-    confidence DOUBLE PRECISION CHECK (confidence IS NULL OR (confidence >= 0.0 AND confidence <= 1.0)),
-    detection_reason TEXT,
-    features JSONB NOT NULL DEFAULT '{}'::jsonb,
+DROP TABLE IF EXISTS bot_events CASCADE;
+DROP TABLE IF EXISTS bot_records CASCADE;
+
+CREATE TABLE IF NOT EXISTS accounts (
+    account_id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    platform_account_id TEXT NOT NULL,
+    handle TEXT,
+    display_name TEXT,
+    account_created_at TIMESTAMPTZ,
+    account_age_days DOUBLE PRECISION,
+    followers_count INTEGER,
+    following_count INTEGER,
+    media_count INTEGER,
+    hidden_subscribers BOOLEAN NOT NULL DEFAULT FALSE,
+    is_default_avatar BOOLEAN NOT NULL DEFAULT FALSE,
+    bot_score DOUBLE PRECISION NOT NULL DEFAULT 0.0 CHECK (bot_score >= 0.0 AND bot_score <= 100.0),
+    bot_type TEXT NOT NULL DEFAULT 'Unauffällig',
+    indicators JSONB NOT NULL DEFAULT '{}'::jsonb,
+    profile_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (platform, platform_account_id)
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+    post_id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    platform_post_id TEXT NOT NULL,
+    account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    target_context TEXT NOT NULL,
+    parent_post_id TEXT,
+    is_reply BOOLEAN NOT NULL DEFAULT FALSE,
+    text TEXT NOT NULL,
+    lang TEXT,
+    hashtags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    urls JSONB NOT NULL DEFAULT '[]'::jsonb,
+    published_at TIMESTAMPTZ,
+    like_count INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    nlp_metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
+    behavior_metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (platform, platform_post_id)
+);
+
+CREATE TABLE IF NOT EXISTS campaigns (
+    campaign_id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL CHECK (platform IN ('youtube', 'x')),
+    target_context TEXT NOT NULL,
+    cluster_id TEXT,
+    campaign_type TEXT NOT NULL,
+    patient_zero_account_id TEXT REFERENCES accounts(account_id) ON DELETE SET NULL,
+    account_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    account_count INTEGER NOT NULL DEFAULT 0,
+    post_count INTEGER NOT NULL DEFAULT 0,
+    avg_bot_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    first_post_at TIMESTAMPTZ,
+    last_post_at TIMESTAMPTZ,
+    coordination_signals JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS bot_events (
-    id BIGSERIAL PRIMARY KEY,
-    bot_record_id BIGINT NOT NULL REFERENCES bot_records(id) ON DELETE CASCADE,
-    event_type TEXT NOT NULL,
-    source_ip INET,
-    user_agent TEXT,
-    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-    score_delta DOUBLE PRECISION,
-    occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+-- Indexes on bot_score, platform, target_context, cluster_id, and foreign keys
+CREATE INDEX IF NOT EXISTS idx_accounts_bot_score
+    ON accounts (bot_score DESC);
 
-CREATE INDEX IF NOT EXISTS idx_bot_records_platform_is_bot
-    ON bot_records (platform, is_bot);
+CREATE INDEX IF NOT EXISTS idx_accounts_platform
+    ON accounts (platform);
 
-CREATE INDEX IF NOT EXISTS idx_bot_records_bot_score
-    ON bot_records (bot_score DESC);
+CREATE INDEX IF NOT EXISTS idx_accounts_platform_bot_score
+    ON accounts (platform, bot_score DESC);
 
-CREATE INDEX IF NOT EXISTS idx_bot_events_bot_record_id
-    ON bot_events (bot_record_id);
+CREATE INDEX IF NOT EXISTS idx_posts_platform
+    ON posts (platform);
 
-CREATE INDEX IF NOT EXISTS idx_bot_events_occurred_at
-    ON bot_events (occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_target_context
+    ON posts (target_context);
+
+CREATE INDEX IF NOT EXISTS idx_posts_cluster_id
+    ON posts (cluster_id)
+    WHERE cluster_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_posts_account_id
+    ON posts (account_id);
+
+CREATE INDEX IF NOT EXISTS idx_campaigns_platform
+    ON campaigns (platform);
+
+CREATE INDEX IF NOT EXISTS idx_campaigns_target_context
+    ON campaigns (target_context);
+
+CREATE INDEX IF NOT EXISTS idx_campaigns_cluster_id
+    ON campaigns (cluster_id);
+
+CREATE INDEX IF NOT EXISTS idx_campaigns_patient_zero
+    ON campaigns (patient_zero_account_id);

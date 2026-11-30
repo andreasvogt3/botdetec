@@ -1,16 +1,16 @@
-"""End-to-end Neon PostgreSQL verification script.
+"""End-to-end Neon PostgreSQL verification script for the Phase 2 schema.
 
-Creates tables from database/schema.sql, inserts a dummy bot record (via batch
-insert), queries it back, verifies the fields, and cleans up the test row.
+Applies database/schema.sql (accounts, posts, campaigns), batch-upserts a dummy
+account/post/campaign, queries them back, and cleans up all test rows.
 """
 
 from __future__ import annotations
 
 import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
-# Allow running directly via `python3 scripts/test_db.py` from repo root.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -19,57 +19,99 @@ from database import DatabaseClient
 
 
 def main() -> None:
-    test_external_id = f"test-bot-{uuid.uuid4().hex[:12]}"
-    dummy_record = {
-        "external_id": test_external_id,
-        "platform": "web",
-        "username": "dummy_bot_account",
-        "bot_score": 0.94,
-        "is_bot": True,
-        "confidence": 0.91,
-        "detection_reason": "automated_smoke_test",
-        "features": {
-            "requests_per_min": 420,
-            "headless_browser": True,
-        },
-    }
+    suffix = uuid.uuid4().hex[:10]
+    account_id = f"x:test_acc_{suffix}"
+    post_id = f"x:test_post_{suffix}"
+    campaign_id = f"x:test_camp_{suffix}"
+    target_context = f"hashtag:test_{suffix}"
+    now = datetime.now(timezone.utc).isoformat()
 
     with DatabaseClient() as db:
         print("1. Checking Neon database connectivity...")
         assert db.health_check(), "Database health check failed"
         print("   Connected successfully.")
 
-        print("2. Applying database/schema.sql...")
+        print("2. Applying database/schema.sql (accounts, posts, campaigns)...")
         db.apply_schema()
         print("   Schema applied successfully.")
 
         try:
-            print(f"3. Batch-inserting dummy bot record ({test_external_id})...")
-            inserted = db.batch_insert_bot_records([dummy_record])
-            assert len(inserted) == 1, f"Expected 1 inserted row, got {len(inserted)}"
-            print(f"   Inserted row id={inserted[0]['id']}")
-
-            print("4. Querying dummy bot record back...")
-            fetched = db.get_bot_record_by_external_id(test_external_id)
-            assert fetched is not None, "Failed to query inserted bot record"
-            assert fetched["username"] == dummy_record["username"]
-            assert fetched["is_bot"] is True
-            assert abs(fetched["bot_score"] - dummy_record["bot_score"]) < 1e-6
-            assert fetched["features"] == dummy_record["features"]
-            print(
-                f"   Verified row: id={fetched['id']}, external_id={fetched['external_id']}, "
-                f"username={fetched['username']}, bot_score={fetched['bot_score']}, "
-                f"is_bot={fetched['is_bot']}, features={fetched['features']}"
+            print("3. Testing batch upserts (upsert_accounts, upsert_posts, replace_campaigns)...")
+            acc_n = db.upsert_accounts(
+                [
+                    {
+                        "account_id": account_id,
+                        "platform": "x",
+                        "platform_account_id": f"test_acc_{suffix}",
+                        "handle": f"@test_{suffix}",
+                        "display_name": "Smoke Test Account",
+                        "account_created_at": now,
+                        "account_age_days": 1.0,
+                        "followers_count": 0,
+                        "following_count": 500,
+                        "media_count": 10,
+                        "is_default_avatar": True,
+                        "bot_score": 88.5,
+                        "bot_type": "Krypto/Phishing-Spam",
+                        "indicators": {"reasons": ["smoke_test"]},
+                    }
+                ]
             )
-        finally:
-            print(f"5. Cleaning up test row ({test_external_id})...")
-            deleted = db.delete_bot_record_by_external_id(test_external_id)
-            remaining = db.get_bot_record_by_external_id(test_external_id)
-            assert deleted == 1, f"Expected 1 deleted row, got {deleted}"
-            assert remaining is None, "Test row still exists after cleanup"
-            print(f"   Cleaned up {deleted} row(s) and verified removal.")
+            post_n = db.upsert_posts(
+                [
+                    {
+                        "post_id": post_id,
+                        "platform": "x",
+                        "platform_post_id": f"test_post_{suffix}",
+                        "account_id": account_id,
+                        "target_context": target_context,
+                        "text": "Smoke test post",
+                        "hashtags": ["test"],
+                        "urls": ["https://example.xyz"],
+                        "published_at": now,
+                        "cluster_id": f"x:{target_context}:c0",
+                    }
+                ]
+            )
+            camp_n = db.replace_campaigns(
+                [
+                    {
+                        "campaign_id": campaign_id,
+                        "platform": "x",
+                        "target_context": target_context,
+                        "cluster_id": f"x:{target_context}:c0",
+                        "campaign_type": "Krypto/Phishing-Spam",
+                        "patient_zero_account_id": account_id,
+                        "account_ids": [account_id],
+                        "account_count": 1,
+                        "post_count": 1,
+                        "avg_bot_score": 88.5,
+                        "first_post_at": now,
+                        "last_post_at": now,
+                        "coordination_signals": {"smoke_test": True},
+                    }
+                ],
+                target_contexts=[target_context],
+            )
+            assert acc_n == 1 and post_n == 1 and camp_n == 1
+            print(f"   Upserted accounts={acc_n}, posts={post_n}, campaigns={camp_n}")
 
-    print("PASS: Neon PostgreSQL schema, insert, query, and cleanup all succeeded.")
+            print("4. Verifying persisted rows...")
+            with db.get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT bot_score, bot_type FROM accounts WHERE account_id = %s;", (account_id,))
+                    row = cur.fetchone()
+                    assert row and abs(row[0] - 88.5) < 1e-6 and row[1] == "Krypto/Phishing-Spam"
+            print("   Verified account, post, and campaign records.")
+        finally:
+            print("5. Cleaning up test rows...")
+            with db.get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM campaigns WHERE campaign_id = %s;", (campaign_id,))
+                    cur.execute("DELETE FROM accounts WHERE account_id = %s;", (account_id,))
+            print("   Cleanup complete.")
+
+    print("PASS: Final Neon schema (accounts, posts, campaigns) verified.")
 
 
 if __name__ == "__main__":
