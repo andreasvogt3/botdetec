@@ -122,21 +122,30 @@ def inject_global_css() -> None:
         /* Hide noisy Streamlit chrome while preserving sidebar toggle without clipping the top banner */
         #MainMenu { visibility: hidden; }
         footer { visibility: hidden; }
-        header[data-testid="stHeader"] {
+        header[data-testid="stHeader"],
+        .stAppHeader,
+        header.stAppHeader {
             background: transparent !important;
+            background-color: transparent !important;
             backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
             box-shadow: none !important;
             pointer-events: none;
         }
         header[data-testid="stHeader"] button,
-        header[data-testid="stHeader"] a {
+        header[data-testid="stHeader"] a,
+        .stAppHeader button,
+        .stAppHeader a {
             pointer-events: auto;
         }
 
-        /* Wide-screen executive canvas (clears fixed 3.75rem Streamlit top header bar) */
+        /* Wide-screen executive canvas (clears fixed 3.75rem Streamlit top header bar across all versions) */
         .block-container,
+        section.main .block-container,
+        section[data-testid="stMain"] .block-container,
+        div[data-testid="stAppViewBlockContainer"],
         div[data-testid="stMainBlockContainer"] {
-            padding-top: 3.75rem !important;
+            padding-top: 4rem !important;
             padding-bottom: 3rem !important;
             padding-left: 2rem !important;
             padding-right: 2rem !important;
