@@ -119,17 +119,24 @@ def inject_global_css() -> None:
             font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace !important;
         }
 
-        /* Hide noisy Streamlit chrome while preserving sidebar toggle */
+        /* Hide noisy Streamlit chrome while preserving sidebar toggle without clipping the top banner */
         #MainMenu { visibility: hidden; }
         footer { visibility: hidden; }
         header[data-testid="stHeader"] {
-            background: rgba(9, 14, 26, 0.72);
-            backdrop-filter: blur(8px);
+            background: transparent !important;
+            backdrop-filter: none !important;
+            box-shadow: none !important;
+            pointer-events: none;
+        }
+        header[data-testid="stHeader"] button,
+        header[data-testid="stHeader"] a {
+            pointer-events: auto;
         }
 
-        /* Wide-screen executive canvas */
-        .block-container {
-            padding-top: 1.35rem !important;
+        /* Wide-screen executive canvas (clears fixed 3.75rem Streamlit top header bar) */
+        .block-container,
+        div[data-testid="stMainBlockContainer"] {
+            padding-top: 3.75rem !important;
             padding-bottom: 3rem !important;
             padding-left: 2rem !important;
             padding-right: 2rem !important;
@@ -141,7 +148,8 @@ def inject_global_css() -> None:
             background: linear-gradient(180deg, #0C1324 0%, #090E1A 100%);
             border-right: 1px solid rgba(148, 163, 184, 0.12);
         }
-        section[data-testid="stSidebar"] .block-container {
+        section[data-testid="stSidebar"] .block-container,
+        section[data-testid="stSidebar"] div[data-testid="stSidebarUserContent"] {
             padding-top: 1.1rem !important;
             padding-left: 1rem !important;
             padding-right: 1rem !important;
