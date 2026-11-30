@@ -1,4 +1,4 @@
-"""X (Twitter) API v2 hashtag collector with realistic sample fallback."""
+"""X (Twitter) hashtag collector: X API v2, Playwright session collector, or sample fallback."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import sys
 import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -579,37 +580,77 @@ class XCollector:
         return output_path
 
 
-def fetch_x_hashtag_data(hashtag: str, max_tweets: int = 100) -> dict[str, Any]:
+def fetch_x_hashtag_data(
+    hashtag: str,
+    max_tweets: int = 100,
+    source: Optional[str] = None,
+    headless: bool = True,
+) -> dict[str, Any]:
     """Fetch recent X tweets and author metadata for a hashtag and save to JSON.
 
-    If ``X_BEARER_TOKEN`` is not configured in ``.env``, automatically falls back
-    to :func:`generate_sample_x_data` using the identical JSON schema.
+    Source selection (``source`` argument or ``X_DATA_SOURCE`` in ``.env``, default ``auto``):
+
+    * ``auto``: ``X_BEARER_TOKEN`` set -> X API v2; else ``X_SESSION_FILE`` exists ->
+      Playwright GraphQL collector; else :func:`generate_sample_x_data`. If the Playwright
+      collector fails in ``auto`` mode, the sample fallback is used and the reason is stored
+      in ``fallback_reason``.
+    * ``api`` / ``playwright`` / ``sample``: force exactly this source (errors are raised).
 
     Saves the output to ``data/raw/x_<hashtag>.json``.
 
     Args:
         hashtag: Target hashtag (with or without leading ``#``).
         max_tweets: Maximum number of tweets to fetch or generate.
+        source: Optional override for ``X_DATA_SOURCE``.
+        headless: Run the Playwright browser headless (only for the Playwright source).
 
     Returns:
         Combined dictionary with keys ``hashtag``, ``source``, ``fetched_at``,
         ``tweets``, and ``users``.
     """
+    from collectors.x_source import resolve_x_source
+
     clean_tag = _clean_hashtag(hashtag)
     collector = XCollector()
+    status = resolve_x_source(source)
+    payload: dict[str, Any]
 
-    if collector.bearer_token:
+    if status.resolved == "api":
+        if not collector.bearer_token:
+            raise ValueError("X_DATA_SOURCE=api, aber X_BEARER_TOKEN ist nicht gesetzt.")
         tweets, users = collector.fetch_hashtag_posts(
             hashtag=clean_tag,
             max_results=max_tweets,
         )
-        payload: dict[str, Any] = {
+        payload = {
             "hashtag": clean_tag,
             "source": "x_api",
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "tweets": tweets,
             "users": users,
         }
+    elif status.resolved == "playwright":
+        from collectors.x_scraper import XScraperError, scrape_x_hashtag
+
+        try:
+            payload = scrape_x_hashtag(
+                hashtag=clean_tag,
+                max_tweets=max_tweets,
+                session_file=str(status.session_file),
+                headless=headless,
+                save=False,
+            )
+        except (XScraperError, ImportError) as exc:
+            if status.requested != "auto":
+                raise
+            print(
+                f"WARNUNG: Playwright-Collector fehlgeschlagen ({exc}). "
+                "Verwende Demo-Daten (sample_fallback).",
+                file=sys.stderr,
+                flush=True,
+            )
+            payload = generate_sample_x_data(hashtag=clean_tag, count=max_tweets)
+            payload["fallback_reason"] = str(exc)
     else:
         payload = generate_sample_x_data(hashtag=clean_tag, count=max_tweets)
 

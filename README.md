@@ -26,7 +26,7 @@
 
 - **YouTube- & X-Datenerfassung:**
   - **YouTube Data API v3:** Automatische Auflösung von Kanal-Handles (`@Kanalname`), Kanal-URLs, Channel-IDs (`UC...`) und Video-/Shorts-URLs inkl. **Shorts-Filter (> 3 Min.)**, Videolänge, Kommentaranzahl, Top-Level-Kommentaren, Antworten (Replies) sowie 50er-Batch-Kanal-Metadaten (inkl. `country`).
-  - **X API v2 (Tweepy) + Sample-Fallback:** Ruft aktuelle Hashtag-Tweets inkl. Profil-Metadaten und Standort (`location`) ab. Ist kein `X_BEARER_TOKEN` hinterlegt, erzeugt der Collector automatisch realistische Testdaten im identischen Schema (inkl. normaler Nutzer, Ironie/Gegenrede als False-Positive-Test und koordinierter Krypto-Bots).
+  - **X API v2 (Tweepy), Playwright-Session-Collector + Sample-Fallback:** Ruft aktuelle Hashtag-Tweets inkl. Profil-Metadaten und Standort (`location`) ab. Ist kein `X_BEARER_TOKEN` hinterlegt, erzeugt der Collector automatisch realistische Testdaten im identischen Schema (inkl. normaler Nutzer, Ironie/Gegenrede als False-Positive-Test und koordinierter Krypto-Bots).
 - **Lokale NLP-, Verhaltens- & Netzwerkanalyse (keine Vektoren in der DB):**
   - Lokale Satz-Embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) für **Hashtag-Hijacking-Erkennung** und **DBSCAN-Spintax-Clustering** (Embeddings bleiben im RAM und werden nicht in Neon gespeichert).
   - Verhaltens- & Profilsignale: Account-Alter, numerische Handles, Follower/Following-Ratio, Default-Avatar, Phishing-/Krypto-URLs, Unicode-Homoglyphen (ohne Emoji-Fehlalarme), zeitliche Sync-Bursts (`<= 60s`) und YouTube-Scam-Antwortketten.
@@ -49,7 +49,9 @@ botdetec/
 │   └── logo_banner.png         # Original-Banner (16:9)
 ├── collectors/
 │   ├── youtube_collector.py    # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
-│   └── x_collector.py          # X API v2 (Tweepy) + realistischer Sample-Fallback
+│   ├── x_collector.py          # X-Quellenkette: API v2 -> Playwright -> Sample-Fallback
+│   ├── x_scraper.py            # Playwright-Collector (SearchTimeline-GraphQL, x-login)
+│   └── x_source.py             # Leichtgewichtige Quellenerkennung (für Dashboard-Status)
 ├── analyzers/
 │   ├── nlp_features.py         # Lokale MiniLM-Embeddings, Hashtag-Hijacking, DBSCAN-Cluster
 │   ├── behavior_features.py    # Account-Alter, Handles, URLs, Homoglyphen, Bursts, Reply-Chains
@@ -144,6 +146,27 @@ Kopiere `.env.example` nach `.env` (`.env` wird niemals nach Git committed):
 | `DATABASE_URL` | Ja | Pooled Neon PostgreSQL Connection String (`postgresql://...?sslmode=require`) |
 | `YOUTUBE_API_KEY` | Für YouTube | YouTube Data API v3 Schlüssel aus der Google Cloud Console |
 | `X_BEARER_TOKEN` | Optional | X API v2 Bearer Token. Bleibt das Feld leer, nutzt `fetch-x` automatisch den Sample-Fallback |
+| `X_DATA_SOURCE` | Optional | X-Datenquelle: `auto` (Standard), `api`, `playwright` oder `sample` |
+| `X_SESSION_FILE` | Optional | Pfad zur Playwright-Session (Standard: `data/x_session.json`, gitignored) |
+
+### X-Datenquellen
+
+Bei `X_DATA_SOURCE=auto` gilt folgende Reihenfolge:
+
+1. **X API v2:** wenn `X_BEARER_TOKEN` gesetzt ist (kostenpflichtig, pay-per-use).
+2. **Playwright-Session:** wenn `X_SESSION_FILE` existiert. Der Collector öffnet die normale X-Suche in Chromium und liest die `SearchTimeline`-GraphQL-Antworten der Web-App mit (`source: "playwright_scraper"`).
+3. **Demo-Fallback:** realistische Beispieldaten (`source: "sample_fallback"`) – im Dashboard als *Demo-Fallback* gekennzeichnet.
+
+Playwright-Session einmalig einrichten:
+
+```bash
+pip install -r requirements.txt
+python3 -m playwright install chromium
+python3 main.py x-login          # Browser öffnet sich -> manuell einloggen -> [Enter] im Terminal
+python3 main.py fetch-x --hashtag <HASHTAG> --max 50 --source playwright
+```
+
+> **Hinweis:** `data/x_session.json` enthält Login-Cookies und darf nie geteilt oder committed werden. Automatisiertes Sammeln kann gegen die Nutzungsbedingungen von X verstoßen und zu Einschränkungen des verwendeten Accounts führen – nur kleine Mengen zu Forschungszwecken abrufen. Der Collector stoppt bei Rate-Limits (HTTP 429), abgelaufener Session oder Verifizierungsabfragen und umgeht diese nicht.
 
 ---
 
@@ -174,7 +197,7 @@ In der linken **Sidebar** findest du die Navigation, eine kompakte Live-Übersic
 
 ### 5. Scans, Watchlist & Datenbank-Reset
 - **YouTube-Auswahl:** Kanal-Handle (`@Name`), Kanal-URL, Channel-ID oder Video-URL prüfen, **Shorts (> 3 Min.) optional ausblenden**, gewünschte Videos per Checkbox wählen und mit einem Klick abrufen & analysieren.
-- **X-Hashtag-Auswahl:** Kommagetrennte Hashtags (`#<Hashtag1>, #<Hashtag2>`) sofort analysieren oder speichern.
+- **X-Hashtag-Auswahl:** Kommagetrennte Hashtags (`#<Hashtag1>, #<Hashtag2>`) sofort analysieren oder speichern. Ein Status-Hinweis zeigt die aktive X-Datenquelle (`X API`, `Playwright-Session aktiv` oder `Demo-Fallback`).
 - **Gespeicherte Watchlist:** Aktiv/Inaktiv-Status umschalten, Einträge entfernen oder **alle aktiven Ziele mit einem Klick scannen**.
 - **Datenbank-Verwaltung & Reset:** Nach Aktivieren der Bestätigungs-Checkbox kannst du alle Analysedaten leeren (Watchlist bleibt erhalten), einen kompletten Reset inkl. Watchlist durchführen oder gezielt ein einzelnes Video bzw. einen Hashtag entfernen.
 
@@ -191,8 +214,10 @@ python3 main.py fetch-youtube --video-id <VIDEO_ID> --max 100
 # 2. Neueste reguläre Videos eines YouTube-Kanals abrufen, Shorts ignorieren & direkt in Neon analysieren
 python3 main.py fetch-youtube --channel "@Kanalname" --videos 5 --max 100 --exclude-shorts
 
-# 3. X-Hashtag abrufen (mit X API v2 oder automatischem Sample-Fallback)
+# 3. X-Hashtag abrufen (X API v2 -> Playwright-Session -> Sample-Fallback)
 python3 main.py fetch-x --hashtag <HASHTAG> --max 50
+python3 main.py fetch-x --hashtag <HASHTAG> --max 50 --source playwright --headed
+python3 main.py x-login   # einmalige manuelle Anmeldung für die Playwright-Quelle
 
 # 4. Lokale Rohdateien aus data/raw/ analysieren & in Neon PostgreSQL speichern
 python3 main.py analyze --input data/raw/

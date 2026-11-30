@@ -71,12 +71,34 @@ def run_fetch_youtube_channel(
     return summary
 
 
-def run_fetch_x(hashtag: str, max_tweets: int = 100) -> None:
+def run_fetch_x(
+    hashtag: str,
+    max_tweets: int = 100,
+    source: Optional[str] = None,
+    headless: bool = True,
+) -> None:
     """Fetch X hashtag tweets and user metadata, save to JSON, and inspect the output."""
     clean_tag = _clean_hashtag(hashtag)
-    fetch_x_hashtag_data(hashtag=clean_tag, max_tweets=max_tweets)
+    fetch_x_hashtag_data(
+        hashtag=clean_tag,
+        max_tweets=max_tweets,
+        source=source,
+        headless=headless,
+    )
     output_path = X_RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
     inspect_raw_file(output_path)
+
+
+def run_x_login(session_file: Optional[str] = None) -> None:
+    """Open a visible browser for a one-time manual X login and store the session file."""
+    from collectors.x_scraper import create_x_session
+
+    console = _make_safe_console(width=120)
+    path = create_x_session(session_file)
+    console.print(
+        f"[bold green]X-Session gespeichert:[/bold green] {escape(str(path))}\n"
+        "Die Datei enthält Login-Cookies – niemals teilen oder committen (ist in .gitignore)."
+    )
 
 
 def _discover_json_files(input_path: Path) -> list[Path]:
@@ -743,6 +765,34 @@ def build_parser() -> argparse.ArgumentParser:
         default=100,
         help="Maximum number of tweets to fetch (default: 100).",
     )
+    fetch_x_parser.add_argument(
+        "--source",
+        choices=("auto", "api", "playwright", "sample"),
+        default=None,
+        help=(
+            "X data source (default: X_DATA_SOURCE from .env or 'auto'). "
+            "auto = X_BEARER_TOKEN -> Playwright session -> sample fallback."
+        ),
+    )
+    fetch_x_parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="Show the Chromium window while collecting (Playwright source only).",
+    )
+
+    x_login_parser = subparsers.add_parser(
+        "x-login",
+        help="One-time manual X login in a visible browser; stores the session for the Playwright source.",
+        description=(
+            "Opens Chromium at x.com/i/flow/login. Log in manually with your own account, "
+            "then press Enter in the terminal to save the session (storage_state)."
+        ),
+    )
+    x_login_parser.add_argument(
+        "--session-file",
+        default=None,
+        help="Target session file (default: X_SESSION_FILE from .env or data/x_session.json).",
+    )
 
     collect_parser = subparsers.add_parser(
         "collect",
@@ -833,8 +883,22 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             )
         else:
             run_fetch_youtube(video_id=args.video_id, max_comments=args.max_comments)
-    elif args.command == "fetch-x":
-        run_fetch_x(hashtag=args.hashtag, max_tweets=args.max_tweets)
+    elif args.command in ("fetch-x", "x-login"):
+        from collectors.x_scraper import XScraperError
+
+        try:
+            if args.command == "fetch-x":
+                run_fetch_x(
+                    hashtag=args.hashtag,
+                    max_tweets=args.max_tweets,
+                    source=args.source,
+                    headless=not args.headed,
+                )
+            else:
+                run_x_login(session_file=args.session_file)
+        except (XScraperError, ValueError) as exc:
+            _make_safe_console(width=120).print(f"[bold red]X-Collector-Fehler:[/bold red] {escape(str(exc))}")
+            raise SystemExit(1) from exc
     elif args.command == "collect":
         run_collect(platform=args.platform, target=args.target)
     elif args.command == "analyze":

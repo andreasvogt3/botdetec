@@ -7,3 +7,6 @@ __pycache__/
 venv/
 data/raw/*
 !data/raw/.gitkeep
+
+# X Playwright session (login cookies) - never commit
+data/x_session.json

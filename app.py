@@ -27,6 +27,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from collectors.youtube_collector import parse_youtube_target, resolve_youtube_target
+from collectors.x_source import resolve_x_source
 from database import DatabaseClient
 from ui import (
     BOT_TYPE_COLORS,
@@ -956,6 +957,28 @@ def build_campaign_network_figure(
 # ---------------------------------------------------------------------------
 # Subprocess Pipeline Runners (UTF-8 safe on Windows & Linux)
 # ---------------------------------------------------------------------------
+
+
+def _render_x_source_status() -> str:
+    """Build a compact HTML status line showing which X data source is active (no Playwright import)."""
+    try:
+        status = resolve_x_source()
+    except ValueError as exc:
+        color, label, reason = "#EF4444", "Ungültige Konfiguration", str(exc)
+    else:
+        color = {"api": "#14B8A6", "playwright": "#38BDF8", "sample": "#F59E0B"}.get(status.resolved, "#64748B")
+        label = status.label
+        reason = status.reason
+        if status.resolved == "playwright" and not status.has_session:
+            color, reason = "#EF4444", "keine Session-Datei – `python main.py x-login` ausführen"
+        elif status.resolved == "sample" and status.requested == "auto":
+            reason = "Demo-Daten · für echte Daten `python main.py x-login` oder X_BEARER_TOKEN"
+    return (
+        "<div style='height: 36px; display:flex; align-items:center; gap:8px; font-size:0.78rem; color:#94A3B8;'>"
+        f"<span style='color:{color}; font-size:0.9rem;'>●</span>"
+        f"<span><b style='color:#E2E8F0;'>X-Datenquelle: {html.escape(label)}</b>"
+        f" <span style='color:#64748B;'>· {html.escape(reason)}</span></span></div>"
+    )
 
 
 def _run_cli(args: Sequence[str]) -> tuple[bool, str]:
@@ -2654,12 +2677,8 @@ def main() -> None:
                 x_max_tweets = int(
                     st.number_input("Max. Tweets pro Hashtag", min_value=10, max_value=200, value=50, step=10, key="x_max_tweets")
                 )
-                # Vertical spacer matching the YouTube Shorts checkbox row so both primary buttons align evenly
-                st.markdown(
-                    "<div style='height: 36px; display:flex; align-items:center; font-size:0.78rem; color:#64748B;'>"
-                    "Automatischer Sample-Fallback aktiv, falls kein X Bearer Token gesetzt ist.</div>",
-                    unsafe_allow_html=True,
-                )
+                # X data source status (same height as the YouTube Shorts checkbox row so both primary buttons align)
+                render_html(_render_x_source_status())
 
                 x_b1, x_b2 = st.columns(2)
                 with x_b1:
