@@ -1,2 +1,5 @@
 psycopg2-binary>=2.9.10
 python-dotenv>=1.0.1
+google-api-python-client>=2.150.0
+rich>=13.9.0
+tweepy>=4.14.0
