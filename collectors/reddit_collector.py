@@ -521,6 +521,7 @@ class RedditCollector:
 
 
 ARCTIC_SHIFT_BASE_URL = "https://arctic-shift.photon-reddit.com"
+ARCTIC_SHIFT_MAX_PROBE_COMMENTS = 500
 
 
 class ArcticShiftError(RuntimeError):
@@ -878,7 +879,7 @@ class ArcticShiftClient:
     ) -> dict[str, Any]:
         """Fetch recent active threads & comments in a subreddit via Arctic Shift."""
         # 1. Discover currently active threads from the latest subreddit comments
-        probe_limit = min(100, max(40, max_comments))
+        probe_limit = min(ARCTIC_SHIFT_MAX_PROBE_COMMENTS, max(40, max_comments, max_posts * 20))
         recent_rows = self._fetch_paginated_comments(
             {"subreddit": subreddit_name},
             max_comments=probe_limit,

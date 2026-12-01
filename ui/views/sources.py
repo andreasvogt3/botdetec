@@ -32,6 +32,12 @@ from ui.theme import (
     render_section_header,
 )
 
+YT_MAX_VIDEOS_LIMIT = 50
+YT_MAX_COMMENTS_LIMIT = 1000
+X_MAX_TWEETS_LIMIT = 500
+REDDIT_MAX_COMMENTS_LIMIT = 1000
+REDDIT_MAX_POSTS_LIMIT = 25
+
 
 def _render_youtube_scan_card() -> None:
     """Render the YouTube channel/video resolver, watchlist saver, and multi-video scan card."""
@@ -45,12 +51,24 @@ def _render_youtube_scan_card() -> None:
         videos_col, comments_col = st.columns(2)
         with videos_col:
             yt_max_videos = int(
-                st.number_input("Max. Videos prüfen", min_value=1, max_value=15, value=5, step=1, key="yt_max_videos")
+                st.number_input(
+                    "Max. Videos prüfen",
+                    min_value=1,
+                    max_value=YT_MAX_VIDEOS_LIMIT,
+                    value=5,
+                    step=1,
+                    key="yt_max_videos",
+                )
             )
         with comments_col:
             yt_max_comments = int(
                 st.number_input(
-                    "Max. Kommentare / Video", min_value=10, max_value=200, value=100, step=10, key="yt_max_comments"
+                    "Max. Kommentare / Video",
+                    min_value=10,
+                    max_value=YT_MAX_COMMENTS_LIMIT,
+                    value=100,
+                    step=50,
+                    key="yt_max_comments",
                 )
             )
 
@@ -186,7 +204,14 @@ def _render_x_scan_card() -> None:
             key="x_tags_input",
         )
         x_max_tweets = int(
-            st.number_input("Max. Tweets pro Hashtag", min_value=10, max_value=200, value=50, step=10, key="x_max_tweets")
+            st.number_input(
+                "Max. Tweets pro Hashtag",
+                min_value=10,
+                max_value=X_MAX_TWEETS_LIMIT,
+                value=50,
+                step=25,
+                key="x_max_tweets",
+            )
         )
         # X data source status (same height as the YouTube Shorts checkbox row so both primary buttons align)
         render_html(render_x_source_status())
@@ -246,11 +271,25 @@ def _render_reddit_scan_card() -> None:
         comments_col, posts_col = st.columns(2)
         with comments_col:
             rd_max_comments = int(
-                st.number_input("Max. Kommentare", min_value=10, max_value=200, value=50, step=10, key="rd_max_comments")
+                st.number_input(
+                    "Max. Kommentare",
+                    min_value=10,
+                    max_value=REDDIT_MAX_COMMENTS_LIMIT,
+                    value=50,
+                    step=50,
+                    key="rd_max_comments",
+                )
             )
         with posts_col:
             rd_max_posts = int(
-                st.number_input("Threads/Subreddit", min_value=1, max_value=10, value=3, step=1, key="rd_max_posts")
+                st.number_input(
+                    "Threads/Subreddit",
+                    min_value=1,
+                    max_value=REDDIT_MAX_POSTS_LIMIT,
+                    value=3,
+                    step=1,
+                    key="rd_max_posts",
+                )
             )
         render_html(render_reddit_source_status())
 
