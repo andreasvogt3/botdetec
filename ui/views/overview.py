@@ -332,7 +332,7 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
                 "Starte deinen ersten YouTube-, X- oder Reddit-Scan unter «Scans & Watchlist», "
                 "um Accounts, Herkunftsländer, Kommentare und koordinierte Kampagnen auszuwerten."
             ),
-            show_logo=True,
+            show_banner=True,
         )
         _, center_col, _ = st.columns([2, 2, 2])
         with center_col:

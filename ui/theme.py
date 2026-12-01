@@ -24,11 +24,12 @@ from core.constants import (
 from core.env import PROJECT_ROOT
 
 LOGO_PATH = PROJECT_ROOT / "assets" / "logo.png"
+BANNER_PATH = PROJECT_ROOT / "assets" / "logo_banner.png"
 FAVICON_PATH = PROJECT_ROOT / "assets" / "favicon.png"
 STYLESHEET_PATH = Path(__file__).resolve().parent / "styles.css"
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=6)
 def get_logo_data_uri(path: Path | None = None) -> str:
     """Return a cached base64 PNG data URI for embedding the emblem crisply in HTML."""
     target = Path(path) if path is not None else LOGO_PATH
@@ -36,6 +37,12 @@ def get_logo_data_uri(path: Path | None = None) -> str:
         return ""
     encoded = base64.b64encode(target.read_bytes()).decode("ascii")
     return f"data:image/png;base64,{encoded}"
+
+
+def get_banner_data_uri(path: Path | None = None) -> str:
+    """Return a cached base64 PNG data URI for the 16:9 world-map hero banner."""
+    target = Path(path) if path is not None else BANNER_PATH
+    return get_logo_data_uri(target)
 
 
 @lru_cache(maxsize=1)
@@ -303,18 +310,31 @@ def render_evidence_card(
     )
 
 
-def render_empty_state(title: str, subtitle: str, *, show_logo: bool = False) -> None:
-    """Render a clean centered empty-state card (optionally with centered emblem)."""
-    logo_uri = get_logo_data_uri() if show_logo else ""
-    logo_html = (
-        f'<img src="{logo_uri}" alt="Bot Detector Logo" style="width:84px; height:84px; border-radius:50%; margin-bottom:0.85rem; filter:drop-shadow(0 4px 16px rgba(56,189,248,0.25));" />'
-        if logo_uri
-        else ""
-    )
+def render_empty_state(
+    title: str,
+    subtitle: str,
+    *,
+    show_logo: bool = False,
+    show_banner: bool = False,
+) -> None:
+    """Render a clean centered empty-state card (optionally with hero banner or circular emblem)."""
+    banner_uri = get_banner_data_uri() if show_banner else ""
+    if banner_uri:
+        visual_html = (
+            f'<img src="{banner_uri}" class="bd-empty-banner" '
+            f'alt="Bot Detector — Detect • Analyze • OSINT" />'
+        )
+    else:
+        logo_uri = get_logo_data_uri() if (show_logo or show_banner) else ""
+        visual_html = (
+            f'<img src="{logo_uri}" alt="Bot Detector Logo" style="width:84px; height:84px; border-radius:50%; margin-bottom:0.85rem; filter:drop-shadow(0 4px 16px rgba(56,189,248,0.25));" />'
+            if logo_uri
+            else ""
+        )
     render_html(
         f"""
         <div class="bd-empty">
-            {logo_html}
+            {visual_html}
             <div class="bd-empty-title">{html.escape(title)}</div>
             <div class="bd-empty-sub">{html.escape(subtitle)}</div>
         </div>

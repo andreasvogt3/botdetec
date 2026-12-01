@@ -17,6 +17,7 @@ from .geo import (
     normalize_country_code,
 )
 from .theme import (
+    BANNER_PATH,
     BOT_TYPE_COLORS,
     EDGE_TYPE_STYLE,
     FAVICON_PATH,
@@ -25,6 +26,7 @@ from .theme import (
     PLATFORM_COLORS,
     PLOTLY_CONFIG,
     apply_plotly_theme,
+    get_banner_data_uri,
     get_logo_data_uri,
     inject_global_css,
     render_empty_state,
@@ -40,6 +42,7 @@ from .theme import (
 )
 
 __all__ = [
+    "BANNER_PATH",
     "BOT_TYPE_COLORS",
     "EDGE_TYPE_STYLE",
     "FAVICON_PATH",
@@ -59,6 +62,7 @@ __all__ = [
     "build_country_stats_dataframe",
     "build_world_map_figure",
     "extract_account_country",
+    "get_banner_data_uri",
     "get_logo_data_uri",
     "inject_global_css",
     "normalize_country_code",

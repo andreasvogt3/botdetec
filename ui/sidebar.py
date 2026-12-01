@@ -28,7 +28,7 @@ from ui.dashboard_data import (
     clean_watchlist_display,
     extract_yt_channel_label,
 )
-from ui.theme import PALETTE, get_logo_data_uri, render_html
+from ui.theme import PALETTE, get_banner_data_uri, get_logo_data_uri, render_html
 
 
 @dataclass(frozen=True)
@@ -130,24 +130,33 @@ def render_sidebar(data: DashboardData) -> FilterState:
         1 for a in data.accounts if float(a.get("bot_score") or 0.0) >= RISK_CRITICAL_THRESHOLD
     )
     active_wl_count = sum(1 for w in data.watchlist_items if w.get("is_active"))
-    logo_uri = get_logo_data_uri()
-    sb_logo_html = (
-        f'<img src="{logo_uri}" class="bd-brand-logo" alt="Bot Detector Logo" />'
-        if logo_uri
-        else ""
-    )
+    banner_uri = get_banner_data_uri()
+    if banner_uri:
+        sb_brand_header_html = (
+            f'<div class="bd-brand-banner-wrap">'
+            f'<img src="{banner_uri}" class="bd-brand-banner" alt="Bot Detector — Detect • Analyze • OSINT" />'
+            f"</div>"
+        )
+    else:
+        logo_uri = get_logo_data_uri()
+        sb_logo_html = (
+            f'<img src="{logo_uri}" class="bd-brand-logo" alt="Bot Detector Logo" />'
+            if logo_uri
+            else ""
+        )
+        sb_brand_header_html = (
+            f'<div class="bd-brand-row">'
+            f"{sb_logo_html}"
+            f'<div><div class="bd-brand-title">BOT DETECTOR</div>'
+            f'<div class="bd-brand-tagline">DETECT • ANALYZE • OSINT</div></div>'
+            f"</div>"
+        )
 
     with st.sidebar:
         render_html(
             f"""
             <div class="bd-brand">
-                <div class="bd-brand-row">
-                    {sb_logo_html}
-                    <div>
-                        <div class="bd-brand-title">BOT DETECTOR</div>
-                        <div class="bd-brand-tagline">DETECT • ANALYZE • OSINT</div>
-                    </div>
-                </div>
+                {sb_brand_header_html}
                 <div class="bd-brand-sub">
                     <span class="bd-dot"></span>
                     Neon live · {len(data.accounts)} Acc · {len(data.posts)} Posts
