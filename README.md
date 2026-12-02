@@ -8,17 +8,63 @@
   Modulare OSINT- &amp; Threat-Intelligence-Plattform zur Erkennung koordinierter Bots, Spam-Netzwerke und Kampagnen auf <strong>YouTube</strong>, <strong>X (Twitter)</strong> und <strong>Reddit</strong> — mit lokaler KI/NLP-Analyse, interaktiver Weltkarte, plattformübergreifendem Benchmarking und <strong>Neon PostgreSQL</strong>.
 </p>
 
+<p align="center">
+  <strong>🌐 Live-Dashboard:</strong> <a href="https://botdetec.streamlit.app/"><strong>https://botdetec.streamlit.app/</strong></a><br />
+  <sub>Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
+</p>
+
 ---
 
 ## Inhaltsverzeichnis
 
-1. [Funktionen im Überblick](#funktionen-im-überblick)
-2. [Architektur & Projektstruktur](#architektur--projektstruktur)
-3. [Schnellstart & Installation](#schnellstart--installation)
-4. [Konfiguration (.env)](#konfiguration-env)
-5. [Dashboard-Anleitung (5 Arbeitsbereiche)](#dashboard-anleitung-5-arbeitsbereiche)
-6. [CLI-Referenz (Kommandozeile)](#cli-referenz-kommandozeile)
-7. [Methodik: Bot-Score-Vergabe, False-Positive- & Duplikat-Schutz](#methodik-bot-score-vergabe-false-positive---duplikat-schutz)
+1. [Live-Instanz, Scanplan & Konflikt-Watchlist](#live-instanz-scanplan--konflikt-watchlist)
+2. [Selbst hosten & eigene Ziele scannen](#selbst-hosten--eigene-ziele-scannen)
+3. [Funktionen im Überblick](#funktionen-im-überblick)
+4. [Architektur & Projektstruktur](#architektur--projektstruktur)
+5. [Schnellstart & Installation](#schnellstart--installation)
+6. [Konfiguration (.env & Zugriffssteuerung)](#konfiguration-env--zugriffssteuerung)
+7. [Dashboard-Anleitung (5 Arbeitsbereiche)](#dashboard-anleitung-5-arbeitsbereiche)
+8. [CLI-Referenz (Kommandozeile)](#cli-referenz-kommandozeile)
+9. [Methodik: Bot-Score-Vergabe, False-Positive- & Duplikat-Schutz](#methodik-bot-score-vergabe-false-positive---duplikat-schutz)
+
+---
+
+## Live-Instanz, Scanplan & Konflikt-Watchlist
+
+Die öffentliche Instanz läuft unter **[https://botdetec.streamlit.app/](https://botdetec.streamlit.app/)** im **Read-Only-Modus** (alle Analysen, Weltkarte, Vergleiche, Dossiers und Kampagnen-Graphen sind frei einsehbar; Live-Scans und Watchlist-Änderungen sind öffentlich deaktiviert).
+
+### Gestaffelter, inkrementeller Scanplan (GitHub Actions)
+
+Die Datenerfassung für die öffentliche Instanz läuft automatisiert über [`.github/workflows/watchlist_scan.yml`](.github/workflows/watchlist_scan.yml):
+
+- **Taktung:** Der Workflow startet **alle 3 Stunden** (`cron: "15 */3 * * *"`), scannt aber über `--due-only` **nur fällige Ziele**, deren individuelles Intervall (`config.interval_hours`) seit `last_scanned_at` abgelaufen ist.
+- **Prioritätsstufen (Tiers):**
+
+| Stufe | Intervall | Umfang pro Scan | Zweck |
+| :---: | :---: | :--- | :--- |
+| **P1** | alle **6 Std.** | neueste 3 Videos/Threads, bis zu 200 Kommentare | Hochfrequente Leitmedien & stark umkämpfte Konflikt-Subs |
+| **P2** | alle **24 Std.** | neueste 3 Videos/Threads, bis zu 100 Kommentare | Ergänzende internationale & deutschsprachige Quellen |
+| **P3** | alle **7 Tage** (168 Std.) | neueste 5 Videos/Threads, bis zu 100 Kommentare | Hintergrund-Kanäle, regionale Subs & Langzeitbeobachtung |
+
+- **Inkrementell & duplikatfrei:** Jeder Lauf liest die aktuellsten Videos/Threads erneut ein. Da alle Beiträge in Neon atomar über ihre `post_id` upserted werden (`ON CONFLICT DO UPDATE`), werden nur wirklich neue Kommentare hinzugefügt und bestehende Accounts fortlaufend aktualisiert.
+- **X (Twitter) bewusst nur manuell:** Der geplante GitHub-Actions-Lauf überspringt X explizit (`--exclude-platform x`). X-Hashtags bleiben zwar in der Watchlist, werden aber lokal und manuell (z. B. über einen separaten Account per `python3 main.py scan-watchlist --platform x`) gescannt.
+- **Konflikt-Watchlist (`scripts/seed_watchlist.py`):** Die vordefinierte Watchlist umfasst aktuell **43 Ziele** mit Schwerpunkt auf aktuellen geopolitischen Konflikten (**Iran, Israel/Gaza, Ukraine, Taiwan**):
+  - **20 YouTube-Kanäle** (deutschsprachig u. a. `@tagesschau`, `@WELTNachrichtensender`, `@BILD`, `@ntv_de`, `@ZDFheute`, `@phoenix`, `@DerSpiegel`, `@TiloJung`, `@NiusLive`, `@ServusTV`, `@milgeschichte`, `@ben_ungeskriptet`; international u. a. `@AlJazeeraEnglish`, `@DWNews`, `@BBCNews`, `@i24NEWS_EN`, `@PressTV`, `@KyivIndependent`, `@CGTNEurope`, `@TaiwanPlusNews`)
+  - **13 Subreddits** (`r/worldnews`, `r/UkraineWarVideoReport`, `r/ukraine`, `r/IsraelPalestine`, `r/CombatFootage`, `r/geopolitics`, `r/iran`, `r/Palestine`, `r/Israel`, `r/taiwan`, `r/China`, `r/europe`, `r/de`)
+  - **10 X-Hashtags** (manuell: `#Iran`, `#Gaza`, `#Ukraine`, `#Israel`, `#Taiwan`, `#WW3`, `#IStandWithIsrael`, `#FreePalestine`, `#StandWithUkraine`, `#Novorossiya`)
+- **Manueller Trigger:** Über GitHub → *Actions → Watchlist Scan → Run workflow* lässt sich die Watchlist jederzeit neu einspielen (`seed: insert` / `update`) oder ein vollständiger Sofort-Scan (`all_targets: true`) auslösen.
+
+---
+
+## Selbst hosten & eigene Ziele scannen
+
+`botdetec` ist vollständig Open Source und lässt sich in wenigen Minuten **lokal** oder als **eigene Cloud-Instanz** (z. B. Streamlit Community Cloud + kostenloser Neon-Free-Plan + eigene GitHub Actions) betreiben, um **beliebige eigene YouTube-Kanäle, Videos, Subreddits, Reddit-Threads und X-Hashtags** zu überwachen:
+
+1. **Lokal (voller Zugriff):** Nach dem Klonen und Eintragen von `DATABASE_URL` (eigene Neon-DB) sowie `YOUTUBE_API_KEY` in `.env` startet `streamlit run app.py` ohne Sperre. Im Arbeitsbereich *Scans & Watchlist* kannst du sofort eigene Ziele scannen, eine eigene Watchlist pflegen und Accounts labeln.
+2. **Eigenes öffentliches Deployment (Streamlit Cloud + GitHub Actions):**
+   - Forke das Repository, verbinde es mit [share.streamlit.io](https://share.streamlit.io) und hinterlege `DATABASE_URL` sowie `YOUTUBE_API_KEY` in den Streamlit-Secrets und GitHub-Repository-Secrets.
+   - Über `READ_ONLY` und `ADMIN_PASSWORD` (siehe [Konfiguration](#konfiguration-env--zugriffssteuerung)) steuerst du, ob Besucher nur lesen dürfen und du selbst dich über die Sidebar per Passwort für Live-Scans und Watchlist-Änderungen entsperren kannst.
+   - Passe [`scripts/seed_watchlist.py`](scripts/seed_watchlist.py) auf deine eigenen Themen an oder pflege deine Ziele direkt über das Dashboard.
 
 ---
 
@@ -65,11 +111,15 @@ botdetec/
 ├── database/
 │   ├── schema.sql               # Neon-PostgreSQL-Schema (accounts, posts, campaigns, watchlist, account_labels)
 │   └── db_client.py             # Pooled Neon-Client, Upserts, Watchlist-, Label- & Reset-Methoden
+├── .github/workflows/
+│   └── watchlist_scan.yml       # Gestaffelter 3h-Watchlist-Scan (GitHub Actions, ohne X)
 ├── ui/
+│   ├── access.py                # Read-Only-Modus & Passwort-gestützter Admin-Unlock
 │   ├── theme.py                 # OSINT Dark-Slate Design-System, CSS, Plotly-Theme & HTML-Cards
 │   ├── geo.py                   # ISO-Ländercodes, Standort-Normalisierung & Plotly-Weltkarte
 │   └── comparison.py            # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
 ├── scripts/
+│   ├── seed_watchlist.py        # Idempotenter Seed für die gestaffelte Konflikt-Watchlist
 │   ├── inspect_data.py          # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
 │   └── test_db.py               # End-to-End-Verifikation des Neon-Schemas
 ├── tests/
@@ -148,14 +198,16 @@ streamlit run app.py
 
 ---
 
-## Konfiguration (`.env`)
+## Konfiguration (`.env` & Zugriffssteuerung)
 
-Kopiere `.env.example` nach `.env` (`.env` wird niemals nach Git committed):
+Kopiere `.env.example` nach `.env` (`.env` wird niemals nach Git committed) oder hinterlege die Werte bei Streamlit Community Cloud unter *Settings → Secrets*:
 
 | Variable | Pflicht | Beschreibung |
 | :--- | :---: | :--- |
 | `DATABASE_URL` | Ja | Pooled Neon PostgreSQL Connection String (`postgresql://...?sslmode=require`) |
-| `YOUTUBE_API_KEY` | Für YouTube | YouTube Data API v3 Schlüssel aus der Google Cloud Console |
+| `YOUTUBE_API_KEY` | Für YouTube | YouTube Data API v3 Schlüssel aus der Google Cloud Console (`AIza…`) |
+| `READ_ONLY` | Optional | `true` sperrt alle Schreibaktionen (Live-Scans, Watchlist-Edits, Feedback-Labels, Danger Zone) komplett — ideal für öffentliche Dashboards |
+| `ADMIN_PASSWORD` | Optional | Wenn gesetzt (und `READ_ONLY` nicht `true`), bleibt das Dashboard für Besucher gesperrt, lässt sich aber in der Sidebar per Passwort für eigene Live-Scans & Watchlist-Edits entsperren |
 | `REDDIT_DATA_SOURCE` | Optional | Reddit-Quelle: `auto` (Standard: OAuth2 → Arctic Shift Live-API), `arctic_shift`, `api` oder `sample` |
 | `REDDIT_CLIENT_ID` | Optional | Optionale Reddit OAuth2 Client-ID (ohne Credentials nutzt `botdetec` automatisch Arctic Shift) |
 | `REDDIT_CLIENT_SECRET` | Optional | Optionales Reddit OAuth2 Client-Secret |
@@ -256,9 +308,15 @@ python3 main.py fetch-reddit --post "https://www.reddit.com/r/<SUBREDDIT>/commen
 python3 main.py analyze --input data/raw/
 python3 main.py analyze --input data/raw/youtube_<VIDEO_ID>.json
 
-# 6. Alle aktiven Watchlist-Ziele aus Neon automatisch durchlaufen
+# 6. Watchlist-Ziele aus Neon scannen (komplett, nur fällige Ziele oder plattformgefiltert)
 python3 main.py scan-watchlist
+python3 main.py scan-watchlist --exclude-platform x --due-only   # wie im GitHub-Actions-Cron
+python3 main.py scan-watchlist --platform x                       # X-Hashtags manuell scannen
 python3 main.py scan-watchlist --platform reddit
+
+# 6b. Vordefinierte Konflikt-Watchlist in Neon einspielen (idempotent)
+python3 scripts/seed_watchlist.py            # nur fehlende Ziele ergänzen
+python3 scripts/seed_watchlist.py --update   # auch Intervalle/Limits bestehender Ziele aktualisieren
 
 # 7. Bestand in Neon neu kalibrieren (Entropie, 24h-Schlaf, Ko-Aktivität, IsolationForest & Active Learning — ohne PyTorch)
 python3 main.py recalibrate
