@@ -10,6 +10,7 @@ import streamlit as st
 from collectors.reddit_source import parse_reddit_target
 from collectors.youtube_source import parse_youtube_target
 from database import DatabaseClient
+from ui.access import is_write_locked, render_locked_notice
 from ui.dashboard_data import (
     ACTIVE_LEARNING_MIN_PER_CLASS,
     clean_watchlist_display,
@@ -677,6 +678,25 @@ def render_sources_workspace(data: DashboardData) -> None:
             f"Neon: {len(data.accounts)} Acc / {len(data.posts)} Posts",
         ],
     )
+
+    if is_write_locked():
+        render_locked_notice()
+        render_section_header(
+            "Gespeicherte Watchlist",
+            subtitle="Ziele, die automatisch per GitHub Actions gescannt werden (nur Ansicht).",
+            badge=f"{active_wl_count} aktiv / {len(data.watchlist_items)} gesamt",
+        )
+        if not data.watchlist_items:
+            st.caption("Watchlist ist leer.")
+        for item in data.watchlist_items:
+            label, url = clean_watchlist_display(
+                str(item.get("platform", "")), str(item.get("target_value", "")), item.get("display_label")
+            )
+            status = "aktiv" if item.get("is_active") else "pausiert"
+            last = format_dt_short(item.get("last_scanned_at")) if item.get("last_scanned_at") else "—"
+            name = f"[{label}]({url})" if url else label
+            st.markdown(f"- **{item.get('platform', '')}** · {name} · {status} · zuletzt gescannt: {last}")
+        return
 
     render_section_header(
         "Neuer Scan — YouTube, X & Reddit",

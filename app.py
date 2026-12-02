@@ -14,6 +14,7 @@ import streamlit as st
 from core.constants import BOT_TYPE_BENIGN
 from core.text import parse_iso_datetime as _parse_dt
 from database import DatabaseClient
+from ui.access import render_admin_unlock
 from ui.dashboard_data import (
     ALL_VIEWS,
     SIGNAL_LABELS,
@@ -234,6 +235,7 @@ def main() -> None:
 
     handle_dossier_query_param(data.accounts_by_id)
     filters = render_sidebar(data)
+    render_admin_unlock()
     scoped = apply_global_filters(data, filters)
 
     active_view = st.session_state["active_view"]
