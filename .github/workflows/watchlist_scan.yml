@@ -15,8 +15,8 @@ on:
         type: choice
         default: "none"
         options: ["none", "insert", "update"]
-      all_targets:
-        description: "Scan all targets, ignoring intervals"
+      force_all:
+        description: "Alle aktiven Einträge unabhängig vom Intervall scannen"
         type: boolean
         default: false
 
@@ -51,4 +51,4 @@ jobs:
       - name: Run watchlist scan (X nur manuell)
         run: >
           python3 main.py scan-watchlist --exclude-platform x
-          ${{ (github.event_name == 'workflow_dispatch' && inputs.all_targets) && '' || '--due-only' }}
+          ${{ (github.event_name == 'workflow_dispatch' && inputs.force_all) && '' || '--due-only' }}
