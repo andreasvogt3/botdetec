@@ -272,11 +272,47 @@ class TestCrossTargetCoactivity(unittest.TestCase):
 
         profiler = NetworkProfiler()
         campaigns = profiler.detect_campaigns(accounts=accounts, posts=posts)
-        ct_camps = [c for c in campaigns if c["target_context"] == "cross_target:youtube"]
+        ct_camps = [c for c in campaigns if str(c["target_context"]).startswith("cross_target:youtube:")]
         self.assertEqual(len(ct_camps), 1)
         self.assertEqual(ct_camps[0]["account_count"], 3)
         self.assertEqual(ct_camps[0]["patient_zero_account_id"], "yt:b1")
         self.assertEqual(ct_camps[0]["coordination_signals"]["edge_type_counts"]["cross_target_coactivity"], 3)
+
+    def test_two_multi_video_analyses_produce_distinct_cross_target_campaign_ids(self) -> None:
+        base_time = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+        profiler = NetworkProfiler()
+
+        def _run_batch(prefix: str, ch_a: str, ch_b: str, vid_a: str, vid_b: str) -> list[dict]:
+            accs = {
+                f"yt:{prefix}_1": {"account_id": f"yt:{prefix}_1", "platform": "youtube", "bot_score": 60.0},
+                f"yt:{prefix}_2": {"account_id": f"yt:{prefix}_2", "platform": "youtube", "bot_score": 65.0},
+                f"yt:{prefix}_3": {"account_id": f"yt:{prefix}_3", "platform": "youtube", "bot_score": 70.0},
+            }
+            batch_posts: list[dict] = []
+            for idx, aid in enumerate(accs):
+                for vid, cid in ((vid_a, ch_a), (vid_b, ch_b)):
+                    batch_posts.append(
+                        {
+                            "post_id": f"{aid}:{vid}",
+                            "platform": "youtube",
+                            "account_id": aid,
+                            "target_context": f"video:{vid}",
+                            "text": f"Coordinated {prefix} message #{idx}",
+                            "published_at": (base_time + timedelta(seconds=idx * 10)).isoformat(),
+                            "raw_metadata": {"source_channel_id": cid},
+                        }
+                    )
+            camps = profiler.detect_campaigns(accounts=accs, posts=batch_posts)
+            return [c for c in camps if str(c["target_context"]).startswith("cross_target:youtube:")]
+
+        camps_1 = _run_batch("chan1", "UC_CHAN_1A", "UC_CHAN_1B", "vid_1a", "vid_1b")
+        camps_2 = _run_batch("chan2", "UC_CHAN_2A", "UC_CHAN_2B", "vid_2a", "vid_2b")
+        self.assertEqual(len(camps_1), 1)
+        self.assertEqual(len(camps_2), 1)
+        self.assertNotEqual(camps_1[0]["campaign_id"], camps_2[0]["campaign_id"])
+        self.assertNotEqual(camps_1[0]["target_context"], camps_2[0]["target_context"])
+        self.assertRegex(camps_1[0]["campaign_id"], r"^youtube:cross_target:[0-9a-f]{8}:camp_1$")
+        self.assertRegex(camps_2[0]["campaign_id"], r"^youtube:cross_target:[0-9a-f]{8}:camp_1$")
 
 
 class TestMLCalibratorAndScorer(unittest.TestCase):

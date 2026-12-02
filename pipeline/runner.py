@@ -402,10 +402,19 @@ def run_analyze_files(
             posts=posts,
             historical_activity=historical_activity,
         )
-        affected_platforms = sorted({str(a["platform"]) for a in accounts.values()})
-        contexts_to_replace = list(
-            dict.fromkeys([*target_contexts, *(f"cross_target:{p}" for p in affected_platforms)])
-        )
+        from analyzers.network_profiler import cross_target_context
+
+        targets_by_platform: dict[str, set[str]] = {}
+        for p in posts:
+            plat = str(p.get("platform") or "")
+            ctx = str(p.get("target_context") or "")
+            if plat and ctx:
+                targets_by_platform.setdefault(plat, set()).add(ctx)
+        ct_contexts = [
+            cross_target_context(plat, t_ctxs)
+            for plat, t_ctxs in sorted(targets_by_platform.items())
+        ]
+        contexts_to_replace = list(dict.fromkeys([*target_contexts, *ct_contexts]))
 
         console.print("[bold cyan]5/5[/bold cyan] Speichere Ergebnisse per Batch-Upsert in Neon PostgreSQL...")
         db.upsert_accounts(list(accounts.values()))
@@ -490,8 +499,17 @@ def run_recalibrate(platform_filter: str | None = None) -> dict[str, Any]:
 
         profiler = NetworkProfiler()
         campaigns = profiler.detect_campaigns(accounts=accounts, posts=posts)
+        from analyzers.network_profiler import cross_target_context
+
+        targets_by_plat: dict[str, set[str]] = {}
+        for p in posts:
+            plat = str(p.get("platform") or "")
+            ctx = str(p.get("target_context") or "")
+            if plat and ctx:
+                targets_by_plat.setdefault(plat, set()).add(ctx)
         all_contexts = sorted(
             {str(p["target_context"]) for p in posts if p.get("target_context")}
+            | {cross_target_context(plat, t_ctxs) for plat, t_ctxs in targets_by_plat.items()}
             | {f"cross_target:{a['platform']}" for a in accounts.values()}
         )
 

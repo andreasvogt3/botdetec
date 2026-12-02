@@ -663,6 +663,12 @@ def scrape_x_hashtag(
     )
     if save:
         output_path = RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
-        write_json_export(payload, output_path)
-        _log(f"Gespeichert: {output_path} ({len(payload['tweets'])} Tweets, {len(payload['users'])} User)")
+        if not payload["tweets"] and output_path.is_file():
+            _log(
+                f"Warnung: 0 Tweets für #{clean_tag} gesammelt – bestehende Datei {output_path} "
+                "wird nicht überschrieben (Session evtl. abgelaufen oder gesperrt)."
+            )
+        else:
+            write_json_export(payload, output_path)
+            _log(f"Gespeichert: {output_path} ({len(payload['tweets'])} Tweets, {len(payload['users'])} User)")
     return payload

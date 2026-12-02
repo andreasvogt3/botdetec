@@ -581,10 +581,12 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
     )
     watchlist_parser.add_argument(
         "--exclude-platform",
+        "--skip-platform",
+        dest="exclude_platform",
         choices=_PLATFORMS,
         action="append",
         default=None,
-        help="Skip this platform (repeatable), e.g. --exclude-platform x for scheduled runs.",
+        help="Skip this platform (repeatable), e.g. --skip-platform x for scheduled runs.",
     )
     watchlist_parser.add_argument(
         "--due-only",

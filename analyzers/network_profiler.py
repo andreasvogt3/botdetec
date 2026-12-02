@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
 import networkx as nx
+
+
+def cross_target_context(platform: str, target_contexts: Iterable[str]) -> str:
+    """Build a scoped ``cross_target:<platform>:<scope_id>`` context from analyzed targets."""
+    normalized = sorted({str(ctx).strip() for ctx in target_contexts if str(ctx).strip()})
+    scope_src = "|".join(normalized) if normalized else platform
+    scope_id = hashlib.sha1(scope_src.encode("utf-8")).hexdigest()[:8]
+    return f"cross_target:{platform}:{scope_id}"
 
 from core.constants import BOT_TYPE_BENIGN, BOT_TYPE_CAMPAIGN, RISK_CAMPAIGN_THRESHOLD
 
@@ -489,11 +498,27 @@ class NetworkProfiler:
                 if earliest_dt and latest_dt
                 else None
             )
+            plat_targets = {
+                str(p.get("target_context") or "")
+                for p in acc_plat_posts.get(member_ids[0], ())
+                if p.get("target_context")
+            }
+            for aid in member_ids[1:]:
+                plat_targets.update(
+                    str(p.get("target_context") or "")
+                    for p in acc_plat_posts.get(aid, ())
+                    if p.get("target_context")
+                )
+            scoped_ctx = cross_target_context(
+                platform,
+                shared_targets_all or plat_targets,
+            )
+            scope_id = scoped_ctx.rsplit(":", 1)[-1]
             campaigns.append(
                 {
-                    "campaign_id": f"{platform}:cross_target:camp_{ct_idx}",
+                    "campaign_id": f"{platform}:cross_target:{scope_id}:camp_{ct_idx}",
                     "platform": platform,
-                    "target_context": f"cross_target:{platform}",
+                    "target_context": scoped_ctx,
                     "cluster_id": None,
                     "campaign_type": BOT_TYPE_CAMPAIGN,
                     "patient_zero_account_id": patient_zero_id,
