@@ -163,8 +163,49 @@ def iter_tweet_results(payload: Any) -> Iterator[Mapping[str, Any]]:
             stack.extend(reversed(node))
 
 
+def _pick_count(*values: Any) -> int:
+    """Return the first positive integer count, falling back to the first valid 0."""
+    first_valid: int | None = None
+    for value in values:
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            num = int(value)
+        except (TypeError, ValueError):
+            continue
+        if num > 0:
+            return num
+        if first_valid is None:
+            first_valid = num
+    return first_valid if first_valid is not None else 0
+
+
+def _extract_description_urls(*containers: Any) -> list[Mapping[str, Any]]:
+    """Collect t.co URL entities from legacy/profile_bio/core description metadata."""
+    urls: list[Mapping[str, Any]] = []
+    for container in containers:
+        if not isinstance(container, Mapping):
+            continue
+        entities = container.get("entities")
+        if not isinstance(entities, Mapping):
+            continue
+        desc_entities = entities.get("description")
+        if isinstance(desc_entities, Mapping):
+            for entry in desc_entities.get("urls") or []:
+                if isinstance(entry, Mapping):
+                    urls.append(entry)
+        for entry in entities.get("urls") or []:
+            if isinstance(entry, Mapping):
+                urls.append(entry)
+    return urls
+
+
 def normalize_graphql_user(user_result: Any) -> dict[str, Any] | None:
-    """Normalize a GraphQL ``User`` result into the x_collector user schema."""
+    """Normalize a GraphQL ``User`` result into the x_collector user schema.
+
+    Combines fields from both modern split structures (``core``, ``avatar``, ``location``,
+    ``profile_bio``, ``verification``) and ``legacy`` so all 12 user fields are populated.
+    """
     if not isinstance(user_result, Mapping):
         return None
     if user_result.get("__typename") not in (None, "User"):
@@ -178,43 +219,90 @@ def normalize_graphql_user(user_result: Any) -> dict[str, Any] | None:
     avatar: Mapping[str, Any] = user_result.get("avatar") or {}
     location_obj = user_result.get("location")
     verification: Mapping[str, Any] = user_result.get("verification") or {}
+    profile_bio: Mapping[str, Any] = user_result.get("profile_bio") or {}
 
     profile_image_url = (
-        legacy.get("profile_image_url_https")
+        avatar.get("image_url")
+        or legacy.get("profile_image_url_https")
         or legacy.get("profile_image_url")
-        or avatar.get("image_url")
+        or core.get("profile_image_url_https")
     )
-    location = legacy.get("location")
-    if not location and isinstance(location_obj, Mapping):
-        location = location_obj.get("location")
 
-    legacy_desc_urls = ((legacy.get("entities") or {}).get("description") or {}).get("urls") or []
-    description = legacy.get("description") or ""
-    for url_entity in legacy_desc_urls:
+    location: str | None = None
+    if isinstance(location_obj, Mapping):
+        location = location_obj.get("location")
+    elif isinstance(location_obj, str):
+        location = location_obj
+    if not location:
+        location = legacy.get("location") or core.get("location")
+
+    description = (
+        legacy.get("description")
+        or (profile_bio.get("description") if isinstance(profile_bio, Mapping) else None)
+        or core.get("description")
+        or ""
+    )
+    for url_entity in _extract_description_urls(legacy, profile_bio, core):
         short, expanded = url_entity.get("url"), url_entity.get("expanded_url")
         if short and expanded:
             description = description.replace(short, expanded)
 
+    default_avatar_flag = legacy.get("default_profile_image")
+    if not isinstance(default_avatar_flag, bool):
+        default_avatar_flag = core.get("default_profile_image")
+
     return {
         "author_id": author_id,
-        "username": legacy.get("screen_name") or core.get("screen_name") or "",
-        "name": legacy.get("name") or core.get("name") or "",
-        "created_at": parse_x_datetime(legacy.get("created_at") or core.get("created_at")),
-        "followers_count": _to_int(legacy.get("followers_count")),
-        "following_count": _to_int(legacy.get("friends_count")),
-        "tweet_count": _to_int(legacy.get("statuses_count")),
-        "profile_image_url": profile_image_url,
-        "is_default_avatar": _is_default_avatar(
-            profile_image_url, legacy.get("default_profile_image")
+        "username": core.get("screen_name") or legacy.get("screen_name") or "",
+        "name": core.get("name") or legacy.get("name") or "",
+        "created_at": parse_x_datetime(core.get("created_at") or legacy.get("created_at")),
+        "followers_count": _pick_count(
+            legacy.get("followers_count"),
+            legacy.get("normal_followers_count"),
+            core.get("followers_count"),
+            core.get("normal_followers_count"),
+            user_result.get("followers_count"),
         ),
+        "following_count": _pick_count(
+            legacy.get("friends_count"),
+            legacy.get("following_count"),
+            core.get("friends_count"),
+            core.get("following_count"),
+            user_result.get("friends_count"),
+        ),
+        "tweet_count": _pick_count(
+            legacy.get("statuses_count"),
+            legacy.get("tweet_count"),
+            core.get("statuses_count"),
+            core.get("tweet_count"),
+            user_result.get("statuses_count"),
+        ),
+        "profile_image_url": profile_image_url,
+        "is_default_avatar": _is_default_avatar(profile_image_url, default_avatar_flag),
         "description": description,
         "location": location or None,
         "verified": bool(
             legacy.get("verified")
+            or core.get("verified")
             or verification.get("verified")
             or user_result.get("is_blue_verified")
         ),
     }
+
+
+def _merge_user_records(existing: Mapping[str, Any], incoming: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge two normalized user dicts, preferring non-empty / positive values."""
+    merged = dict(existing)
+    for key, val in incoming.items():
+        cur = merged.get(key)
+        if key in {"followers_count", "following_count", "tweet_count"}:
+            if _to_int(val) > _to_int(cur):
+                merged[key] = _to_int(val)
+        elif key == "verified":
+            merged[key] = bool(cur) or bool(val)
+        elif not cur and val:
+            merged[key] = val
+    return merged
 
 
 def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -294,9 +382,13 @@ def parse_search_timeline_payload(
         user_result = ((tweet_result.get("core") or {}).get("user_results") or {}).get("result")
         user = normalize_graphql_user(user_result)
         if user is not None:
-            users.setdefault(user["author_id"], user)
+            uid = user["author_id"]
+            if uid in users:
+                users[uid] = _merge_user_records(users[uid], user)
+            else:
+                users[uid] = user
             if not normalized["author_id"]:
-                normalized["author_id"] = user["author_id"]
+                normalized["author_id"] = uid
         tweets[normalized["tweet_id"]] = normalized
     return dict(tweets), dict(users)
 
@@ -389,6 +481,12 @@ def _collect_search_timeline_tweets(
             state["responses"] += 1
             parse_search_timeline_payload(payload, tweets, users)
 
+    def _wait_for_pending(max_wait_ms: int = 6500, poll_ms: int = 250) -> None:
+        elapsed = 0
+        while not pending and not state["rate_limited"] and elapsed < max_wait_ms:
+            page.wait_for_timeout(poll_ms)
+            elapsed += poll_ms
+
     url = SEARCH_URL_TEMPLATE.format(query=quote(f"#{clean_tag}"))
     scroll_rounds = 0
     idle_rounds = 0
@@ -403,16 +501,25 @@ def _collect_search_timeline_tweets(
             page.on("response", _on_response)
             _log(f"Öffne X-Suche für #{clean_tag} (Ziel: {target} Tweets) ...")
             page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            _wait_for_pending(max_wait_ms=8000)
+            with contextlib.suppress(PlaywrightError):
+                page.wait_for_load_state("networkidle", timeout=4000)
             page.wait_for_timeout(random.uniform(MIN_SCROLL_DELAY, MAX_SCROLL_DELAY) * 1000)
             _check_search_page(page)
             _drain_pending()
 
-            max_rounds = max(10, target // 4 + 10)
+            max_rounds = max(12, target // 4 + 12)
             while len(tweets) < target and scroll_rounds < max_rounds:
                 if state["rate_limited"]:
                     break
                 before = len(tweets)
-                page.mouse.wheel(0, random.randint(1800, 2800))
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                if idle_rounds > 0:
+                    # Gentle nudge if scrollHeight did not grow yet so X's observer re-fires.
+                    page.mouse.wheel(0, random.randint(600, 1200))
+                _wait_for_pending(max_wait_ms=6500)
+                with contextlib.suppress(PlaywrightError):
+                    page.wait_for_load_state("networkidle", timeout=3000)
                 page.wait_for_timeout(random.uniform(MIN_SCROLL_DELAY, MAX_SCROLL_DELAY) * 1000)
                 scroll_rounds += 1
                 _check_search_page(page)

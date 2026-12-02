@@ -109,8 +109,16 @@ def main() -> None:
 
     added = updated = skipped = 0
     with DatabaseClient() as db:
+        dedup = db.deduplicate_watchlist_items()
+        if dedup["normalized"] or dedup["deleted"]:
+            print(
+                f"CLEAN  {dedup['normalized']} normalisiert, {dedup['deleted']} Duplikat(e) entfernt."
+            )
         existing = {
-            (row["platform"], str(row["target_value"]).lower())
+            (
+                str(row["platform"]),
+                db._canonicalize_watchlist_target(str(row["platform"]), str(row["target_value"])).lower(),
+            )
             for row in db.list_watchlist_items()
         }
         for platform, target, tier, label in SEED:

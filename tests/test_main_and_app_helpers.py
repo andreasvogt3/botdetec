@@ -84,6 +84,23 @@ class TestMainNormalizerAndParser(unittest.TestCase):
         args_rec = parser.parse_args(["recalibrate", "--platform", "reddit"])
         self.assertEqual(args_rec.platform, "reddit")
 
+    def test_watchlist_batch_deduplication_and_secret_redaction(self) -> None:
+        items = [
+            {"id": 4, "platform": "youtube", "target_value": "https://www.youtube.com/@ben_ungeskriptet"},
+            {"id": 20, "platform": "youtube", "target_value": "@ben_ungeskriptet"},
+            {"id": 21, "platform": "youtube", "target_value": "@BEN_UNGESKRIPTET"},
+            {"id": 30, "platform": "reddit", "target_value": "https://www.reddit.com/r/ukraine/"},
+            {"id": 31, "platform": "reddit", "target_value": "r/Ukraine"},
+        ]
+        deduped = main._deduplicate_watchlist_batch(items)
+        self.assertEqual(len(deduped), 2)
+        self.assertEqual(deduped[0]["target_value"], "@ben_ungeskriptet")
+        self.assertEqual(deduped[1]["target_value"], "r/ukraine")
+
+        redacted = main._redact_secrets("error at https://api.example/v3?key=AIzaSecret123&x=1")
+        self.assertNotIn("AIzaSecret123", redacted)
+        self.assertIn("key=***REDACTED***", redacted)
+
 
 class TestAppPureHelpers(unittest.TestCase):
     def test_formatting_and_watchlist_helpers(self) -> None:

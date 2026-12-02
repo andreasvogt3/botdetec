@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,11 +20,27 @@ from collectors.youtube_source import (
 )
 from core.env import RAW_DATA_DIR, load_project_env, write_json_export
 
+logger = logging.getLogger(__name__)
+
 CHANNEL_BATCH_SIZE = 50
+MIN_UPLOAD_BUFFER = 20
 
 _DURATION_RE = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
 )
+_API_KEY_RE = re.compile(r"(key=)[^&\s\"'>]+", re.IGNORECASE)
+
+
+def redact_api_key(text: Any) -> str:
+    """Mask ``key=...`` query parameters in YouTube API error/log strings."""
+    return _API_KEY_RE.sub(r"\1***REDACTED***", str(text))
+
+
+def _sanitize_http_error(exc: HttpError) -> str:
+    """Redact API keys from both the exception URI attribute and its string representation."""
+    if getattr(exc, "uri", None):
+        exc.uri = redact_api_key(exc.uri)
+    return redact_api_key(exc)
 
 
 def _parse_int(value: Any) -> int | None:
@@ -182,7 +200,7 @@ class YouTubeCollector:
             )
         except HttpError as exc:
             raise RuntimeError(
-                f"YouTube API error while resolving video '{video_id}': {exc}"
+                f"YouTube API error while resolving video '{video_id}': {_sanitize_http_error(exc)}"
             ) from exc
 
         items = response.get("items", [])
@@ -224,7 +242,7 @@ class YouTubeCollector:
             ch_response = self._youtube.channels().list(**channel_kwargs).execute()
         except HttpError as exc:
             raise RuntimeError(
-                f"YouTube API error while resolving channel '{value}': {exc}"
+                f"YouTube API error while resolving channel '{value}': {_sanitize_http_error(exc)}"
             ) from exc
 
         ch_items = ch_response.get("items", [])
@@ -249,6 +267,7 @@ class YouTubeCollector:
         max_videos: int,
         exclude_shorts: bool,
         short_max_seconds: int,
+        skip_disabled_comments: bool = False,
     ) -> list[dict[str, Any]]:
         """Paginate a channel's uploads playlist and enrich entries with duration/comment stats."""
         channel_id, channel_title, uploads_playlist_id = self._resolve_channel_uploads_playlist(
@@ -262,10 +281,19 @@ class YouTubeCollector:
         videos: list[dict[str, Any]] = []
         next_page_token: str | None = None
         scanned_uploads = 0
-        max_uploads_to_scan = max(200, max_videos * 10) if exclude_shorts else max_videos
+        buffer_target = max(MIN_UPLOAD_BUFFER, max_videos * 4)
+        max_uploads_to_scan = (
+            max(200, max_videos * 10)
+            if (exclude_shorts or skip_disabled_comments)
+            else buffer_target
+        )
 
         while len(videos) < max_videos and scanned_uploads < max_uploads_to_scan:
-            page_size = 50 if exclude_shorts else min(50, max_videos - len(videos))
+            page_size = (
+                50
+                if (exclude_shorts or skip_disabled_comments)
+                else min(50, max(buffer_target, max_videos - len(videos)))
+            )
             pl_kwargs: dict[str, Any] = {
                 "part": "snippet,contentDetails",
                 "playlistId": uploads_playlist_id,
@@ -277,8 +305,18 @@ class YouTubeCollector:
             try:
                 pl_response = self._youtube.playlistItems().list(**pl_kwargs).execute()
             except HttpError as exc:
+                err_text = _sanitize_http_error(exc)
+                status = getattr(getattr(exc, "resp", None), "status", None)
+                if status == 404 or "playlistNotFound" in err_text:
+                    warn_msg = (
+                        f"Warnung: Uploads-Playlist '{uploads_playlist_id}' für Kanal "
+                        f"'{channel_title}' nicht gefunden (404 / playlistNotFound) – übersprungen."
+                    )
+                    logger.warning(warn_msg)
+                    print(warn_msg, file=sys.stderr, flush=True)
+                    return videos
                 raise RuntimeError(
-                    f"YouTube API error while listing uploads for '{channel_title}': {exc}"
+                    f"YouTube API error while listing uploads for '{channel_title}': {err_text}"
                 ) from exc
 
             items = pl_response.get("items", [])
@@ -297,6 +335,7 @@ class YouTubeCollector:
                 max_videos=max_videos,
                 exclude_shorts=exclude_shorts,
                 short_max_seconds=short_max_seconds,
+                skip_disabled_comments=skip_disabled_comments,
             )
 
             next_page_token = pl_response.get("nextPageToken")
@@ -339,6 +378,7 @@ class YouTubeCollector:
         max_videos: int,
         exclude_shorts: bool,
         short_max_seconds: int,
+        skip_disabled_comments: bool = False,
     ) -> None:
         """Attach duration/comment metadata to candidates and append non-filtered entries."""
         for cand in candidates:
@@ -348,6 +388,9 @@ class YouTubeCollector:
             dur_sec = det.get("duration_seconds")
             is_short = bool(dur_sec is not None and 0 < dur_sec <= short_max_seconds)
             if exclude_shorts and is_short:
+                continue
+            # YouTube omits ``commentCount`` in statistics when comments are disabled.
+            if skip_disabled_comments and det and det.get("comment_count") is None:
                 continue
             cand["duration_seconds"] = dur_sec
             cand["duration_label"] = det.get("duration_label", "-")
@@ -361,6 +404,7 @@ class YouTubeCollector:
         max_videos: int = 5,
         exclude_shorts: bool = False,
         short_max_seconds: int = DEFAULT_SHORT_MAX_SECONDS,
+        skip_disabled_comments: bool = False,
     ) -> list[dict[str, Any]]:
         """Resolve a Video ID/URL, @Handle, Channel URL, or Channel ID to a list of videos."""
         if max_videos <= 0:
@@ -377,6 +421,7 @@ class YouTubeCollector:
             max_videos=max_videos,
             exclude_shorts=exclude_shorts,
             short_max_seconds=short_max_seconds,
+            skip_disabled_comments=skip_disabled_comments,
         )
 
     def fetch_video_comments(
@@ -405,7 +450,7 @@ class YouTubeCollector:
                 response = self._youtube.commentThreads().list(**request_kwargs).execute()
             except HttpError as exc:
                 raise RuntimeError(
-                    f"YouTube API error while fetching comments for video '{video_id}': {exc}"
+                    f"YouTube API error while fetching comments for video '{video_id}': {_sanitize_http_error(exc)}"
                 ) from exc
 
             items = response.get("items", [])
@@ -473,7 +518,7 @@ class YouTubeCollector:
                 )
             except HttpError as exc:
                 raise RuntimeError(
-                    f"YouTube API error while fetching channel batch ({len(batch)} IDs): {exc}"
+                    f"YouTube API error while fetching channel batch ({len(batch)} IDs): {_sanitize_http_error(exc)}"
                 ) from exc
 
             for item in response.get("items", []):
@@ -516,6 +561,7 @@ def resolve_youtube_target(
     target: str,
     max_videos: int = 5,
     exclude_shorts: bool = False,
+    skip_disabled_comments: bool = False,
 ) -> list[dict[str, Any]]:
     """Resolve a YouTube Video ID/URL, @Handle, Channel URL, or Channel ID to videos.
 
@@ -523,6 +569,7 @@ def resolve_youtube_target(
         target: YouTube video ID/URL, channel ``@handle``, channel URL, or ``UC...`` ID.
         max_videos: Maximum number of latest channel uploads to return.
         exclude_shorts: If True, filter out YouTube Shorts (videos <= 180 seconds).
+        skip_disabled_comments: If True, skip uploads whose statistics omit ``commentCount``.
 
     Returns:
         List of dicts with ``video_id``, ``title``, ``published_at``, ``channel_id``,
@@ -534,6 +581,7 @@ def resolve_youtube_target(
         target=target,
         max_videos=max_videos,
         exclude_shorts=exclude_shorts,
+        skip_disabled_comments=skip_disabled_comments,
     )
 
 
@@ -584,21 +632,26 @@ def fetch_youtube_channel_comments(
     exclude_shorts: bool = False,
 ) -> dict[str, Any]:
     """Resolve latest videos for a YouTube channel/target, fetch comments, and run analysis."""
-    resolved_videos = (
-        [{"video_id": vid, "title": vid} for vid in selected_video_ids]
-        if selected_video_ids is not None
-        else resolve_youtube_target(
+    if selected_video_ids is not None:
+        resolved_videos = [{"video_id": vid, "title": vid} for vid in selected_video_ids]
+        target_video_count = len(resolved_videos)
+    else:
+        buffer_size = max(MIN_UPLOAD_BUFFER, max_videos * 4)
+        resolved_videos = resolve_youtube_target(
             channel_target,
-            max_videos=max_videos,
+            max_videos=buffer_size,
             exclude_shorts=exclude_shorts,
+            skip_disabled_comments=True,
         )
-    )
+        target_video_count = max_videos
 
     fetched_files: list[Path] = []
     skipped_videos: list[dict[str, str]] = []
     total_comments = 0
 
     for video in resolved_videos:
+        if len(fetched_files) >= target_video_count:
+            break
         vid = str(video["video_id"])
         try:
             payload = fetch_youtube_data(
@@ -608,7 +661,7 @@ def fetch_youtube_channel_comments(
             fetched_files.append(RAW_DATA_DIR / f"youtube_{vid}.json")
             total_comments += len(payload.get("comments", []))
         except Exception as exc:
-            skipped_videos.append({"video_id": vid, "error": str(exc)})
+            skipped_videos.append({"video_id": vid, "error": redact_api_key(exc)})
 
     if run_analysis and fetched_files:
         # Lazy import keeps collectors/youtube_collector.py free of heavy ML imports at UI load

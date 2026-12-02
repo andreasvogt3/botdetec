@@ -219,6 +219,31 @@ def _is_watchlist_item_due(item: Mapping[str, Any], slack_minutes: int = 45) -> 
     return datetime.now(timezone.utc) >= due_at
 
 
+def _deduplicate_watchlist_batch(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize target_values and drop canonical duplicates within a scan batch."""
+    seen: set[tuple[str, str]] = set()
+    deduped: list[dict[str, Any]] = []
+    for item in items:
+        platform = str(item["platform"])
+        raw_target = str(item["target_value"])
+        canonical = DatabaseClient._canonicalize_watchlist_target(platform, raw_target)
+        key = (platform, canonical.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized_item = dict(item)
+        normalized_item["target_value"] = canonical
+        deduped.append(normalized_item)
+    return deduped
+
+
+def _redact_secrets(text: str) -> str:
+    """Mask query-string API keys (``key=...``) before printing error details."""
+    import re
+
+    return re.sub(r"(key=)[^&\s\"'>]+", r"\1***REDACTED***", text, flags=re.IGNORECASE)
+
+
 def run_scan_watchlist(
     platform_filter: str | None = None,
     exclude_platforms: list[str] | None = None,
@@ -233,8 +258,16 @@ def run_scan_watchlist(
     console = _make_safe_console(width=120)
     excluded = set(exclude_platforms or [])
     with DatabaseClient() as db:
+        if hasattr(db, "deduplicate_watchlist_items"):
+            dedup_stats = db.deduplicate_watchlist_items()
+            if dedup_stats.get("deleted") or dedup_stats.get("normalized"):
+                console.print(
+                    f"[dim]Watchlist bereinigt: {dedup_stats['normalized']} normalisiert, "
+                    f"{dedup_stats['deleted']} Duplikat(e) entfernt.[/dim]"
+                )
         items = db.list_watchlist_items(platform=platform_filter, active_only=True)
         items = [it for it in items if str(it["platform"]) not in excluded]
+        items = _deduplicate_watchlist_batch(items)
         if due_only:
             items = [it for it in items if _is_watchlist_item_due(it)]
             items.sort(key=lambda it: int((it.get("config") or {}).get("tier", 2)))
@@ -270,7 +303,7 @@ def run_scan_watchlist(
                     platform,
                     escape(target),
                     "[bold red]FEHLER[/bold red]",
-                    escape(str(exc)),
+                    escape(_redact_secrets(str(exc))),
                 )
 
     console.print(results_table)

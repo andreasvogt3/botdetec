@@ -94,6 +94,103 @@ class TestYouTubeHelpers(unittest.TestCase):
         self.assertEqual(ch["subscriberCount"], 100)
         self.assertEqual(ch["country"], "DE")
 
+    def test_redact_api_key_masks_key_parameter(self) -> None:
+        from collectors.youtube_collector import redact_api_key
+
+        raw = (
+            "<HttpError 403 when requesting "
+            "https://youtube.googleapis.com/youtube/v3/channels?part=snippet&key=AIzaSySuperSecretKey123&alt=json>"
+        )
+        redacted = redact_api_key(raw)
+        self.assertNotIn("AIzaSySuperSecretKey123", redacted)
+        self.assertIn("key=***REDACTED***", redacted)
+
+    def test_resolve_channel_uploads_handles_404_playlist_not_found(self) -> None:
+        from unittest.mock import MagicMock
+        from googleapiclient.errors import HttpError
+        from collectors.youtube_collector import YouTubeCollector
+
+        collector = YouTubeCollector.__new__(YouTubeCollector)
+        collector.api_key = "AIzaSyFakeKey999"
+        mock_yt = MagicMock()
+        collector._youtube = mock_yt
+
+        mock_yt.channels().list().execute.return_value = {
+            "items": [
+                {
+                    "id": "UC_EMPTY_00000000000001",
+                    "snippet": {"title": "Empty Channel"},
+                    "contentDetails": {"relatedPlaylists": {"uploads": "UU_EMPTY_00000000000001"}},
+                }
+            ]
+        }
+        resp = MagicMock()
+        resp.status = 404
+        resp.reason = "Not Found"
+        err = HttpError(
+            resp,
+            b'{"error": {"code": 404, "errors": [{"reason": "playlistNotFound"}]}}',
+            uri="https://youtube.googleapis.com/youtube/v3/playlistItems?key=AIzaSyFakeKey999",
+        )
+        mock_yt.playlistItems().list().execute.side_effect = err
+
+        with self.assertLogs("collectors.youtube_collector", level="WARNING") as logs:
+            videos = collector._resolve_channel_uploads(
+                kind="handle",
+                value="@EmptyChan",
+                target="@EmptyChan",
+                max_videos=3,
+                exclude_shorts=True,
+                short_max_seconds=180,
+            )
+        self.assertEqual(videos, [])
+        self.assertTrue(any("playlistNotFound" in m for m in logs.output))
+        self.assertFalse(any("AIzaSyFakeKey999" in m for m in logs.output))
+
+    def test_resolve_and_fetch_skips_shorts_and_disabled_comments_from_buffer(self) -> None:
+        from unittest.mock import MagicMock
+        from collectors.youtube_collector import YouTubeCollector
+
+        collector = YouTubeCollector.__new__(YouTubeCollector)
+        collector.api_key = "AIzaSyFakeKey999"
+        mock_yt = MagicMock()
+        collector._youtube = mock_yt
+
+        mock_yt.channels().list().execute.return_value = {
+            "items": [
+                {
+                    "id": "UC_NEWS_000000000000001",
+                    "snippet": {"title": "News Channel"},
+                    "contentDetails": {"relatedPlaylists": {"uploads": "UU_NEWS_000000000000001"}},
+                }
+            ]
+        }
+        mock_yt.playlistItems().list().execute.return_value = {
+            "items": [
+                {"snippet": {"title": "Short 1"}, "contentDetails": {"videoId": "vid_short_1"}},
+                {"snippet": {"title": "Disabled 1"}, "contentDetails": {"videoId": "vid_disabled"}},
+                {"snippet": {"title": "Good 1"}, "contentDetails": {"videoId": "vid_good_1"}},
+                {"snippet": {"title": "Good 2"}, "contentDetails": {"videoId": "vid_good_2"}},
+            ]
+        }
+        mock_yt.videos().list().execute.return_value = {
+            "items": [
+                {"id": "vid_short_1", "contentDetails": {"duration": "PT45S"}, "statistics": {"commentCount": "50"}},
+                {"id": "vid_disabled", "contentDetails": {"duration": "PT12M"}, "statistics": {"viewCount": "1000"}},
+                {"id": "vid_good_1", "contentDetails": {"duration": "PT10M"}, "statistics": {"commentCount": "120"}},
+                {"id": "vid_good_2", "contentDetails": {"duration": "PT8M"}, "statistics": {"commentCount": "80"}},
+            ]
+        }
+
+        videos = collector.resolve_target(
+            "@NewsChannel",
+            max_videos=2,
+            exclude_shorts=True,
+            skip_disabled_comments=True,
+        )
+        self.assertEqual([v["video_id"] for v in videos], ["vid_good_1", "vid_good_2"])
+
+
 
 class TestXSourceAndSample(unittest.TestCase):
     def test_normalize_source_and_resolve(self) -> None:

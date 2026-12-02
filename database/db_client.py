@@ -509,22 +509,27 @@ class DatabaseClient:
         label = (display_label or clean_target).strip()
 
         with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-            # Case-insensitive & legacy-URL match to prevent duplicates like @Tagesschau vs @tagesschau
+            # Canonical match prevents duplicates like https://www.youtube.com/@ben_ungeskriptet vs @ben_ungeskriptet
             cur.execute(
                 """
-                SELECT id
+                SELECT id, target_value
                 FROM watchlist
                 WHERE platform = %s
-                  AND (
-                      LOWER(target_value) = LOWER(%s)
-                      OR LOWER(target_value) = LOWER(%s)
-                  )
-                LIMIT 1;
+                ORDER BY id ASC;
                 """,
-                (platform, clean_target, target_value.strip()),
+                (platform,),
             )
-            existing = cur.fetchone()
-            if existing is not None:
+            existing_id: int | None = None
+            target_lower = clean_target.lower()
+            raw_lower = target_value.strip().lower()
+            for row in cur.fetchall():
+                stored = str(row["target_value"])
+                stored_canon = self._canonicalize_watchlist_target(platform, stored).lower()
+                if stored.lower() in {target_lower, raw_lower} or stored_canon == target_lower:
+                    existing_id = int(row["id"])
+                    break
+
+            if existing_id is not None:
                 cur.execute(
                     """
                     UPDATE watchlist
@@ -540,7 +545,7 @@ class DatabaseClient:
                         label,
                         Json(dict(config or {})),
                         bool(is_active),
-                        int(existing["id"]),
+                        existing_id,
                     ),
                 )
                 return dict(cur.fetchone())
@@ -565,6 +570,66 @@ class DatabaseClient:
                 (platform, clean_target, label, Json(dict(config or {})), bool(is_active)),
             )
             return dict(cur.fetchone())
+
+    def deduplicate_watchlist_items(self) -> dict[str, int]:
+        """Normalize legacy watchlist target_values and remove canonical duplicates.
+
+        Keeps the best entry per ``(platform, canonical_target.lower())`` (preferring an
+        already-canonical, active entry with the most recent ``last_scanned_at``) and
+        carries over the latest ``last_scanned_at`` from any removed duplicate.
+        """
+        normalized = 0
+        deleted = 0
+        with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT * FROM watchlist ORDER BY id ASC;")
+            rows = [dict(r) for r in cur.fetchall()]
+
+            groups: dict[tuple[str, str], list[tuple[dict[str, Any], str]]] = {}
+            for row in rows:
+                platform = str(row["platform"])
+                raw_target = str(row["target_value"])
+                canon = self._canonicalize_watchlist_target(platform, raw_target)
+                groups.setdefault((platform, canon.lower()), []).append((row, canon))
+
+            for (_platform, _canon_lower), entries in groups.items():
+                # Choose keeper: already canonical > active > has config > newest last_scanned_at > higher id
+                def _rank(pair: tuple[dict[str, Any], str]) -> tuple[int, int, int, float, int]:
+                    row, canon = pair
+                    is_canon = int(str(row["target_value"]) == canon)
+                    is_act = int(bool(row.get("is_active")))
+                    has_cfg = int(bool(row.get("config")))
+                    ts = row.get("last_scanned_at")
+                    ts_val = ts.timestamp() if ts is not None else 0.0
+                    return (is_canon, is_act, has_cfg, ts_val, int(row["id"]))
+
+                entries_sorted = sorted(entries, key=_rank, reverse=True)
+                keeper, keeper_canon = entries_sorted[0]
+                duplicates = [r for r, _c in entries_sorted[1:]]
+
+                latest_scan = keeper.get("last_scanned_at")
+                for dup in duplicates:
+                    dup_ts = dup.get("last_scanned_at")
+                    if dup_ts is not None and (latest_scan is None or dup_ts > latest_scan):
+                        latest_scan = dup_ts
+                    cur.execute("DELETE FROM watchlist WHERE id = %s;", (int(dup["id"]),))
+                    deleted += cur.rowcount
+
+                needs_norm = str(keeper["target_value"]) != keeper_canon
+                needs_ts = latest_scan != keeper.get("last_scanned_at")
+                if needs_norm or needs_ts:
+                    cur.execute(
+                        """
+                        UPDATE watchlist
+                        SET target_value = %s,
+                            last_scanned_at = %s
+                        WHERE id = %s;
+                        """,
+                        (keeper_canon, latest_scan, int(keeper["id"])),
+                    )
+                    if needs_norm:
+                        normalized += 1
+
+        return {"normalized": normalized, "deleted": deleted}
 
     def list_watchlist_items(
         self,

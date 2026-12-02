@@ -29,7 +29,7 @@ TWEET_FIELDS = {
 }
 USER_FIELDS = {
     "author_id", "username", "name", "created_at", "followers_count", "following_count",
-    "tweet_count", "profile_image_url", "is_default_avatar", "description", "verified",
+    "tweet_count", "profile_image_url", "is_default_avatar", "description", "location", "verified",
 }
 METRIC_FIELDS = {"like_count", "retweet_count", "reply_count", "quote_count"}
 
@@ -300,6 +300,56 @@ class SearchTimelineParserTest(unittest.TestCase):
         tweets, users = parse_search_timeline_payload(self.payload, dict(self.tweets), dict(self.users))
         self.assertEqual(len(tweets), 3)
         self.assertEqual(len(users), 2)
+
+    def test_modern_split_core_legacy_profile_bio_user_all_12_fields(self) -> None:
+        from collectors.x_scraper import normalize_graphql_user
+
+        raw_user = {
+            "__typename": "User",
+            "rest_id": "1900000000000000777",
+            "is_blue_verified": False,
+            "core": {
+                "screen_name": "osint_analyst",
+                "name": "OSINT Analyst",
+                "created_at": "Tue Mar 15 09:30:00 +0000 2022",
+            },
+            "avatar": {
+                "image_url": "https://pbs.twimg.com/profile_images/777/avatar_normal.jpg",
+            },
+            "location": {"location": "Berlin, Germany"},
+            "verification": {"verified": True},
+            "profile_bio": {
+                "description": "Open-source research https://t.co/xyz",
+                "entities": {
+                    "description": {
+                        "urls": [{"url": "https://t.co/xyz", "expanded_url": "https://osint.example.org"}]
+                    }
+                },
+            },
+            "legacy": {
+                "default_profile_image": False,
+                "normal_followers_count": 4820,
+                "friends_count": 310,
+                "statuses_count": 1950,
+            },
+        }
+        user = normalize_graphql_user(raw_user)
+        self.assertIsNotNone(user)
+        assert user is not None
+        self.assertEqual(set(user), USER_FIELDS)
+        self.assertEqual(len(user), 12)
+        self.assertEqual(user["author_id"], "1900000000000000777")
+        self.assertEqual(user["username"], "osint_analyst")
+        self.assertEqual(user["name"], "OSINT Analyst")
+        self.assertEqual(user["created_at"], "2022-03-15T09:30:00+00:00")
+        self.assertEqual(user["followers_count"], 4820)
+        self.assertEqual(user["following_count"], 310)
+        self.assertEqual(user["tweet_count"], 1950)
+        self.assertEqual(user["profile_image_url"], "https://pbs.twimg.com/profile_images/777/avatar_normal.jpg")
+        self.assertFalse(user["is_default_avatar"])
+        self.assertEqual(user["description"], "Open-source research https://osint.example.org")
+        self.assertEqual(user["location"], "Berlin, Germany")
+        self.assertTrue(user["verified"])
 
     def test_parse_x_datetime(self) -> None:
         self.assertEqual(parse_x_datetime("Sat Nov 28 14:37:05 +0000 2026"), "2026-11-28T14:37:05+00:00")
