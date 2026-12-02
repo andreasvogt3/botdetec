@@ -1,9 +1,24 @@
 name: Watchlist Scan
 
+# Tiered, incremental scan plan:
+#   Runs every 3 h; only targets whose config.interval_hours has elapsed are scanned
+#   (P1 = 6 h, P2 = 24 h, P3 = weekly). Posts are upserted by post_id, so each run
+#   only adds new comments. X hashtags are excluded here and scanned manually.
+
 on:
   schedule:
-    - cron: "0 6 * * *"
+    - cron: "15 */3 * * *"
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "Seed watchlist first (none / insert missing / update configs)"
+        type: choice
+        default: "none"
+        options: ["none", "insert", "update"]
+      all_targets:
+        description: "Scan all targets, ignoring intervals"
+        type: boolean
+        default: false
 
 concurrency:
   group: watchlist-scan
@@ -12,7 +27,10 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,8 +44,11 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run watchlist scan
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-        run: python3 main.py scan-watchlist --exclude-platform x  # X nur manuell (Zweitaccount)
+      - name: Seed watchlist
+        if: github.event_name == 'workflow_dispatch' && inputs.seed != 'none'
+        run: python3 scripts/seed_watchlist.py ${{ inputs.seed == 'update' && '--update' || '' }}
+
+      - name: Run watchlist scan (X nur manuell)
+        run: >
+          python3 main.py scan-watchlist --exclude-platform x
+          ${{ (github.event_name == 'workflow_dispatch' && inputs.all_targets) && '' || '--due-only' }}

@@ -204,18 +204,42 @@ def _scan_single_watchlist_item(item: Mapping[str, Any]) -> str:
     raise ValueError(f"Unsupported platform: {platform}")
 
 
+def _is_watchlist_item_due(item: Mapping[str, Any], slack_minutes: int = 45) -> bool:
+    """Return True if ``last_scanned_at + config.interval_hours`` has passed (with slack for cron jitter)."""
+    from datetime import datetime, timedelta, timezone
+
+    last = item.get("last_scanned_at")
+    if last is None:
+        return True
+    config = item.get("config") or {}
+    interval = float(config.get("interval_hours", 24))
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    due_at = last + timedelta(hours=interval) - timedelta(minutes=slack_minutes)
+    return datetime.now(timezone.utc) >= due_at
+
+
 def run_scan_watchlist(
     platform_filter: str | None = None,
     exclude_platforms: list[str] | None = None,
+    due_only: bool = False,
 ) -> None:
-    """Scan all active targets in Neon's watchlist table and update last_scanned_at."""
+    """Scan active targets in Neon's watchlist table and update last_scanned_at.
+
+    Re-scanning is incremental by design: posts are upserted by ``post_id``, so each run
+    re-reads the newest videos/threads and only genuinely new comments add rows.
+    With ``due_only`` only targets whose ``config.interval_hours`` has elapsed are scanned.
+    """
     console = _make_safe_console(width=120)
     excluded = set(exclude_platforms or [])
     with DatabaseClient() as db:
         items = db.list_watchlist_items(platform=platform_filter, active_only=True)
         items = [it for it in items if str(it["platform"]) not in excluded]
+        if due_only:
+            items = [it for it in items if _is_watchlist_item_due(it)]
+            items.sort(key=lambda it: int((it.get("config") or {}).get("tier", 2)))
         if not items:
-            console.print("[yellow]Keine aktiven Watchlist-Einträge in Neon gefunden.[/yellow]")
+            console.print("[yellow]Keine (fälligen) aktiven Watchlist-Einträge in Neon gefunden.[/yellow]")
             return
 
         console.print(f"[bold cyan]Starte Watchlist-Scan für {len(items)} aktive(s) Ziel(e)...[/bold cyan]")
@@ -495,6 +519,11 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         default=None,
         help="Skip this platform (repeatable), e.g. --exclude-platform x for scheduled runs.",
     )
+    watchlist_parser.add_argument(
+        "--due-only",
+        action="store_true",
+        help="Only scan targets whose config.interval_hours has elapsed since last_scanned_at.",
+    )
 
     clear_parser = subparsers.add_parser(
         "clear-db",
@@ -607,7 +636,9 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], Any]] = {
     "collect": lambda a: run_collect(platform=a.platform, target=a.target),
     "analyze": lambda a: run_analyze(input_path=a.input_path, platform_filter=a.platform),
     "scan-watchlist": lambda a: run_scan_watchlist(
-        platform_filter=a.platform, exclude_platforms=a.exclude_platform
+        platform_filter=a.platform,
+        exclude_platforms=a.exclude_platform,
+        due_only=a.due_only,
     ),
     "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform),
     "clear-db": lambda a: run_clear_db(
