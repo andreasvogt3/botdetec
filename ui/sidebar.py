@@ -21,6 +21,7 @@ from ui.dashboard_data import (
     INVESTIGATION_MODE_ACCOUNTS,
     VIEW_CAMPAIGNS,
     VIEW_COMPARE,
+    VIEW_HELP,
     VIEW_INVESTIGATION,
     VIEW_OVERVIEW,
     VIEW_SOURCES,
@@ -172,6 +173,7 @@ def render_sidebar(data: DashboardData) -> FilterState:
             VIEW_INVESTIGATION: f"Ermittlung ({total_high_risk_all} krit.)",
             VIEW_CAMPAIGNS: f"Kampagnen ({len(data.campaigns)})",
             VIEW_SOURCES: f"Scans & Watchlist ({active_wl_count})",
+            VIEW_HELP: "Hilfe & Methodik",
         }
         selected_view = st.radio(
             "Navigation",
