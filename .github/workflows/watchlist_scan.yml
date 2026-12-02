@@ -49,6 +49,9 @@ jobs:
         run: python3 scripts/seed_watchlist.py ${{ inputs.seed == 'update' && '--update' || '' }}
 
       - name: Run watchlist scan (X nur manuell)
-        run: >
-          python3 main.py scan-watchlist --exclude-platform x
-          ${{ (github.event_name == 'workflow_dispatch' && inputs.force_all) && '' || '--due-only' }}
+        run: |
+          FLAGS="--due-only"
+          if [ "${{ inputs.force_all }}" = "true" ]; then
+            FLAGS=""
+          fi
+          python3 main.py scan-watchlist --exclude-platform x $FLAGS
