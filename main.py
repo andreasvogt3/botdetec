@@ -204,11 +204,16 @@ def _scan_single_watchlist_item(item: Mapping[str, Any]) -> str:
     raise ValueError(f"Unsupported platform: {platform}")
 
 
-def run_scan_watchlist(platform_filter: str | None = None) -> None:
+def run_scan_watchlist(
+    platform_filter: str | None = None,
+    exclude_platforms: list[str] | None = None,
+) -> None:
     """Scan all active targets in Neon's watchlist table and update last_scanned_at."""
     console = _make_safe_console(width=120)
+    excluded = set(exclude_platforms or [])
     with DatabaseClient() as db:
         items = db.list_watchlist_items(platform=platform_filter, active_only=True)
+        items = [it for it in items if str(it["platform"]) not in excluded]
         if not items:
             console.print("[yellow]Keine aktiven Watchlist-Einträge in Neon gefunden.[/yellow]")
             return
@@ -483,6 +488,13 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         default=None,
         help="Optional platform filter (youtube, x, or reddit).",
     )
+    watchlist_parser.add_argument(
+        "--exclude-platform",
+        choices=_PLATFORMS,
+        action="append",
+        default=None,
+        help="Skip this platform (repeatable), e.g. --exclude-platform x for scheduled runs.",
+    )
 
     clear_parser = subparsers.add_parser(
         "clear-db",
@@ -594,7 +606,9 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], Any]] = {
     "fetch-reddit": _handle_fetch_reddit,
     "collect": lambda a: run_collect(platform=a.platform, target=a.target),
     "analyze": lambda a: run_analyze(input_path=a.input_path, platform_filter=a.platform),
-    "scan-watchlist": lambda a: run_scan_watchlist(platform_filter=a.platform),
+    "scan-watchlist": lambda a: run_scan_watchlist(
+        platform_filter=a.platform, exclude_platforms=a.exclude_platform
+    ),
     "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform),
     "clear-db": lambda a: run_clear_db(
         confirmed=a.yes,

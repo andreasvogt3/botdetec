@@ -30,5 +30,4 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
-        run: python3 main.py scan-watchlist
+        run: python3 main.py scan-watchlist --exclude-platform x  # X nur manuell (Zweitaccount)
