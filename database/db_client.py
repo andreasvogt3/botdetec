@@ -631,6 +631,34 @@ class DatabaseClient:
 
         return {"normalized": normalized, "deleted": deleted}
 
+    def get_existing_platform_post_ids(
+        self,
+        platform: str,
+        target_contexts: Sequence[str] | None = None,
+    ) -> set[str]:
+        """Return already-stored ``platform_post_id`` values for a platform (optionally scoped by target_context)."""
+        with self.get_connection() as conn, conn.cursor() as cur:
+            if target_contexts:
+                cur.execute(
+                    """
+                    SELECT platform_post_id
+                    FROM posts
+                    WHERE platform = %s
+                      AND target_context = ANY(%s);
+                    """,
+                    (platform, list(target_contexts)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT platform_post_id
+                    FROM posts
+                    WHERE platform = %s;
+                    """,
+                    (platform,),
+                )
+            return {str(row[0]) for row in cur.fetchall() if row[0]}
+
     def list_watchlist_items(
         self,
         platform: str | None = None,

@@ -27,19 +27,19 @@ from database.db_client import DatabaseClient  # noqa: E402
 
 TIER_CONFIG: dict[str, dict[int, dict[str, Any]]] = {
     "youtube": {
-        1: {"interval_hours": 6, "max_videos": 3, "max_items": 200, "exclude_shorts": True},
-        2: {"interval_hours": 24, "max_videos": 3, "max_items": 100, "exclude_shorts": True},
-        3: {"interval_hours": 168, "max_videos": 5, "max_items": 100, "exclude_shorts": True},
+        1: {"interval_hours": 6, "max_videos": 3, "max_items": 200, "min_new_posts": 100, "exclude_shorts": True},
+        2: {"interval_hours": 24, "max_videos": 3, "max_items": 100, "min_new_posts": 50, "exclude_shorts": True},
+        3: {"interval_hours": 168, "max_videos": 5, "max_items": 100, "min_new_posts": 50, "exclude_shorts": True},
     },
     "reddit": {
-        1: {"interval_hours": 6, "max_posts": 3, "max_items": 200},
-        2: {"interval_hours": 24, "max_posts": 3, "max_items": 100},
-        3: {"interval_hours": 168, "max_posts": 5, "max_items": 100},
+        1: {"interval_hours": 6, "max_posts": 3, "max_items": 200, "min_new_posts": 100},
+        2: {"interval_hours": 24, "max_posts": 3, "max_items": 100, "min_new_posts": 50},
+        3: {"interval_hours": 168, "max_posts": 5, "max_items": 100, "min_new_posts": 50},
     },
     "x": {
-        1: {"interval_hours": 24, "max_items": 50},
-        2: {"interval_hours": 24, "max_items": 50},
-        3: {"interval_hours": 168, "max_items": 50},
+        1: {"interval_hours": 24, "max_items": 50, "min_new_posts": 50},
+        2: {"interval_hours": 24, "max_items": 50, "min_new_posts": 50},
+        3: {"interval_hours": 168, "max_items": 50, "min_new_posts": 50},
     },
 }
 

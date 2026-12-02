@@ -162,12 +162,16 @@ def run_fetch_reddit(
     return output_path
 
 
-def _scan_single_watchlist_item(item: Mapping[str, Any]) -> str:
+def _scan_single_watchlist_item(
+    item: Mapping[str, Any],
+    known_post_ids: set[str] | None = None,
+) -> str:
     """Fetch and analyze one watchlist target; return a compact Rich status detail string."""
     platform = str(item["platform"])
     target = str(item["target_value"])
     config = item.get("config") or {}
     max_items = int(config.get("max_items", 100))
+    min_new_posts = int(config.get("min_new_posts", max(50, max_items // 2)))
 
     if platform == "youtube":
         from collectors.youtube_collector import fetch_youtube_channel_comments
@@ -178,10 +182,14 @@ def _scan_single_watchlist_item(item: Mapping[str, Any]) -> str:
             max_comments_per_video=max_items,
             run_analysis=True,
             exclude_shorts=bool(config.get("exclude_shorts", False)),
+            min_new_comments=min_new_posts,
+            known_comment_ids=known_post_ids,
         )
+        if known_post_ids is not None:
+            known_post_ids.update(summary.get("new_comment_ids") or ())
         return (
             f"{len(summary['fetched_files'])} Video(s), "
-            f"{summary['total_comments']} Kommentare"
+            f"{summary['total_comments']} Kommentare ({summary.get('new_comments', 0)} neu)"
         )
     if platform == "x":
         from collectors.x_collector import fetch_x_hashtag_data
@@ -190,7 +198,13 @@ def _scan_single_watchlist_item(item: Mapping[str, Any]) -> str:
         payload = fetch_x_hashtag_data(hashtag=clean_tag, max_tweets=max_items)
         raw_file = RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
         run_analyze_files([raw_file])
-        return f"{len(payload.get('tweets', []))} Tweets ({payload.get('source')})"
+        tweets = payload.get("tweets", [])
+        new_count = sum(
+            1 for t in tweets if str(t.get("tweet_id") or "") not in (known_post_ids or set())
+        )
+        if known_post_ids is not None:
+            known_post_ids.update(str(t.get("tweet_id") or "") for t in tweets if t.get("tweet_id"))
+        return f"{len(tweets)} Tweets ({new_count} neu, {payload.get('source')})"
     if platform == "reddit":
         from collectors.reddit_collector import fetch_reddit_data
 
@@ -198,9 +212,19 @@ def _scan_single_watchlist_item(item: Mapping[str, Any]) -> str:
             target=target,
             max_comments=max_items,
             max_posts=int(config.get("max_posts", 3)),
+            known_comment_ids=known_post_ids,
+            min_new_comments=min_new_posts,
         )
         run_analyze_files([raw_file])
-        return f"{len(payload.get('comments', []))} Kommentare ({payload.get('source')})"
+        comments = payload.get("comments", [])
+        new_count = sum(
+            1 for c in comments if str(c.get("comment_id") or "") not in (known_post_ids or set())
+        )
+        if known_post_ids is not None:
+            known_post_ids.update(
+                str(c.get("comment_id") or "") for c in comments if c.get("comment_id")
+            )
+        return f"{len(comments)} Kommentare ({new_count} neu, {payload.get('source')})"
     raise ValueError(f"Unsupported platform: {platform}")
 
 
@@ -251,9 +275,10 @@ def run_scan_watchlist(
 ) -> None:
     """Scan active targets in Neon's watchlist table and update last_scanned_at.
 
-    Re-scanning is incremental by design: posts are upserted by ``post_id``, so each run
-    re-reads the newest videos/threads and only genuinely new comments add rows.
-    With ``due_only`` only targets whose ``config.interval_hours`` has elapsed are scanned.
+    Re-scanning is incremental by design: posts are upserted by ``post_id``, and each
+    target pulls from a candidate buffer until ``config.min_new_posts`` unseen comments
+    are collected (when available). With ``due_only`` only targets whose
+    ``config.interval_hours`` has elapsed are scanned.
     """
     console = _make_safe_console(width=120)
     excluded = set(exclude_platforms or [])
@@ -275,6 +300,12 @@ def run_scan_watchlist(
             console.print("[yellow]Keine (fälligen) aktiven Watchlist-Einträge in Neon gefunden.[/yellow]")
             return
 
+        # Preload known platform_post_ids once per platform so each scan aims for min_new_posts
+        known_ids_by_platform: dict[str, set[str]] = {}
+        if hasattr(db, "get_existing_platform_post_ids"):
+            for plat in {str(it["platform"]) for it in items}:
+                known_ids_by_platform[plat] = db.get_existing_platform_post_ids(plat)
+
         console.print(f"[bold cyan]Starte Watchlist-Scan für {len(items)} aktive(s) Ziel(e)...[/bold cyan]")
         results_table = Table(title="Watchlist-Scan-Ergebnis", header_style="bold cyan")
         results_table.add_column("ID", justify="right")
@@ -288,7 +319,10 @@ def run_scan_watchlist(
             platform = str(item["platform"])
             target = str(item["target_value"])
             try:
-                detail = _scan_single_watchlist_item(item)
+                detail = _scan_single_watchlist_item(
+                    item,
+                    known_post_ids=known_ids_by_platform.get(platform),
+                )
                 db.update_watchlist_last_scanned(item_id)
                 results_table.add_row(
                     str(item_id),

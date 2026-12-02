@@ -730,16 +730,29 @@ class ArcticShiftClient:
         self,
         base_params: Mapping[str, Any],
         max_comments: int,
+        known_comment_ids: set[str] | None = None,
+        target_unseen: int | None = None,
     ) -> list[dict[str, Any]]:
+        known = known_comment_ids or set()
+        want_unseen = int(target_unseen) if (known and target_unseen and target_unseen > 0) else 0
+
         collected: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
+        unseen_count = 0
         before_ts: int | None = None
-        max_pages = max(1, (max_comments + 99) // 100 + 1)
+        base_pages = max(1, (max_comments + 99) // 100 + 1)
+        max_pages = max(base_pages + 5, 8) if want_unseen else base_pages
 
         for page in range(max_pages):
-            if len(collected) >= max_comments:
-                break
-            remaining = max_comments - len(collected)
+            if want_unseen:
+                if unseen_count >= want_unseen:
+                    break
+                remaining = max(50, want_unseen - unseen_count)
+            else:
+                if len(collected) >= max_comments:
+                    break
+                remaining = max_comments - len(collected)
+
             params = dict(base_params)
             params["limit"] = min(100, max(10, remaining))
             params["sort"] = "desc"
@@ -766,12 +779,21 @@ class ArcticShiftClient:
                         pass
                 if cid and cid not in seen_ids:
                     seen_ids.add(cid)
+                    if want_unseen and cid in known:
+                        continue
                     collected.append(dict(r))
                     added_this_page += 1
-                    if len(collected) >= max_comments:
+                    if cid not in known:
+                        unseen_count += 1
+                    if want_unseen:
+                        if unseen_count >= want_unseen:
+                            break
+                    elif len(collected) >= max_comments:
                         break
 
-            if len(rows) < params["limit"] or oldest_ts is None or added_this_page == 0:
+            if len(rows) < params["limit"] or oldest_ts is None:
+                break
+            if not want_unseen and added_this_page == 0:
                 break
             before_ts = oldest_ts - 1
             if page < max_pages - 1:
@@ -892,13 +914,28 @@ class ArcticShiftClient:
         subreddit_name: str,
         max_posts: int = 3,
         max_comments: int = 100,
+        known_comment_ids: set[str] | None = None,
+        min_new_comments: int | None = None,
     ) -> dict[str, Any]:
-        """Fetch recent active threads & comments in a subreddit via Arctic Shift."""
+        """Fetch recent active threads & comments in a subreddit via Arctic Shift.
+
+        When ``known_comment_ids`` and ``min_new_comments`` are provided, threads with
+        unseen comments are prioritized and scanning spills over to additional threads
+        beyond ``max_posts`` until ``min_new_comments`` new comments are collected.
+        """
+        known = known_comment_ids or set()
+        target_new = min(max_comments, min_new_comments) if (min_new_comments and min_new_comments > 0) else 0
+
         # 1. Discover currently active threads from the latest subreddit comments
-        probe_limit = min(ARCTIC_SHIFT_MAX_PROBE_COMMENTS, max(40, max_comments, max_posts * 20))
+        probe_limit = min(
+            ARCTIC_SHIFT_MAX_PROBE_COMMENTS,
+            max(40, max_comments * (2 if target_new else 1), max_posts * 20),
+        )
         recent_rows = self._fetch_paginated_comments(
             {"subreddit": subreddit_name},
             max_comments=probe_limit,
+            known_comment_ids=known if target_new else None,
+            target_unseen=target_new if target_new else None,
         )
 
         if not recent_rows:
@@ -914,45 +951,88 @@ class ArcticShiftClient:
                 "users": {},
             }
 
-        # Pick top `max_posts` most-active threads so reply chains & discussions stay coherent
+        # Rank threads by (unseen comment count, total active comment count)
         thread_counts: Counter[str] = Counter()
+        thread_unseen: Counter[str] = Counter()
         for r in recent_rows:
             body = str(r.get("body") or "").strip()
             author = str(r.get("author") or "").strip()
             lid = str(r.get("link_id") or "").removeprefix("t3_")
+            cid = str(r.get("id") or "")
             if lid and body and body not in _REMOVED_BODIES and author and author not in _IGNORED_AUTHORS:
                 thread_counts[lid] += 1
+                if cid and cid not in known:
+                    thread_unseen[lid] += 1
 
-        top_post_ids = [pid for pid, _ in thread_counts.most_common(max(1, max_posts))]
+        ranked_post_ids = sorted(
+            thread_counts.keys(),
+            key=lambda pid: (thread_unseen[pid], thread_counts[pid]),
+            reverse=True,
+        )
+        max_threads_to_scan = (
+            max(max_posts * 4, 12) if target_new else max(1, max_posts)
+        )
+        candidate_post_ids = ranked_post_ids[:max_threads_to_scan]
         combined_rows: list[dict[str, Any]] = []
         seen_cids: set[str] = set()
+        scanned_post_ids: list[str] = []
+        unseen_collected = 0
 
-        if top_post_ids:
-            per_post_cap = max(15, (max_comments + len(top_post_ids) - 1) // len(top_post_ids) + 10)
-            for pid in top_post_ids:
-                if len(combined_rows) >= max_comments:
+        if candidate_post_ids:
+            base_post_count = max(1, min(max_posts, len(candidate_post_ids)))
+            per_post_cap = max(15, (max_comments + base_post_count - 1) // base_post_count + 10)
+            for idx, pid in enumerate(candidate_post_ids):
+                in_overflow = idx >= max_posts
+                if in_overflow:
+                    if not target_new or unseen_collected >= target_new:
+                        break
+                elif len(combined_rows) >= max_comments and (not target_new or unseen_collected >= target_new):
                     break
+
+                fetch_cap = (
+                    min(max_comments, max(50, target_new - unseen_collected + 10))
+                    if in_overflow
+                    else per_post_cap
+                )
                 thread_rows = self._fetch_paginated_comments(
                     {"link_id": pid},
-                    max_comments=min(per_post_cap, max_comments - len(combined_rows) + 10),
+                    max_comments=fetch_cap,
+                    known_comment_ids=known if target_new else None,
+                    target_unseen=fetch_cap if target_new else None,
                 )
+                scanned_post_ids.append(pid)
                 for r in thread_rows:
                     cid = str(r.get("id") or "")
                     if cid and cid not in seen_cids:
                         seen_cids.add(cid)
                         combined_rows.append(r)
+                        if cid not in known:
+                            unseen_collected += 1
 
-        # Top up with remaining recent subreddit comments if the top threads had fewer than max_comments
-        if len(combined_rows) < max_comments:
-            for r in recent_rows:
+        # Top up with remaining recent subreddit comments (preferring unseen)
+        if len(combined_rows) < max_comments or (target_new and unseen_collected < target_new):
+            ordered_recent = (
+                sorted(recent_rows, key=lambda r: str(r.get("id") or "") in known)
+                if known
+                else recent_rows
+            )
+            for r in ordered_recent:
                 cid = str(r.get("id") or "")
                 if cid and cid not in seen_cids:
                     seen_cids.add(cid)
                     combined_rows.append(r)
-                    if len(combined_rows) >= max_comments + 15:
+                    if cid not in known:
+                        unseen_collected += 1
+                    if len(combined_rows) >= max_comments + 15 and (
+                        not target_new or unseen_collected >= target_new
+                    ):
                         break
 
-        post_meta = self._fetch_posts_by_ids(top_post_ids)
+        # Place unseen comments first so `_assemble_payload`'s max_comments cap keeps new posts
+        if known:
+            combined_rows.sort(key=lambda r: str(r.get("id") or "") in known)
+
+        post_meta = self._fetch_posts_by_ids(scanned_post_ids or candidate_post_ids[:max_posts])
         return self._assemble_payload(
             target_kind="subreddit",
             target_value=subreddit_name,
@@ -989,6 +1069,8 @@ def fetch_reddit_data(
     sort: str = "hot",
     source: str | None = None,
     force_sample: bool = False,
+    known_comment_ids: set[str] | None = None,
+    min_new_comments: int | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """Fetch Reddit subreddit or thread data and save to ``data/raw/``.
 
@@ -1018,6 +1100,8 @@ def fetch_reddit_data(
                 subreddit_name=value,
                 max_posts=max_posts,
                 max_comments=max_comments,
+                known_comment_ids=known_comment_ids,
+                min_new_comments=min_new_comments,
             )
         else:
             payload = arctic.fetch_post(post_id=value, max_comments=max_comments)

@@ -428,15 +428,27 @@ class YouTubeCollector:
         self,
         video_id: str,
         max_results: int = 100,
+        known_comment_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch top-level comments and inline replies for a YouTube video."""
+        """Fetch top-level comments and inline replies for a YouTube video.
+
+        When ``known_comment_ids`` is provided, paginates past already-stored comments
+        (up to a quota-safe page cap) so repeated scans pick up newer or older unseen
+        comments until ``max_results`` new comments are collected.
+        """
         if max_results <= 0:
             return []
 
-        comments: list[dict[str, Any]] = []
-        next_page_token: str | None = None
+        known = known_comment_ids or set()
+        filter_known = bool(known)
+        max_pages = max(6, (max_results + 99) // 100 + 5) if filter_known else max(2, (max_results + 99) // 100 + 2)
 
-        while len(comments) < max_results:
+        comments: list[dict[str, Any]] = []
+        seen_this_call: set[str] = set()
+        next_page_token: str | None = None
+        pages = 0
+
+        while len(comments) < max_results and pages < max_pages:
             request_kwargs: dict[str, Any] = {
                 "part": "snippet,replies",
                 "videoId": video_id,
@@ -453,6 +465,7 @@ class YouTubeCollector:
                     f"YouTube API error while fetching comments for video '{video_id}': {_sanitize_http_error(exc)}"
                 ) from exc
 
+            pages += 1
             items = response.get("items", [])
             if not items:
                 break
@@ -466,21 +479,27 @@ class YouTubeCollector:
                 if not top_comment:
                     continue
 
-                top_comment_id = top_comment.get("id")
-                comments.append(
-                    _normalize_comment(
-                        top_comment,
-                        video_id=video_id,
-                        parent_id=None,
-                        is_reply=False,
-                        total_reply_count=_parse_int(thread_snippet.get("totalReplyCount")) or 0,
+                top_comment_id = str(top_comment.get("id") or "")
+                if top_comment_id not in seen_this_call and (not filter_known or top_comment_id not in known):
+                    seen_this_call.add(top_comment_id)
+                    comments.append(
+                        _normalize_comment(
+                            top_comment,
+                            video_id=video_id,
+                            parent_id=None,
+                            is_reply=False,
+                            total_reply_count=_parse_int(thread_snippet.get("totalReplyCount")) or 0,
+                        )
                     )
-                )
 
                 replies = thread.get("replies", {}).get("comments", [])
                 for reply in replies:
                     if len(comments) >= max_results:
                         break
+                    reply_id = str(reply.get("id") or "")
+                    if reply_id in seen_this_call or (filter_known and reply_id in known):
+                        continue
+                    seen_this_call.add(reply_id)
                     reply_parent_id = (
                         reply.get("snippet", {}).get("parentId") or top_comment_id
                     )
@@ -585,13 +604,18 @@ def resolve_youtube_target(
     )
 
 
-def fetch_youtube_data(video_id: str, max_comments: int = 100) -> dict[str, Any]:
+def fetch_youtube_data(
+    video_id: str,
+    max_comments: int = 100,
+    known_comment_ids: set[str] | None = None,
+) -> dict[str, Any]:
     """Fetch comments, replies, video metadata, and channel metadata for a YouTube video."""
     collector = YouTubeCollector()
     video_metadata = collector.fetch_video_metadata(video_id)
     comments = collector.fetch_video_comments(
         video_id=video_id,
         max_results=max_comments,
+        known_comment_ids=known_comment_ids,
     )
 
     unique_channel_ids = list(
@@ -630,13 +654,22 @@ def fetch_youtube_channel_comments(
     selected_video_ids: Sequence[str] | None = None,
     run_analysis: bool = True,
     exclude_shorts: bool = False,
+    min_new_comments: int | None = None,
+    known_comment_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Resolve latest videos for a YouTube channel/target, fetch comments, and run analysis."""
+    """Resolve latest videos for a YouTube channel/target, fetch comments, and run analysis.
+
+    When ``min_new_comments`` is set (and ``selected_video_ids`` is ``None``), the scan
+    paginates past already-stored comments per video AND keeps advancing through the upload
+    buffer beyond ``max_videos`` whenever earlier videos yield too few unseen comments,
+    fetching at least 50 comments per overflow video until the target is met.
+    """
     if selected_video_ids is not None:
         resolved_videos = [{"video_id": vid, "title": vid} for vid in selected_video_ids]
         target_video_count = len(resolved_videos)
+        max_total_videos = target_video_count
     else:
-        buffer_size = max(MIN_UPLOAD_BUFFER, max_videos * 4)
+        buffer_size = max(MIN_UPLOAD_BUFFER, max_videos * 5)
         resolved_videos = resolve_youtube_target(
             channel_target,
             max_videos=buffer_size,
@@ -644,22 +677,54 @@ def fetch_youtube_channel_comments(
             skip_disabled_comments=True,
         )
         target_video_count = max_videos
+        max_total_videos = (
+            min(len(resolved_videos), max(max_videos + 10, max_videos * 4))
+            if min_new_comments and min_new_comments > 0
+            else target_video_count
+        )
 
+    seen_ids: set[str] = set(known_comment_ids or ())
+    new_comment_ids: set[str] = set()
     fetched_files: list[Path] = []
     skipped_videos: list[dict[str, str]] = []
     total_comments = 0
+    new_comments = 0
 
     for video in resolved_videos:
-        if len(fetched_files) >= target_video_count:
-            break
+        in_overflow = len(fetched_files) >= target_video_count
+        if in_overflow:
+            if not min_new_comments or new_comments >= min_new_comments:
+                break
+            if len(fetched_files) >= max_total_videos:
+                break
+            # Skip videos known to have 0 comments when searching for new posts.
+            if video.get("comment_count") == 0:
+                continue
+
         vid = str(video["video_id"])
+        per_video_limit = max_comments_per_video
+        if in_overflow and min_new_comments:
+            remaining_needed = max(50, min_new_comments - new_comments)
+            per_video_limit = min(max_comments_per_video, remaining_needed)
+
         try:
-            payload = fetch_youtube_data(
-                video_id=vid,
-                max_comments=max_comments_per_video,
-            )
-            fetched_files.append(RAW_DATA_DIR / f"youtube_{vid}.json")
-            total_comments += len(payload.get("comments", []))
+            fetch_kwargs: dict[str, Any] = {
+                "video_id": vid,
+                "max_comments": per_video_limit,
+            }
+            if seen_ids:
+                fetch_kwargs["known_comment_ids"] = seen_ids
+            payload = fetch_youtube_data(**fetch_kwargs)
+            comments = payload.get("comments", [])
+            if comments or not seen_ids:
+                fetched_files.append(RAW_DATA_DIR / f"youtube_{vid}.json")
+            total_comments += len(comments)
+            for comment in comments:
+                cid = str(comment.get("comment_id") or "")
+                if cid and cid not in seen_ids:
+                    seen_ids.add(cid)
+                    new_comment_ids.add(cid)
+                    new_comments += 1
         except Exception as exc:
             skipped_videos.append({"video_id": vid, "error": redact_api_key(exc)})
 
@@ -675,4 +740,6 @@ def fetch_youtube_channel_comments(
         "fetched_files": [str(p) for p in fetched_files],
         "skipped_videos": skipped_videos,
         "total_comments": total_comments,
+        "new_comments": new_comments,
+        "new_comment_ids": new_comment_ids,
     }

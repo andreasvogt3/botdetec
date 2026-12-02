@@ -190,6 +190,96 @@ class TestYouTubeHelpers(unittest.TestCase):
         )
         self.assertEqual([v["video_id"] for v in videos], ["vid_good_1", "vid_good_2"])
 
+    def test_youtube_channel_spills_over_until_min_new_comments(self) -> None:
+        from collectors.youtube_collector import fetch_youtube_channel_comments
+
+        candidates = [
+            {"video_id": "v1", "title": "V1", "comment_count": 100},
+            {"video_id": "v2", "title": "V2", "comment_count": 10},
+            {"video_id": "v3", "title": "V3", "comment_count": 0},   # skipped in overflow
+            {"video_id": "v4", "title": "V4", "comment_count": 80},
+            {"video_id": "v5", "title": "V5", "comment_count": 90},  # should not be reached
+        ]
+        # v1 returns 10 already-known comments; v2 returns 10 new; v4 returns 50 new -> hits 50!
+        fake_payloads = {
+            "v1": {"comments": [{"comment_id": f"old_{i}"} for i in range(10)]},
+            "v2": {"comments": [{"comment_id": f"new_v2_{i}"} for i in range(10)]},
+            "v4": {"comments": [{"comment_id": f"new_v4_{i}"} for i in range(50)]},
+            "v5": {"comments": [{"comment_id": f"new_v5_{i}"} for i in range(50)]},
+        }
+        calls: list[tuple[str, int]] = []
+
+        def _fake_fetch(
+            video_id: str,
+            max_comments: int = 100,
+            known_comment_ids: set[str] | None = None,
+        ) -> dict:
+            calls.append((video_id, max_comments))
+            return fake_payloads[video_id]
+
+        with (
+            patch("collectors.youtube_collector.resolve_youtube_target", return_value=candidates),
+            patch("collectors.youtube_collector.fetch_youtube_data", side_effect=_fake_fetch),
+        ):
+            summary = fetch_youtube_channel_comments(
+                channel_target="@DemoChan",
+                max_videos=2,
+                max_comments_per_video=100,
+                run_analysis=False,
+                exclude_shorts=True,
+                min_new_comments=50,
+                known_comment_ids={f"old_{i}" for i in range(10)},
+            )
+
+        # v1 + v2 only yielded 10 new comments -> skipped v3 (0 comments) -> fetched v4 with 50 -> stopped before v5
+        self.assertEqual(calls, [("v1", 100), ("v2", 100), ("v4", 50)])
+        self.assertEqual(summary["new_comments"], 60)
+        self.assertEqual(len(summary["fetched_files"]), 3)
+
+    def test_youtube_and_reddit_paginate_past_known_comments_on_repeat_scan(self) -> None:
+        from unittest.mock import MagicMock
+        from collectors.reddit_collector import ArcticShiftClient
+        from collectors.youtube_collector import YouTubeCollector
+
+        # 1) YouTube: page 1 has only already-known comments -> automatically fetches page 2 (older unseen)
+        yt = YouTubeCollector.__new__(YouTubeCollector)
+        yt.api_key = "AIzaFake"
+        yt._youtube = MagicMock()
+        yt._youtube.commentThreads().list().execute.side_effect = [
+            {
+                "items": [
+                    {"snippet": {"topLevelComment": {"id": "c_old_1", "snippet": {"textOriginal": "old 1"}}}},
+                    {"snippet": {"topLevelComment": {"id": "c_old_2", "snippet": {"textOriginal": "old 2"}}}},
+                ],
+                "nextPageToken": "PAGE_2",
+            },
+            {
+                "items": [
+                    {"snippet": {"topLevelComment": {"id": "c_older_3", "snippet": {"textOriginal": "older 3"}}}},
+                    {"snippet": {"topLevelComment": {"id": "c_older_4", "snippet": {"textOriginal": "older 4"}}}},
+                ],
+            },
+        ]
+        yt_new = yt.fetch_video_comments(
+            video_id="vid12345678",
+            max_results=2,
+            known_comment_ids={"c_old_1", "c_old_2"},
+        )
+        self.assertEqual([c["comment_id"] for c in yt_new], ["c_older_3", "c_older_4"])
+
+        # 2) Reddit Arctic Shift: page 1 has only already-known comments -> walks back with `before` to page 2
+        arctic = ArcticShiftClient()
+        page1 = [{"id": f"r_old_{i}", "created_utc": 2000 - i} for i in range(50)]
+        page2 = [{"id": f"r_older_{i}", "created_utc": 1000 - i} for i in range(5)]
+        with patch.object(arctic, "_get_json", side_effect=[{"data": page1}, {"data": page2}]):
+            rd_new = arctic._fetch_paginated_comments(
+                {"subreddit": "ukraine"},
+                max_comments=50,
+                known_comment_ids={f"r_old_{i}" for i in range(50)},
+                target_unseen=5,
+            )
+        self.assertEqual([r["id"] for r in rd_new], [f"r_older_{i}" for i in range(5)])
+
 
 
 class TestXSourceAndSample(unittest.TestCase):
