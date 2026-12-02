@@ -16,6 +16,7 @@ import streamlit as st
 from core.constants import BOT_TYPE_BENIGN
 from core.text import parse_iso_datetime
 from database import DatabaseClient
+from ui.access import is_write_locked
 from ui.dashboard_data import (
     ACTIVE_LEARNING_MIN_PER_CLASS,
     extract_context_label,
@@ -330,6 +331,10 @@ def _render_analyst_feedback_bar(
                     f"Bestand: `{total_bot_labels}/{ACTIVE_LEARNING_MIN_PER_CLASS}` Bot · "
                     f"`{total_human_labels}/{ACTIVE_LEARNING_MIN_PER_CLASS}` Mensch für Active Learning"
                 )
+        if is_write_locked():
+            with bot_col:
+                st.caption("🔒 Bewertung nur im Admin-Modus möglich")
+            return
         with bot_col:
             if st.button(
                 "Als Bot bestätigen",
