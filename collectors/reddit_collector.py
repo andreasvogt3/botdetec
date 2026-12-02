@@ -641,7 +641,23 @@ class ArcticShiftClient:
         ).strip()
         self.timeout = timeout
 
-    def _get_json(self, path: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    def _get_json(self, path: str, params: Mapping[str, Any], retries: int = 4) -> dict[str, Any]:
+        """GET with exponential backoff for transient overload errors (422/429/5xx/'Timeout')."""
+        for attempt in range(retries + 1):
+            try:
+                return self._get_json_once(path, params)
+            except ArcticShiftError as exc:
+                msg = str(exc)
+                transient = any(
+                    marker in msg
+                    for marker in ("HTTP 429", "Fehler 422", "Fehler 5", "Timeout", "nicht erreichbar")
+                )
+                if not transient or attempt >= retries:
+                    raise
+                time.sleep(2.0 * (2**attempt))
+        raise AssertionError("unreachable")
+
+    def _get_json_once(self, path: str, params: Mapping[str, Any]) -> dict[str, Any]:
         query = urllib.parse.urlencode(
             {k: v for k, v in params.items() if v is not None and v != ""}
         )
