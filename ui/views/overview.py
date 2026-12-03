@@ -42,16 +42,15 @@ _GEO_SCOPE_MAP: dict[str, str] = {
 }
 
 _GEO_FOCUS_OPTIONS: list[str] = [
+    "Alle Accounts (>= 0)",
     "Auffällig & Bots (>= 40)",
     "Hochverdächtig (>= 70)",
-    "Alle Accounts (>= 0)",
 ]
 
 
 def _render_world_map_section(filters: FilterState, scoped: ScopedData) -> None:
     """Render the interactive Choropleth world map and country ranking table."""
-    _, geo_susp_cov = build_country_stats_dataframe(scoped.accounts, min_score=RISK_WARNING_THRESHOLD)
-    _, geo_all_cov = build_country_stats_dataframe(scoped.accounts, min_score=0.0)
+    all_country_df, geo_all_cov = build_country_stats_dataframe(scoped.accounts, min_score=0.0)
 
     cov_pct = (
         geo_all_cov["with_country"] / geo_all_cov["total"] * 100.0
@@ -67,13 +66,12 @@ def _render_world_map_section(filters: FilterState, scoped: ScopedData) -> None:
         ),
     )
 
-    default_focus_idx = 0 if geo_susp_cov["with_country"] > 0 else 2
     focus_col, metric_col, scope_col = st.columns([2.1, 2.0, 1.5])
     with focus_col:
         geo_focus = st.selectbox(
             "Account-Fokus",
             options=_GEO_FOCUS_OPTIONS,
-            index=default_focus_idx,
+            index=0,
             key="geo_map_focus",
         )
     with metric_col:
@@ -96,16 +94,12 @@ def _render_world_map_section(filters: FilterState, scoped: ScopedData) -> None:
         if geo_focus.startswith("Hochverdächtig")
         else (RISK_WARNING_THRESHOLD if geo_focus.startswith("Auffällig") else 0.0)
     )
-    country_df, active_cov = build_country_stats_dataframe(
-        scoped.accounts,
-        min_score=focus_min_score,
-    )
-
-    if geo_susp_cov["with_country"] == 0 and geo_all_cov["with_country"] > 0 and focus_min_score == 0.0:
-        st.caption(
-            f"Hinweis: Bei den aktuell erkannten Bots (Score >= 40) ist kein öffentliches Profil-Land hinterlegt "
-            f"({geo_susp_cov['without_country']} ohne Angabe). Die Karte zeigt daher standardmäßig alle "
-            f"{geo_all_cov['with_country']} Accounts mit Länderangabe."
+    if focus_min_score == 0.0:
+        country_df, active_cov = all_country_df, geo_all_cov
+    else:
+        country_df, active_cov = build_country_stats_dataframe(
+            scoped.accounts,
+            min_score=focus_min_score,
         )
 
     map_col, rank_col = st.columns([7.4, 4.6])
