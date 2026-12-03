@@ -18,7 +18,7 @@ import pandas as pd
 
 from collectors.reddit_source import parse_reddit_target
 from collectors.youtube_source import parse_youtube_target
-from core.constants import BOT_TYPE_BENIGN, PLATFORM_SHORT_TAGS
+from core.constants import BOT_TYPE_BENIGN, PLATFORM_SHORT_TAGS, normalize_bot_type
 from core.text import (
     parse_iso_datetime,
     strip_trailing_video_id,
@@ -26,6 +26,7 @@ from core.text import (
 from core.text import (
     safe_filename_tag as _core_safe_filename_tag,
 )
+from ui.access import format_public_handle, redact_post_text
 from ui.geo import extract_account_country
 
 VIEW_OVERVIEW = "Lagebild"
@@ -455,11 +456,14 @@ def build_accounts_dataframe(
     posts_by_account: Mapping[str, Sequence[Mapping[str, Any]]],
     context_labels: Mapping[str, str],
     suspicious_threshold: float = 50.0,
+    *,
+    privacy_mode: bool = False,
 ) -> pd.DataFrame:
     """Flatten account records with post/channel summaries (explicit schema for empty DB safety)."""
     rows: list[dict[str, Any]] = []
     for acc in accounts:
         aid = str(acc.get("account_id"))
+        plat = str(acc.get("platform") or "")
         acc_posts = list(posts_by_account.get(aid, ()))
         ind = acc.get("indicators") or {}
         reasons = ind.get("reasons") or []
@@ -490,17 +494,20 @@ def build_accounts_dataframe(
         )
         iso2, _, country_name = extract_account_country(acc)
         country_display = f"{country_name} ({iso2})" if iso2 else "Unbekannt"
+        public_handle = format_public_handle(
+            aid, acc.get("handle"), plat, privacy_mode=privacy_mode
+        )
 
         rows.append(
             {
                 "account_id": aid,
                 "Plattform": acc.get("platform"),
-                "Handle": acc.get("handle") or aid,
-                "Anzeigename": acc.get("display_name") or "-",
+                "Handle": public_handle,
+                "Anzeigename": "-" if privacy_mode else (acc.get("display_name") or "-"),
                 "Land": country_display,
                 "_country_iso2": iso2 or "",
                 "Bot-Score": round(float(acc.get("bot_score") or 0.0), 1),
-                "Bot-Typ": acc.get("bot_type") or BOT_TYPE_BENIGN,
+                "Bot-Typ": normalize_bot_type(acc.get("bot_type")),
                 "Starke Signale": int(ind.get("strong_signal_count") or 0),
                 "Verdächtige Posts": susp_post_cnt,
                 "Posts gesamt": len(acc_posts),
@@ -522,7 +529,7 @@ def build_accounts_dataframe(
                 "Cluster": ", ".join(nlp.get("clusters") or []),
                 "Top-3-Indikatoren": top_3_indicators,
                 "Haupt-Begründung": " | ".join(reasons[:2]),
-                "Dossier-Link": f"?dossier={quote(aid, safe='')}",
+                "Dossier-Link": "" if privacy_mode else f"?dossier={quote(aid, safe='')}",
             }
         )
 
@@ -559,6 +566,8 @@ def build_suspicious_posts_dataframe(
     accounts_by_id: Mapping[str, Mapping[str, Any]],
     context_labels: Mapping[str, str],
     score_threshold: float = 50.0,
+    *,
+    privacy_mode: bool = False,
 ) -> pd.DataFrame:
     """Build DataFrame of suspicious comments/posts with source links and concrete reasons."""
     rows: list[dict[str, Any]] = []
@@ -568,6 +577,7 @@ def build_suspicious_posts_dataframe(
         if not is_post_suspicious(post, acc, score_threshold=score_threshold):
             continue
 
+        plat = str(post.get("platform") or acc.get("platform") or "")
         ctx = str(post.get("target_context") or "")
         ch_label = extract_yt_channel_label(post)
         ctx_label = context_labels.get(ctx, extract_context_label(post))
@@ -584,15 +594,17 @@ def build_suspicious_posts_dataframe(
                 "post_id": str(post.get("post_id") or ""),
                 "account_id": aid,
                 "Plattform": post.get("platform"),
-                "Autor": acc.get("handle") or aid,
+                "Autor": format_public_handle(
+                    aid, acc.get("handle"), plat, privacy_mode=privacy_mode
+                ),
                 "Land": country_display,
                 "Bot-Score": round(float(acc.get("bot_score") or 0.0), 1),
-                "Bot-Typ": acc.get("bot_type") or BOT_TYPE_BENIGN,
+                "Bot-Typ": normalize_bot_type(acc.get("bot_type")),
                 "Quelle": source_display,
                 "YouTube-Kanal": ch_label or "-",
                 "Kontext": ctx_label,
-                "Link": extract_post_url(post) or "",
-                "Text": str(post.get("text") or ""),
+                "Link": "" if privacy_mode else (extract_post_url(post) or ""),
+                "Text": redact_post_text(post.get("text"), privacy_mode=privacy_mode),
                 "Verdachtsgrund": " + ".join(chips),
                 "_chips": chips,
                 "Veröffentlicht": format_dt_short(pub_dt, empty="-"),
@@ -601,7 +613,7 @@ def build_suspicious_posts_dataframe(
                 "cluster_id": post.get("cluster_id") or "-",
                 "hashtag_similarity": nlp.get("target_hashtag_similarity"),
                 "hashtag_heterogeneity": nlp.get("hashtag_heterogeneity"),
-                "URLs": ", ".join(post.get("urls") or []),
+                "URLs": "" if privacy_mode else ", ".join(post.get("urls") or []),
                 "Hashtags": ", ".join(f"#{h}" for h in (post.get("hashtags") or [])),
                 "Sync-Burst": bool(beh.get("in_sync_burst", False)),
             }

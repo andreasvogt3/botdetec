@@ -826,6 +826,115 @@ class DatabaseClient:
 
         return deleted
 
+    def purge_expired_data(
+        self,
+        retention_days: int = 30,
+        dry_run: bool = False,
+    ) -> dict[str, int]:
+        """Delete posts, stale campaigns, and orphaned accounts older than ``retention_days``.
+
+        Uses ``COALESCE(updated_at, created_at)`` so data not refreshed within the
+        configured TTL (default 30 days, aligned with GDPR storage limitation and
+        YouTube API caching rules) is automatically removed.
+        """
+        days = int(retention_days)
+        if days < 1:
+            raise ValueError("retention_days must be >= 1.")
+
+        interval_arg = f"{days} days"
+        stats: dict[str, int] = {
+            "posts": 0,
+            "campaigns": 0,
+            "accounts": 0,
+            "retention_days": days,
+        }
+
+        with self.get_connection() as conn, conn.cursor() as cur:
+            if dry_run:
+                cur.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM posts
+                    WHERE COALESCE(updated_at, created_at) < NOW() - %s::interval;
+                    """,
+                    (interval_arg,),
+                )
+                row = cur.fetchone()
+                stats["posts"] = int(row[0]) if row else 0
+
+                cur.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM campaigns c
+                    WHERE COALESCE(c.updated_at, c.created_at) < NOW() - %s::interval
+                       OR (
+                           c.target_context NOT LIKE 'cross_target:%%'
+                           AND NOT EXISTS (
+                               SELECT 1
+                               FROM posts p
+                               WHERE p.target_context = c.target_context
+                                 AND COALESCE(p.updated_at, p.created_at) >= NOW() - %s::interval
+                           )
+                       );
+                    """,
+                    (interval_arg, interval_arg),
+                )
+                row = cur.fetchone()
+                stats["campaigns"] = int(row[0]) if row else 0
+
+                cur.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM accounts a
+                    WHERE NOT EXISTS (
+                        SELECT 1
+                        FROM posts p
+                        WHERE p.account_id = a.account_id
+                          AND COALESCE(p.updated_at, p.created_at) >= NOW() - %s::interval
+                    );
+                    """,
+                    (interval_arg,),
+                )
+                row = cur.fetchone()
+                stats["accounts"] = int(row[0]) if row else 0
+                return stats
+
+            cur.execute(
+                """
+                DELETE FROM posts
+                WHERE COALESCE(updated_at, created_at) < NOW() - %s::interval;
+                """,
+                (interval_arg,),
+            )
+            stats["posts"] = cur.rowcount
+
+            cur.execute(
+                """
+                DELETE FROM campaigns c
+                WHERE COALESCE(c.updated_at, c.created_at) < NOW() - %s::interval
+                   OR (
+                       c.target_context NOT LIKE 'cross_target:%%'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM posts p WHERE p.target_context = c.target_context
+                       )
+                   );
+                """,
+                (interval_arg,),
+            )
+            stats["campaigns"] = cur.rowcount
+
+            cur.execute(
+                """
+                DELETE FROM accounts a
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM posts p WHERE p.account_id = a.account_id
+                );
+                """
+            )
+            stats["accounts"] = cur.rowcount
+
+        return stats
+
     def set_account_label(
         self,
         account_id: str,

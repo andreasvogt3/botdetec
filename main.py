@@ -385,6 +385,20 @@ def run_clear_db(
             )
 
 
+def run_purge(days: int = 30, dry_run: bool = False) -> None:
+    """Purge posts, stale campaigns, and orphaned accounts older than ``days`` from Neon."""
+    console = _make_safe_console(width=120)
+    with DatabaseClient() as db:
+        stats = db.purge_expired_data(retention_days=days, dry_run=dry_run)
+
+    mode_label = "[bold yellow]DRY-RUN (nichts gelöscht)[/bold yellow]" if dry_run else "[bold green]TTL-Bereinigung abgeschlossen[/bold green]"
+    console.print(
+        f"{mode_label} (Frist: > {stats['retention_days']} Tage): "
+        f"posts={stats['posts']}, campaigns={stats['campaigns']}, "
+        f"verwaiste accounts={stats['accounts']}."
+    )
+
+
 def run_collect(platform: str, target: str) -> None:
     """Trigger raw data collection for the specified platform and target."""
     if platform == "youtube":
@@ -634,6 +648,22 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         help="Optional platform filter for recalibration.",
     )
 
+    purge_parser = subparsers.add_parser(
+        "purge",
+        help="Purge posts, stale campaigns, and orphaned accounts older than --days (TTL data minimization).",
+    )
+    purge_parser.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="Retention period in days (default: 30).",
+    )
+    purge_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report how many rows would be purged without deleting anything.",
+    )
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
@@ -710,6 +740,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], Any]] = {
         due_only=a.due_only,
     ),
     "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform),
+    "purge": lambda a: run_purge(days=a.days, dry_run=a.dry_run),
     "clear-db": lambda a: run_clear_db(
         confirmed=a.yes,
         include_watchlist=a.include_watchlist,

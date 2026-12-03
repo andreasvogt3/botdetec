@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import streamlit as st
 
+from ui.access import format_public_handle, is_privacy_mode
 from ui.dashboard_data import (
     INVESTIGATION_MODE_ACCOUNTS,
     INVESTIGATION_MODE_POSTS,
@@ -86,25 +87,28 @@ def _render_accounts_master_detail(
         data.accounts_by_id[aid] for aid in view_df["account_id"].tolist() if aid in data.accounts_by_id
     ]
 
+    privacy = is_privacy_mode()
     with csv_col:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
         st.download_button(
             label="CSV",
-            data=build_export_csv(view_df),
+            data=b"" if privacy else build_export_csv(view_df),
             file_name=f"botdetec_accounts_{scoped.timestamp_tag}.csv",
             mime="text/csv",
             width="stretch",
-            disabled=view_df.empty,
+            disabled=privacy or view_df.empty,
+            help="Rohdaten-Export im öffentlichen Datenschutz-Modus deaktiviert." if privacy else None,
         )
     with json_col:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
         st.download_button(
             label="JSON",
-            data=build_export_json(view_accounts),
+            data=b"" if privacy else build_export_json(view_accounts),
             file_name=f"botdetec_accounts_{scoped.timestamp_tag}.json",
             mime="application/json",
             width="stretch",
-            disabled=not view_accounts,
+            disabled=privacy or not view_accounts,
+            help="Rohdaten-Export im öffentlichen Datenschutz-Modus deaktiviert." if privacy else None,
         )
 
     if view_df.empty:
@@ -174,7 +178,7 @@ def _render_accounts_master_detail(
             index=default_idx,
             format_func=lambda aid: (
                 f"[{data.accounts_by_id[aid]['platform'].upper()}] "
-                f"{data.accounts_by_id[aid].get('handle') or aid} — "
+                f"{format_public_handle(aid, data.accounts_by_id[aid].get('handle'), str(data.accounts_by_id[aid].get('platform') or ''), privacy_mode=privacy)} — "
                 f"Score {float(data.accounts_by_id[aid].get('bot_score') or 0):.1f} "
                 f"({data.accounts_by_id[aid].get('bot_type')})"
             ),
@@ -183,11 +187,12 @@ def _render_accounts_master_detail(
         )
         st.session_state["dossier_account_id"] = chosen_dossier_aid
     with link_col:
-        st.markdown(
-            f"<div style='padding-top: 0.48rem; text-align: right; font-size: 0.76rem; color: #94A3B8;' class='mono'>"
-            f"Link: <code>?dossier={html.escape(quote(chosen_dossier_aid, safe=''))}</code></div>",
-            unsafe_allow_html=True,
-        )
+        if not privacy:
+            st.markdown(
+                f"<div style='padding-top: 0.48rem; text-align: right; font-size: 0.76rem; color: #94A3B8;' class='mono'>"
+                f"Link: <code>?dossier={html.escape(quote(chosen_dossier_aid, safe=''))}</code></div>",
+                unsafe_allow_html=True,
+            )
 
     render_account_dossier(
         acc=data.accounts_by_id[chosen_dossier_aid],
@@ -199,6 +204,7 @@ def _render_accounts_master_detail(
 
 def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> None:
     """Render Mode B: searchable Evidence Cards or compact table of suspicious posts."""
+    privacy = is_privacy_mode()
     thresh_col, search_col, sort_col, layout_col, export_col = st.columns([1.8, 2.8, 1.8, 1.4, 1.2])
     with thresh_col:
         post_thresh = st.slider(
@@ -211,8 +217,8 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
         )
     with search_col:
         search_q = st.text_input(
-            "Volltextsuche",
-            placeholder="Text, Handle, Land, Quelle, Signal...",
+            "Suche" if privacy else "Volltextsuche",
+            placeholder="Pseudonym, Land, Quelle, Signal..." if privacy else "Text, Handle, Land, Quelle, Signal...",
             key="ev_post_search",
         ).strip()
     with sort_col:
@@ -238,6 +244,7 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
         accounts_by_id=data.accounts_by_id,
         context_labels=data.context_labels,
         score_threshold=float(post_thresh),
+        privacy_mode=privacy,
     )
 
     if search_q and not susp_posts_df.empty:
@@ -265,42 +272,44 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
         st.download_button(
             label=f"CSV ({len(susp_posts_df)})",
-            data=build_export_csv(susp_posts_df) if not susp_posts_df.empty else b"",
+            data=b"" if (privacy or susp_posts_df.empty) else build_export_csv(susp_posts_df),
             file_name=f"botdetec_suspicious_posts_{scoped.timestamp_tag}.csv",
             mime="text/csv",
             width="stretch",
-            disabled=susp_posts_df.empty,
+            disabled=privacy or susp_posts_df.empty,
+            help="Rohdaten-Export im öffentlichen Datenschutz-Modus deaktiviert." if privacy else None,
         )
 
     if susp_posts_df.empty:
         st.info("Keine verdächtigen Kommentare oder Posts für die aktuellen Filter gefunden.")
     elif post_layout == "Kompakte Tabelle":
+        table_cols = [
+            "Plattform",
+            "Autor",
+            "Land",
+            "Bot-Score",
+            "Quelle",
+            "Verdachtsgrund",
+            "Text",
+            "Veröffentlicht",
+            "Likes",
+        ]
+        table_cfg: dict[str, object] = {
+            "Bot-Score": st.column_config.ProgressColumn(
+                "Bot-Score", min_value=0, max_value=100, format="%.1f"
+            ),
+        }
+        if not privacy:
+            table_cols.append("Link")
+            table_cfg["Link"] = st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗")
         st.dataframe(
-            susp_posts_df[
-                [
-                    "Plattform",
-                    "Autor",
-                    "Land",
-                    "Bot-Score",
-                    "Quelle",
-                    "Verdachtsgrund",
-                    "Text",
-                    "Veröffentlicht",
-                    "Likes",
-                    "Link",
-                ]
-            ],
+            susp_posts_df[table_cols],
             width="stretch",
             hide_index=True,
-            column_config={
-                "Bot-Score": st.column_config.ProgressColumn(
-                    "Bot-Score", min_value=0, max_value=100, format="%.1f"
-                ),
-                "Link": st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗"),
-            },
+            column_config=table_cfg,
         )
     else:
-        st.caption(f"Zeige {min(len(susp_posts_df), _EVIDENCE_CARD_LIMIT)} von {len(susp_posts_df)} verdächtigen Posts")
+        st.caption(f"Zeige {min(len(susp_posts_df), _EVIDENCE_CARD_LIMIT)} von {len(susp_posts_df)} auffälligen Posts")
         for _, row in susp_posts_df.head(_EVIDENCE_CARD_LIMIT).iterrows():
             render_evidence_card(
                 author=str(row["Autor"]),
@@ -316,7 +325,7 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
                     if isinstance(row["_chips"], list)
                     else [str(row["Verdachtsgrund"])]
                 ),
-                url=str(row["Link"]) or None,
+                url=None if privacy else (str(row["Link"]) or None),
                 country_label=str(row.get("Land") or ""),
             )
 

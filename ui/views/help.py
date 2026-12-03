@@ -98,7 +98,7 @@ _WORKSPACES: tuple[_WorkspaceDoc, ...] = (
         "bullets": (
             "Erkennt zielbezogene und zielübergreifende Kampagnen (cross_target) über mehrere Scans hinweg",
             "Kanten-Filter für Text-Cluster, Narrativ-Cluster (LLM), Ko-Aktivität, Sync-Bursts & Antwortketten",
-            "Hebt den frühesten Account im Netzwerk automatisch als ★ Patient Zero hervor",
+            "Hebt den frühesten Account im Netzwerk automatisch mit einem ★-Marker hervor",
         ),
     },
     {

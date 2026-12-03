@@ -188,7 +188,7 @@ def _render_campaigns_table(
     camp_table.add_column("Typ")
     camp_table.add_column("Acc / Posts", justify="right")
     camp_table.add_column("Ø Score", justify="right")
-    camp_table.add_column("Patient Zero")
+    camp_table.add_column("Frühester Account")
     camp_table.add_column("Koordinations-Signale")
 
     for camp in campaigns:

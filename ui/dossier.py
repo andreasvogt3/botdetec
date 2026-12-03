@@ -13,10 +13,16 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from core.constants import BOT_TYPE_BENIGN
+from core.constants import BOT_TYPE_BENIGN, METHODOLOGY_DISCLAIMER, normalize_bot_type
 from core.text import parse_iso_datetime
 from database import DatabaseClient
-from ui.access import is_write_locked
+from ui.access import (
+    format_public_handle,
+    is_privacy_mode,
+    is_write_locked,
+    redact_post_text,
+    sanitize_profile_metadata,
+)
 from ui.dashboard_data import (
     ACTIVE_LEARNING_MIN_PER_CLASS,
     extract_context_label,
@@ -89,18 +95,25 @@ def _render_dossier_header(
     else:
         analyst_pill = ""
 
-    profile_url = _build_profile_url(plat, handle_str, acc)
+    privacy = is_privacy_mode()
+    display_handle = format_public_handle(aid, handle_str, plat, privacy_mode=privacy)
+    profile_url = None if privacy else _build_profile_url(plat, handle_str, acc)
     profile_link_html = (
         f' · <a class="bd-ev-link" href="{html.escape(profile_url, quote=True)}" target="_blank" rel="noopener noreferrer">Profil öffnen ↗</a>'
         if profile_url
         else ""
     )
     created_fmt = format_dt_short(acc.get("account_created_at"), empty="-")
-    display_name_str = str(acc.get("display_name") or "")
+    display_name_str = "" if privacy else str(acc.get("display_name") or "")
     display_name_html = (
         f'<span style="color:#94A3B8;">{html.escape(display_name_str)}</span>'
-        if display_name_str and display_name_str != handle_str
+        if display_name_str and display_name_str != display_handle
         else ""
+    )
+    meta_line_html = (
+        f"Datenschutz-Modus (Pseudonym) · Aktiv seit: {html.escape(created_fmt)}"
+        if privacy
+        else f"ID: {html.escape(aid)} · Aktiv seit: {html.escape(created_fmt)}{profile_link_html}"
     )
 
     render_html(
@@ -111,24 +124,25 @@ def _render_dossier_header(
                     <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.5rem;">
                         {render_platform_tag(plat)}
                         <span class="mono" style="font-size:1.15rem; font-weight:700; color:#F8FAFC;">
-                            {html.escape(handle_str)}
+                            {html.escape(display_handle)}
                         </span>
                         {display_name_html}
                         {country_badge}
                         {analyst_pill}
                     </div>
                     <div class="mono" style="font-size:0.75rem; color:#94A3B8; margin-top:0.28rem;">
-                        ID: {html.escape(aid)} · Aktiv seit: {html.escape(created_fmt)}{profile_link_html}
+                        {meta_line_html}
                     </div>
                 </div>
                 <div style="display:flex; align-items:center; gap:0.55rem;">
                     {render_severity_pill(score)}
-                    <span style="color:#CBD5E1; font-weight:600; font-size:0.88rem;">{html.escape(str(acc.get('bot_type') or BOT_TYPE_BENIGN))}</span>
+                    <span style="color:#CBD5E1; font-weight:600; font-size:0.88rem;">{html.escape(normalize_bot_type(acc.get('bot_type')))}</span>
                 </div>
             </div>
         </div>
         """
     )
+    st.caption(METHODOLOGY_DISCLAIMER)
 
 
 def _render_dossier_kpis(
@@ -432,7 +446,7 @@ def _render_xai_panel(
     with st.expander("Roh-Indikatoren & Profil-Metadaten (JSON)"):
         for reason in reasons:
             st.markdown(f"- {reason}")
-        st.json({"indicators": ind, "profile_metadata": profile_meta})
+        st.json({"indicators": ind, "profile_metadata": sanitize_profile_metadata(profile_meta)})
 
 
 def _render_24h_activity_panel(
@@ -488,9 +502,14 @@ def _render_account_posts_table(
     context_labels: Mapping[str, str],
 ) -> None:
     """Render the full table of posts and comments belonging to the inspected account."""
+    privacy = is_privacy_mode()
     render_section_header(
         "Zugehörige Posts & Kommentare",
-        subtitle="Alle erfassten Beiträge dieses Accounts inkl. Cluster- und Signal-Metriken.",
+        subtitle=(
+            "Statistische Aktivitäts- und Signal-Metriken (Originaltexte im öffentlichen Modus ausgeblendet)."
+            if privacy
+            else "Alle erfassten Beiträge dieses Accounts inkl. Cluster- und Signal-Metriken."
+        ),
         badge=f"{len(account_posts)} Einträge",
     )
     if not account_posts:
@@ -502,25 +521,29 @@ def _render_account_posts_table(
         nlp_m = post.get("nlp_metrics") or {}
         beh_m = post.get("behavior_metrics") or {}
         ctx = str(post.get("target_context") or "")
-        post_rows.append(
-            {
-                "Veröffentlicht": format_dt_short(post.get("published_at"), empty="-"),
-                "Quelle": context_labels.get(ctx, extract_context_label(post)),
-                "Antwort": bool(post.get("is_reply", False)),
-                "Text": post.get("text") or "",
-                "cluster_id": post.get("cluster_id") or "-",
-                "hashtag_similarity": nlp_m.get("target_hashtag_similarity"),
-                "hashtag_heterogeneity": nlp_m.get("hashtag_heterogeneity"),
-                "Sync-Burst": bool(beh_m.get("in_sync_burst", False)),
-                "Likes": int(post.get("like_count") or 0),
-                "Link": extract_post_url(post) or "",
-            }
-        )
+        row: dict[str, Any] = {
+            "Veröffentlicht": format_dt_short(post.get("published_at"), empty="-"),
+            "Quelle": context_labels.get(ctx, extract_context_label(post)),
+            "Antwort": bool(post.get("is_reply", False)),
+            "Text": redact_post_text(post.get("text"), privacy_mode=privacy),
+            "cluster_id": post.get("cluster_id") or "-",
+            "hashtag_similarity": nlp_m.get("target_hashtag_similarity"),
+            "hashtag_heterogeneity": nlp_m.get("hashtag_heterogeneity"),
+            "Sync-Burst": bool(beh_m.get("in_sync_burst", False)),
+            "Likes": int(post.get("like_count") or 0),
+        }
+        if not privacy:
+            row["Link"] = extract_post_url(post) or ""
+        post_rows.append(row)
     st.dataframe(
         pd.DataFrame(post_rows),
         width="stretch",
         hide_index=True,
-        column_config={"Link": st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗")},
+        column_config=(
+            None
+            if privacy
+            else {"Link": st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗")}
+        ),
     )
 
 

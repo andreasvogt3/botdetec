@@ -7,7 +7,8 @@ import html
 import plotly.express as px
 import streamlit as st
 
-from core.constants import RISK_CRITICAL_THRESHOLD, RISK_WARNING_THRESHOLD
+from core.constants import METHODOLOGY_DISCLAIMER, RISK_CRITICAL_THRESHOLD, RISK_WARNING_THRESHOLD
+from ui.access import format_public_handle, is_privacy_mode
 from ui.dashboard_data import (
     VIEW_CAMPAIGNS,
     VIEW_SOURCES,
@@ -247,10 +248,11 @@ def _render_risk_distribution_section(scoped: ScopedData) -> None:
 def _render_top_suspects_section(data: DashboardData, scoped: ScopedData) -> None:
     """Render top-5 highest-risk suspects with one-click Dossier jump and top campaign callout."""
     render_section_header(
-        "Handlungsbedarf — Top-Verdächtige",
-        subtitle="Die fünf Accounts mit dem höchsten Risiko-Score inkl. Direktzugriff auf das Explainable-AI-Dossier.",
+        "Handlungsbedarf — Top-Auffälligkeiten",
+        subtitle="Die fünf Accounts mit dem höchsten Auffälligkeits-Score inkl. Direktzugriff auf das Explainable-AI-Dossier.",
         badge="Top 5 nach Score",
     )
+    st.caption(METHODOLOGY_DISCLAIMER)
     top5 = sort_accounts_dataframe(scoped.accounts_df, "Bot-Score (absteigend)").head(5)
     for _, row in top5.iterrows():
         aid = str(row["account_id"])
@@ -296,14 +298,20 @@ def _render_top_suspects_section(data: DashboardData, scoped: ScopedData) -> Non
         )
         camp_top = scoped.campaigns[0]
         pz_id = str(camp_top.get("patient_zero_account_id") or "")
-        pz_handle = (data.accounts_by_id.get(pz_id) or {}).get("handle") or pz_id
+        pz_acc = data.accounts_by_id.get(pz_id) or {}
+        pz_handle = format_public_handle(
+            pz_id,
+            pz_acc.get("handle"),
+            str(camp_top.get("platform") or pz_acc.get("platform") or ""),
+            privacy_mode=is_privacy_mode(),
+        )
         camp_title = format_campaign_label(camp_top, data.context_labels, include_count=False)
         summary_col, open_col = st.columns([4.5, 1.2])
         with summary_col:
             st.info(
                 f"**{camp_title}** ({camp_top['campaign_type']}) · "
                 f"{camp_top['account_count']} Accounts / {camp_top['post_count']} Posts · "
-                f"Ø Score {float(camp_top['avg_bot_score']):.1f} · Patient Zero: `{pz_handle}`"
+                f"Ø Score {float(camp_top['avg_bot_score']):.1f} · Frühester Account: `{pz_handle}`"
             )
         with open_col:
             if st.button("Netzwerk öffnen →", type="primary", width="stretch"):

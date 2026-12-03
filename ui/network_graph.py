@@ -11,8 +11,9 @@ from typing import Any
 import networkx as nx
 import plotly.graph_objects as go
 
-from core.constants import BOT_TYPE_BENIGN
+from core.constants import normalize_bot_type
 from core.text import parse_iso_datetime
+from ui.access import format_public_handle
 from ui.theme import EDGE_TYPE_STYLE, PALETTE, apply_plotly_theme
 
 _EDGE_FILTER_TO_SIGNAL: dict[str, str | None] = {
@@ -151,6 +152,8 @@ def _build_campaign_graph(
     accounts_by_id: Mapping[str, Mapping[str, Any]],
     campaign_posts: Sequence[Mapping[str, Any]],
     burst_window_seconds: float,
+    *,
+    privacy_mode: bool = False,
 ) -> tuple[nx.Graph, dict[str, list[Mapping[str, Any]]]]:
     """Build the campaign NetworkX graph and per-account post index."""
     member_ids = list(campaign.get("account_ids") or [])
@@ -166,9 +169,14 @@ def _build_campaign_graph(
         acc = accounts_by_id.get(aid) or {}
         graph.add_node(
             aid,
-            handle=str(acc.get("handle") or aid),
+            handle=format_public_handle(
+                aid,
+                acc.get("handle"),
+                str(acc.get("platform") or platform),
+                privacy_mode=privacy_mode,
+            ),
             bot_score=float(acc.get("bot_score") or 0.0),
-            bot_type=str(acc.get("bot_type") or BOT_TYPE_BENIGN),
+            bot_type=normalize_bot_type(acc.get("bot_type")),
             post_count=len(posts_by_acc.get(aid, [])),
             is_patient_zero=(aid == patient_zero_id),
         )
@@ -239,8 +247,10 @@ def _build_node_and_label_traces(
     graph: nx.Graph,
     pos: Mapping[Any, Any],
     posts_by_acc: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    privacy_mode: bool = False,
 ) -> list[go.Scatter]:
-    """Create marker traces for campaign members & Patient Zero plus radial outward labels."""
+    """Create marker traces for campaign members & earliest account plus radial outward labels."""
     regular_x: list[float] = []
     regular_y: list[float] = []
     regular_hover: list[str] = []
@@ -263,12 +273,13 @@ def _build_node_and_label_traces(
         )
         earliest_str = earliest.strftime("%d.%m.%Y, %H:%M:%S UTC") if earliest else "-"
         degree = graph.degree(aid)
+        id_line = "" if privacy_mode else f"Account-ID: {aid}<br>"
         hover_html = (
             f"<b>{ndata['handle']}</b>"
-            f"{' (PATIENT ZERO)' if ndata['is_patient_zero'] else ''}<br>"
-            f"Account-ID: {aid}<br>"
+            f"{' (FRÜHESTER ACCOUNT)' if ndata['is_patient_zero'] else ''}<br>"
+            f"{id_line}"
             f"Bot-Score: <b>{ndata['bot_score']:.1f}</b> ({ndata['bot_type']})<br>"
-            f"Posts in Kampagne: {ndata['post_count']} | Verbindungen: {degree}<br>"
+            f"Posts im Cluster: {ndata['post_count']} | Verbindungen: {degree}<br>"
             f"Erster Post: {earliest_str}"
         )
 
@@ -306,7 +317,7 @@ def _build_node_and_label_traces(
                 x=regular_x,
                 y=regular_y,
                 mode="markers",
-                name="Kampagnen-Accounts",
+                name="Cluster-Accounts",
                 hovertext=regular_hover,
                 hoverinfo="text",
                 marker={
@@ -333,7 +344,7 @@ def _build_node_and_label_traces(
                 x=pz_x,
                 y=pz_y,
                 mode="markers",
-                name="Patient Zero",
+                name="Frühester Account",
                 hovertext=pz_hover,
                 hoverinfo="text",
                 marker={
@@ -369,6 +380,7 @@ def build_campaign_network_figure(
     burst_window_seconds: float = 60.0,
     edge_filter: str = "Alle",
     graph_title: str | None = None,
+    privacy_mode: bool = False,
 ) -> tuple[go.Figure, dict[str, int]]:
     """Construct an interactive dark-slate Plotly network graph with radial outward labels."""
     graph, posts_by_acc = _build_campaign_graph(
@@ -376,12 +388,15 @@ def build_campaign_network_figure(
         accounts_by_id=accounts_by_id,
         campaign_posts=campaign_posts,
         burst_window_seconds=burst_window_seconds,
+        privacy_mode=privacy_mode,
     )
     pos = _compute_graph_layout(graph)
     allowed_sig = _EDGE_FILTER_TO_SIGNAL.get(edge_filter)
 
     edge_traces, edge_counts = _build_edge_traces(graph, pos, allowed_sig)
-    node_and_label_traces = _build_node_and_label_traces(graph, pos, posts_by_acc)
+    node_and_label_traces = _build_node_and_label_traces(
+        graph, pos, posts_by_acc, privacy_mode=privacy_mode
+    )
 
     fig = go.Figure(data=[*edge_traces, *node_and_label_traces])
     title_str = graph_title or f"Koordinations-Netzwerk · {campaign.get('campaign_id')}"

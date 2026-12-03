@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, PLATFORM_SHORT_TAGS, RISK_CRITICAL_THRESHOLD
+from ui.access import is_privacy_mode
 from ui.dashboard_data import (
     ALL_VIEWS,
     FILTER_ALL_CONTEXTS,
@@ -344,6 +345,7 @@ def apply_global_filters(data: DashboardData, filters: FilterState) -> ScopedDat
         filtered_accounts,
         posts_by_account=posts_by_account_filtered if context_filter_active else data.posts_by_account_all,
         context_labels=data.context_labels,
+        privacy_mode=is_privacy_mode(),
     )
 
     active_pills: list[str] = [f"Plattform: {filters.platform_choice}"]
