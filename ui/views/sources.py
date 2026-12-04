@@ -344,21 +344,72 @@ def _render_reddit_scan_card() -> None:
                     st.error(f"Watchlist-Speicherung fehlgeschlagen: {exc}")
 
 
+def _format_watchlist_config_summary(platform: str, cfg: dict[str, Any]) -> str:
+    """Format a watchlist item's scan configuration as a compact caption string."""
+    cfg_parts: list[str] = []
+    if platform == "youtube":
+        cfg_parts.append(f"Videos: {cfg.get('max_videos', 3)}")
+        if cfg.get("exclude_shorts"):
+            cfg_parts.append("Ohne Shorts")
+    elif platform == "reddit":
+        cfg_parts.append(f"Threads: {cfg.get('max_posts', 3)}")
+    cfg_parts.append(f"Max: {cfg.get('max_items', 100)}")
+    return " · ".join(cfg_parts)
+
+
+def _render_watchlist_row_actions(
+    item: dict[str, Any],
+    *,
+    item_id: int,
+    plat: str,
+    cfg: dict[str, Any],
+    clean_target_lbl: str,
+) -> None:
+    """Render single-scan and delete action buttons for one watchlist row."""
+    run_one_col, del_one_col = st.columns([1.0, 1.35])
+    with run_one_col:
+        if st.button(
+            "▶",
+            key=f"wl_scan_one_{item_id}",
+            help=f"{clean_target_lbl} jetzt einzeln scannen",
+            width="stretch",
+        ):
+            with st.spinner(f"Scanne {clean_target_lbl}..."):
+                ok, log_out = run_live_pipeline(
+                    platform=plat,
+                    target=str(item["target_value"]),
+                    max_items=int(cfg.get("max_items", 100)),
+                    max_videos=int(cfg.get("max_posts" if plat == "reddit" else "max_videos", 3)),
+                    exclude_shorts=bool(cfg.get("exclude_shorts", False)),
+                )
+            if ok:
+                with DatabaseClient() as db:
+                    db.update_watchlist_last_scanned(item_id)
+                st.cache_data.clear()
+                st.success(f"`{clean_target_lbl}` erfolgreich gescannt.")
+            else:
+                st.error(f"Scan für `{clean_target_lbl}` fehlgeschlagen.")
+            with st.expander("Scan-Protokoll"):
+                st.code(log_out, language="text")
+    with del_one_col:
+        if st.button(
+            "🗑",
+            key=f"wl_del_{item_id}",
+            help=f"{clean_target_lbl} aus Watchlist löschen",
+            width="stretch",
+        ):
+            with DatabaseClient() as db:
+                db.delete_watchlist_item(item_id)
+            st.cache_data.clear()
+            st.rerun()
+
+
 def _render_watchlist_row(item: dict[str, Any]) -> None:
     """Render one persistent Watchlist entry row with toggle, single-scan, and delete buttons."""
     item_id = int(item["id"])
     plat = str(item["platform"])
     is_active = bool(item.get("is_active", True))
     cfg = item.get("config") or {}
-    cfg_parts: list[str] = []
-    if plat == "youtube":
-        cfg_parts.append(f"Videos: {cfg.get('max_videos', 3)}")
-        if cfg.get("exclude_shorts"):
-            cfg_parts.append("Ohne Shorts")
-    elif plat == "reddit":
-        cfg_parts.append(f"Threads: {cfg.get('max_posts', 3)}")
-    cfg_parts.append(f"Max: {cfg.get('max_items', 100)}")
-
     clean_target_lbl, target_url = clean_watchlist_display(
         plat, str(item.get("target_value") or ""), item.get("display_label")
     )
@@ -374,9 +425,11 @@ def _render_watchlist_row(item: dict[str, Any]) -> None:
                 f'<a class="bd-ev-link mono" style="font-size:0.86rem;" href="{html.escape(target_url, quote=True)}" target="_blank" rel="noopener noreferrer">{html.escape(clean_target_lbl)} ↗</a>'
             )
         else:
-            render_html(f'<span class="mono" style="font-weight:600; color:#F8FAFC;">{html.escape(clean_target_lbl)}</span>')
+            render_html(
+                f'<span class="mono" style="font-weight:600; color:#F8FAFC;">{html.escape(clean_target_lbl)}</span>'
+            )
     with cfg_col:
-        st.caption(" · ".join(cfg_parts))
+        st.caption(_format_watchlist_config_summary(plat, cfg))
     with scanned_col:
         scanned_val = item.get("last_scanned_at")
         if scanned_val:
@@ -398,42 +451,13 @@ def _render_watchlist_row(item: dict[str, Any]) -> None:
             st.cache_data.clear()
             st.rerun()
     with actions_col:
-        run_one_col, del_one_col = st.columns([1.0, 1.35])
-        with run_one_col:
-            if st.button(
-                "▶",
-                key=f"wl_scan_one_{item_id}",
-                help=f"{clean_target_lbl} jetzt einzeln scannen",
-                width="stretch",
-            ):
-                with st.spinner(f"Scanne {clean_target_lbl}..."):
-                    ok, log_out = run_live_pipeline(
-                        platform=plat,
-                        target=str(item["target_value"]),
-                        max_items=int(cfg.get("max_items", 100)),
-                        max_videos=int(cfg.get("max_posts" if plat == "reddit" else "max_videos", 3)),
-                        exclude_shorts=bool(cfg.get("exclude_shorts", False)),
-                    )
-                if ok:
-                    with DatabaseClient() as db:
-                        db.update_watchlist_last_scanned(item_id)
-                    st.cache_data.clear()
-                    st.success(f"`{clean_target_lbl}` erfolgreich gescannt.")
-                else:
-                    st.error(f"Scan für `{clean_target_lbl}` fehlgeschlagen.")
-                with st.expander("Scan-Protokoll"):
-                    st.code(log_out, language="text")
-        with del_one_col:
-            if st.button(
-                "🗑",
-                key=f"wl_del_{item_id}",
-                help=f"{clean_target_lbl} aus Watchlist löschen",
-                width="stretch",
-            ):
-                with DatabaseClient() as db:
-                    db.delete_watchlist_item(item_id)
-                st.cache_data.clear()
-                st.rerun()
+        _render_watchlist_row_actions(
+            item,
+            item_id=item_id,
+            plat=plat,
+            cfg=cfg,
+            clean_target_lbl=clean_target_lbl,
+        )
 
 
 def _render_watchlist_section(data: DashboardData) -> None:

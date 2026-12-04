@@ -13,7 +13,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from core.constants import BOT_TYPE_BENIGN, METHODOLOGY_DISCLAIMER, normalize_bot_type
+from core.constants import METHODOLOGY_DISCLAIMER, normalize_bot_type
 from core.text import parse_iso_datetime
 from database import DatabaseClient
 from ui.access import (

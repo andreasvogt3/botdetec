@@ -11,6 +11,10 @@ from typing import Any
 
 import networkx as nx
 
+from core.constants import BOT_TYPE_BENIGN, BOT_TYPE_CAMPAIGN, RISK_CAMPAIGN_THRESHOLD
+
+from .behavior_features import BehaviorFeatureExtractor, parse_iso_datetime
+
 
 def cross_target_context(platform: str, target_contexts: Iterable[str]) -> str:
     """Build a scoped ``cross_target:<platform>:<scope_id>`` context from analyzed targets."""
@@ -18,10 +22,6 @@ def cross_target_context(platform: str, target_contexts: Iterable[str]) -> str:
     scope_src = "|".join(normalized) if normalized else platform
     scope_id = hashlib.sha1(scope_src.encode("utf-8")).hexdigest()[:8]
     return f"cross_target:{platform}:{scope_id}"
-
-from core.constants import BOT_TYPE_BENIGN, BOT_TYPE_CAMPAIGN, RISK_CAMPAIGN_THRESHOLD
-
-from .behavior_features import BehaviorFeatureExtractor, parse_iso_datetime
 
 CLUSTER_LINK_MIN_BOT_SCORE = RISK_CAMPAIGN_THRESHOLD
 NARRATIVE_LINK_MIN_BOT_SCORE = 35.0
