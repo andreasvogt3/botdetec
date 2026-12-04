@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>🌐 Live-Dashboard:</strong> <a href="https://botdetec.streamlit.app/"><strong>https://botdetec.streamlit.app/</strong></a><br />
-  <sub>Version <code>v0.0.2-alpha</code> · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
+  <sub>Version <code>v0.0.2-alpha</code> (<a href="CHANGELOG.md">Changelog</a>) · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
 </p>
 
 ---
