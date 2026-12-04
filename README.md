@@ -92,49 +92,84 @@ Die Datenerfassung für die öffentliche Instanz läuft automatisiert über [`.g
 ```text
 botdetec/
 ├── assets/
-│   ├── logo.png                 # Freigestelltes Rund-Emblem (Dashboard, 512x512)
-│   ├── favicon.png              # Browser-Tab-Favicon (128x128)
-│   └── logo_banner.png          # Hero-Banner "DETECT • ANALYZE • OSINT" (16:9, README)
+│   ├── logo.png                      # Freigestelltes Rund-Emblem (Dashboard, 512x512)
+│   ├── favicon.png                   # Browser-Tab-Favicon (128x128)
+│   └── logo_banner.png               # Hero-Banner "DETECT • ANALYZE • OSINT" (16:9, README)
+├── core/
+│   ├── constants.py                  # Domänen-Konstanten, neutralisierte Taxonomie & Schwellenwerte
+│   ├── env.py                        # .env-Loader, Pfad-Konstanten & JSON-Export-Helfer
+│   ├── text.py                       # Zeitstempel-, Hashtag-, Dateinamen- & API-Key-Redaction-Helfer
+│   ├── geo_codes.py                  # ISO-Ländercodes & Standort-Normalisierung
+│   └── console.py                    # UTF-8-sichere Rich-Konsole
 ├── collectors/
-│   ├── youtube_collector.py     # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
-│   ├── x_collector.py           # X-Quellenkette: API v2 -> Playwright -> Sample-Fallback
-│   ├── x_scraper.py             # Playwright-Collector (SearchTimeline-GraphQL, x-login)
-│   ├── x_source.py              # Leichtgewichtige X-Quellenerkennung (für Dashboard-Status)
-│   ├── reddit_collector.py      # Reddit via Arctic Shift Live-API, PRAW OAuth2 & Sample-Fallback
-│   └── reddit_source.py         # Leichtgewichtige Reddit-Quellenerkennung & Ziel-Parser
+│   ├── youtube_collector.py          # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
+│   ├── youtube_source.py             # YouTube-URL-/Handle-/Video-ID-Parser
+│   ├── x_collector.py                # X-Quellenkette: API v2 -> Playwright -> Sample-Fallback
+│   ├── x_scraper.py                  # Playwright-Collector (SearchTimeline-GraphQL, x-login)
+│   ├── x_source.py                   # Leichtgewichtige X-Quellenerkennung & Avatar-Helfer
+│   ├── x_samples.py                  # Deterministischer X-Demo-/Fallback-Datengenerator
+│   ├── reddit_collector.py           # Reddit-Einstiegspunkt & PRAW-OAuth2-Collector
+│   ├── reddit_arctic_shift.py        # Arctic Shift Public Research API Client & Normalizer
+│   ├── reddit_source.py              # Leichtgewichtige Reddit-Quellenerkennung & Ziel-Parser
+│   └── reddit_samples.py             # Deterministischer Reddit-Demo-/Fallback-Datengenerator
 ├── analyzers/
-│   ├── nlp_features.py          # MiniLM-Embeddings, Hashtag-Hijacking, Spintax- & Narrativ-Cluster
-│   ├── behavior_features.py     # Profilsignale, Entropie/24h-Schlafanalyse, Bursts & Ko-Aktivität
-│   ├── ml_calibrator.py         # IsolationForest-Anomalie-Score & Active-Learning-Kalibrierung
-│   ├── scorer.py                # Gewichteter Bot-Score (0–100), FP-Schutz, ML-Blend & 5 Bot-Typen
-│   └── network_profiler.py      # NetworkX-Kampagnenerkennung (Ziel & Cross-Target) + Patient Zero
+│   ├── nlp_features.py               # MiniLM-Embeddings, Hashtag-Hijacking, Spintax- & Narrativ-Cluster
+│   ├── behavior_features.py          # Profilsignale, Entropie/24h-Schlafanalyse, Bursts & Ko-Aktivität
+│   ├── ml_calibrator.py              # IsolationForest-Anomalie-Score & Active-Learning-Kalibrierung
+│   ├── scorer.py                     # Gewichteter Bot-Score (0–100), FP-Schutz, ML-Blend & 5 Muster-Typen
+│   └── network_profiler.py           # NetworkX-Kampagnenerkennung (Ziel & Cross-Target) + Patient Zero
+├── pipeline/
+│   ├── normalizer.py                 # Einheitliche Normalisierung der Roh-JSON-Exporte (YouTube, X, Reddit)
+│   └── runner.py                     # Analyse- & Rekalibrierungs-Pipeline inkl. Rich-Auswertung
 ├── database/
-│   ├── schema.sql               # Neon-PostgreSQL-Schema (accounts, posts, campaigns, watchlist, account_labels)
-│   └── db_client.py             # Pooled Neon-Client, Upserts, Watchlist-, Label- & Reset-Methoden
-├── .github/workflows/
-│   └── watchlist_scan.yml       # Gestaffelter 3h-Watchlist-Scan (GitHub Actions, ohne X)
+│   ├── schema.sql                    # Neon-PostgreSQL-Schema (accounts, posts, campaigns, watchlist, account_labels)
+│   ├── db_client.py                  # Pooled Neon-Client-Fassade & Analyse-CRUD (Batch-Upserts)
+│   ├── watchlist_mixin.py            # Watchlist-CRUD, Kanonisierung & Deduplizierung
+│   └── maintenance_mixin.py          # 30-Tage-TTL-Purge, Reset, Analyst-Labels & Tabellen-Zähler
 ├── ui/
-│   ├── access.py                # Read-Only-Modus & Passwort-gestützter Admin-Unlock
-│   ├── theme.py                 # OSINT Dark-Slate Design-System, CSS, Plotly-Theme & HTML-Cards
-│   ├── geo.py                   # ISO-Ländercodes, Standort-Normalisierung & Plotly-Weltkarte
-│   └── comparison.py            # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
+│   ├── access.py                     # Read-Only-Modus, Public Privacy Mode & Admin-Unlock
+│   ├── theme.py                      # OSINT Dark-Slate Design-System, Plotly-Theme & HTML-Cards
+│   ├── styles.css                    # Ausgelagertes Dashboard-Stylesheet
+│   ├── geo.py                        # Länder-Aggregation & interaktive Plotly-Weltkarte
+│   ├── comparison.py                 # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
+│   ├── dashboard_data.py             # DataFrame-Aufbereitung, Labels, Chips & CSV/JSON-Exporte
+│   ├── sidebar.py                    # Globale Filterleiste, Watchlist-Übersicht & Filter-Engine
+│   ├── dossier.py                    # Explainable-AI-Account-Dossier, 24h-Profil & Analyst-Feedback
+│   ├── network_graph.py              # Interaktive Plotly-Kampagnen-Graphen
+│   ├── pipeline_runner.py            # Live-Scan- & Rekalibrierungs-Ausführung aus dem Dashboard
+│   └── views/
+│       ├── overview.py               # Workspace: Lagebild (KPIs, Weltkarte, Risiko-Verteilung)
+│       ├── compare.py                # Workspace: Plattformübergreifender Vergleich & Benchmarking
+│       ├── investigation.py          # Workspace: Ermittlung (Account-Tabelle, Evidence-Feed & Dossier)
+│       ├── campaigns.py              # Workspace: Koordinierte Kampagnen & Netzwerk-Graph
+│       ├── sources.py                # Workspace: Quellen, Live-Scans, Watchlist, ML & Datenpflege
+│       └── help.py                   # Workspace: Hilfe, Methodik & Erstbesuchs-Hinweise
+├── .github/workflows/
+│   └── watchlist_scan.yml            # Gestaffelter 3h-Watchlist-Scan (GitHub Actions, ohne X)
 ├── scripts/
-│   ├── seed_watchlist.py        # Idempotenter Seed für die gestaffelte Konflikt-Watchlist
-│   ├── inspect_data.py          # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
-│   └── test_db.py               # End-to-End-Verifikation des Neon-Schemas
+│   ├── seed_watchlist.py             # Idempotenter Seed für die gestaffelte Konflikt-Watchlist
+│   ├── inspect_data.py               # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
+│   └── test_db.py                    # End-to-End-Verifikation des Neon-Schemas
 ├── tests/
-│   ├── test_comparison.py       # Unit-Tests für plattformübergreifende Vergleichsebenen
-│   ├── test_reddit_collector.py # Unit-Tests für Reddit/Arctic-Shift-Parser & Pipeline
-│   ├── test_sota_analyzers.py   # Unit-Tests für Narrativ-Cluster, Entropie, Ko-Aktivität & ML
-│   └── test_x_scraper.py        # Unit-Tests für SearchTimeline-GraphQL-Parser & Pipeline
+│   ├── test_behavior_features.py     # Unit-Tests für Verhaltens-, Entropie- & Burst-Features
+│   ├── test_collectors_and_geo.py    # Unit-Tests für Collectoren, Paginierung, DB-Helfer & Geo-Codes
+│   ├── test_comparison.py            # Unit-Tests für plattformübergreifende Vergleichsebenen
+│   ├── test_main_and_app_helpers.py  # Unit-Tests für CLI-, Normalizer- & Dashboard-Helfer
+│   ├── test_network_profiler.py      # Unit-Tests für NetworkX-Kampagnenerkennung & Patient Zero
+│   ├── test_reddit_collector.py      # Unit-Tests für Reddit/Arctic-Shift-Parser & Pipeline
+│   ├── test_scorer.py                # Unit-Tests für Bot-Score, FP-Gates & Typ-Klassifikation
+│   ├── test_sota_analyzers.py        # Unit-Tests für Narrativ-Cluster, Entropie, Ko-Aktivität & ML
+│   └── test_x_scraper.py             # Unit-Tests für SearchTimeline-GraphQL-Parser & Pipeline
 ├── data/
-│   └── raw/                     # Lokale Rohdaten-Exporte (*.json, über .gitignore ausgeschlossen)
+│   └── raw/                          # Lokale Rohdaten-Exporte (*.json, über .gitignore ausgeschlossen)
 ├── .streamlit/
-│   └── config.toml              # Deep-Slate Dark Theme & minimal Toolbar
-├── app.py                       # 5-Workspace Threat-Intelligence Dashboard (ohne ML-Startlast)
-├── main.py                      # Zentraler CLI-Einstiegspunkt (inkl. recalibrate)
-├── requirements.txt             # Python-Abhängigkeiten
-└── .env.example                 # Vorlage für Umgebungsvariablen
+│   └── config.toml                   # Deep-Slate Dark Theme & minimal Toolbar
+├── app.py                            # Streamlit Threat-Intelligence Dashboard (ohne ML-Startlast)
+├── main.py                           # Zentraler CLI-Einstiegspunkt (inkl. recalibrate & purge-expired)
+├── CHANGELOG.md                      # Versionshistorie (Keep a Changelog)
+├── pyproject.toml                    # Ruff-, Mypy- & Pytest-Konfiguration
+├── requirements.txt                  # Python-Abhängigkeiten
+└── .env.example                      # Vorlage für Umgebungsvariablen
 ```
 
 ---
