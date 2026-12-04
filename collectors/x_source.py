@@ -88,3 +88,13 @@ def resolve_x_source(
     else:
         resolved, reason = "sample", "weder X_BEARER_TOKEN noch Session-Datei vorhanden"
     return XSourceStatus(requested, resolved, reason, session_path, has_token, has_session)
+
+
+def is_default_x_avatar(profile_image_url: str | None, flag: object = None) -> bool:
+    """Detect whether an X profile image URL or explicit flag indicates a default avatar."""
+    if isinstance(flag, bool):
+        return flag
+    if not profile_image_url:
+        return True
+    return "default_profile_images" in profile_image_url
+

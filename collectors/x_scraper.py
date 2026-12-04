@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from collectors.x_source import resolve_session_file
+from collectors.x_source import is_default_x_avatar, resolve_session_file
 from core.env import RAW_DATA_DIR, write_json_export
 from core.text import clean_hashtag as _clean_hashtag
 from core.text import safe_filename_tag as _safe_filename_tag
@@ -107,14 +107,6 @@ def parse_x_datetime(value: Any) -> str | None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc).isoformat()
     return None
-
-
-def _is_default_avatar(profile_image_url: str | None, flag: Any = None) -> bool:
-    if isinstance(flag, bool):
-        return flag
-    if not profile_image_url:
-        return True
-    return "default_profile_images" in profile_image_url
 
 
 # ---------------------------------------------------------------------------
@@ -191,51 +183,32 @@ def _extract_description_urls(*containers: Any) -> list[Mapping[str, Any]]:
             continue
         desc_entities = entities.get("description")
         if isinstance(desc_entities, Mapping):
-            for entry in desc_entities.get("urls") or []:
-                if isinstance(entry, Mapping):
-                    urls.append(entry)
-        for entry in entities.get("urls") or []:
-            if isinstance(entry, Mapping):
-                urls.append(entry)
+            urls.extend(entry for entry in desc_entities.get("urls") or [] if isinstance(entry, Mapping))
+        urls.extend(entry for entry in entities.get("urls") or [] if isinstance(entry, Mapping))
     return urls
 
 
-def normalize_graphql_user(user_result: Any) -> dict[str, Any] | None:
-    """Normalize a GraphQL ``User`` result into the x_collector user schema.
-
-    Combines fields from both modern split structures (``core``, ``avatar``, ``location``,
-    ``profile_bio``, ``verification``) and ``legacy`` so all 12 user fields are populated.
-    """
-    if not isinstance(user_result, Mapping):
-        return None
-    if user_result.get("__typename") not in (None, "User"):
-        return None
-    author_id = str(user_result.get("rest_id") or "")
-    if not author_id:
-        return None
-
-    legacy: Mapping[str, Any] = user_result.get("legacy") or {}
-    core: Mapping[str, Any] = user_result.get("core") or {}
-    avatar: Mapping[str, Any] = user_result.get("avatar") or {}
-    location_obj = user_result.get("location")
-    verification: Mapping[str, Any] = user_result.get("verification") or {}
-    profile_bio: Mapping[str, Any] = user_result.get("profile_bio") or {}
-
-    profile_image_url = (
-        avatar.get("image_url")
-        or legacy.get("profile_image_url_https")
-        or legacy.get("profile_image_url")
-        or core.get("profile_image_url_https")
-    )
-
-    location: str | None = None
+def _resolve_graphql_location(
+    location_obj: Any,
+    legacy: Mapping[str, Any],
+    core: Mapping[str, Any],
+) -> str | None:
+    """Resolve user location across modern GraphQL location objects and legacy fields."""
     if isinstance(location_obj, Mapping):
         location = location_obj.get("location")
     elif isinstance(location_obj, str):
         location = location_obj
-    if not location:
-        location = legacy.get("location") or core.get("location")
+    else:
+        location = None
+    return location or legacy.get("location") or core.get("location") or None
 
+
+def _expand_graphql_description(
+    legacy: Mapping[str, Any],
+    profile_bio: Mapping[str, Any],
+    core: Mapping[str, Any],
+) -> str:
+    """Extract user bio text and expand any embedded t.co URLs."""
     description = (
         legacy.get("description")
         or (profile_bio.get("description") if isinstance(profile_bio, Mapping) else None)
@@ -246,7 +219,33 @@ def normalize_graphql_user(user_result: Any) -> dict[str, Any] | None:
         short, expanded = url_entity.get("url"), url_entity.get("expanded_url")
         if short and expanded:
             description = description.replace(short, expanded)
+    return description
 
+
+def normalize_graphql_user(user_result: Any) -> dict[str, Any] | None:
+    """Normalize a GraphQL ``User`` result into the x_collector user schema.
+
+    Combines fields from both modern split structures (``core``, ``avatar``, ``location``,
+    ``profile_bio``, ``verification``) and ``legacy`` so all 12 user fields are populated.
+    """
+    if not isinstance(user_result, Mapping) or user_result.get("__typename") not in (None, "User"):
+        return None
+    author_id = str(user_result.get("rest_id") or "")
+    if not author_id:
+        return None
+
+    legacy: Mapping[str, Any] = user_result.get("legacy") or {}
+    core: Mapping[str, Any] = user_result.get("core") or {}
+    avatar: Mapping[str, Any] = user_result.get("avatar") or {}
+    verification: Mapping[str, Any] = user_result.get("verification") or {}
+    profile_bio: Mapping[str, Any] = user_result.get("profile_bio") or {}
+
+    profile_image_url = (
+        avatar.get("image_url")
+        or legacy.get("profile_image_url_https")
+        or legacy.get("profile_image_url")
+        or core.get("profile_image_url_https")
+    )
     default_avatar_flag = legacy.get("default_profile_image")
     if not isinstance(default_avatar_flag, bool):
         default_avatar_flag = core.get("default_profile_image")
@@ -278,9 +277,9 @@ def normalize_graphql_user(user_result: Any) -> dict[str, Any] | None:
             user_result.get("statuses_count"),
         ),
         "profile_image_url": profile_image_url,
-        "is_default_avatar": _is_default_avatar(profile_image_url, default_avatar_flag),
-        "description": description,
-        "location": location or None,
+        "is_default_avatar": is_default_x_avatar(profile_image_url, default_avatar_flag),
+        "description": _expand_graphql_description(legacy, profile_bio, core),
+        "location": _resolve_graphql_location(user_result.get("location"), legacy, core),
         "verified": bool(
             legacy.get("verified")
             or core.get("verified")
@@ -305,30 +304,11 @@ def _merge_user_records(existing: Mapping[str, Any], incoming: Mapping[str, Any]
     return merged
 
 
-def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Normalize a GraphQL ``Tweet`` result into the x_collector tweet schema."""
-    legacy: Mapping[str, Any] = tweet_result.get("legacy") or {}
-    tweet_id = str(tweet_result.get("rest_id") or legacy.get("id_str") or "")
-    if not tweet_id:
-        return None
-
-    user_result = ((tweet_result.get("core") or {}).get("user_results") or {}).get("result")
-    author_id = str(
-        legacy.get("user_id_str") or (user_result or {}).get("rest_id") or ""
-    )
-
-    note_text = (
-        (((tweet_result.get("note_tweet") or {}).get("note_tweet_results") or {}).get("result") or {})
-        .get("text")
-    )
-    entities: Mapping[str, Any] = legacy.get("entities") or {}
-    hashtags = [h.get("text") for h in entities.get("hashtags") or [] if h.get("text")]
-    urls = [
-        u.get("expanded_url") or u.get("url")
-        for u in entities.get("urls") or []
-        if u.get("expanded_url") or u.get("url")
-    ]
-
+def _extract_referenced_tweets(
+    tweet_result: Mapping[str, Any],
+    legacy: Mapping[str, Any],
+) -> list[dict[str, str]]:
+    """Extract replied_to, quoted, and retweeted references from a GraphQL tweet."""
     referenced: list[dict[str, str]] = []
     if legacy.get("in_reply_to_status_id_str"):
         referenced.append({"type": "replied_to", "id": str(legacy["in_reply_to_status_id_str"])})
@@ -341,7 +321,29 @@ def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> dict[str, Any] |
     retweeted = _unwrap_tweet_result(retweeted) if retweeted else None
     if retweeted is not None:
         referenced.append({"type": "retweeted", "id": str(retweeted.get("rest_id"))})
+    return referenced
 
+
+def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Normalize a GraphQL ``Tweet`` result into the x_collector tweet schema."""
+    legacy: Mapping[str, Any] = tweet_result.get("legacy") or {}
+    tweet_id = str(tweet_result.get("rest_id") or legacy.get("id_str") or "")
+    if not tweet_id:
+        return None
+
+    user_result = ((tweet_result.get("core") or {}).get("user_results") or {}).get("result")
+    author_id = str(legacy.get("user_id_str") or (user_result or {}).get("rest_id") or "")
+    note_text = (
+        (((tweet_result.get("note_tweet") or {}).get("note_tweet_results") or {}).get("result") or {})
+        .get("text")
+    )
+    entities: Mapping[str, Any] = legacy.get("entities") or {}
+    hashtags = [h.get("text") for h in entities.get("hashtags") or [] if h.get("text")]
+    urls = [
+        u.get("expanded_url") or u.get("url")
+        for u in entities.get("urls") or []
+        if u.get("expanded_url") or u.get("url")
+    ]
     views = tweet_result.get("views") or {}
     return {
         "tweet_id": tweet_id,
@@ -359,7 +361,7 @@ def normalize_graphql_tweet(tweet_result: Mapping[str, Any]) -> dict[str, Any] |
             "bookmark_count": _to_int(legacy.get("bookmark_count")),
             "impression_count": _to_int(views.get("count")),
         },
-        "referenced_tweets": referenced,
+        "referenced_tweets": _extract_referenced_tweets(tweet_result, legacy),
     }
 
 

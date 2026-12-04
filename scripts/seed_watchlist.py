@@ -23,7 +23,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from database.db_client import DatabaseClient  # noqa: E402
+from database.db_client import DatabaseClient
 
 TIER_CONFIG: dict[str, dict[int, dict[str, Any]]] = {
     "youtube": {

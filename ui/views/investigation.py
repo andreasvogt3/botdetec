@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from typing import Any
 from urllib.parse import quote
 
 import streamlit as st
@@ -40,6 +41,126 @@ _GROUP_COL_MAP: dict[str, str] = {
 }
 
 _EVIDENCE_CARD_LIMIT = 40
+
+
+def _render_account_export_buttons(
+    csv_col: Any,
+    json_col: Any,
+    view_df: Any,
+    view_accounts: list[dict[str, Any]],
+    timestamp_tag: str,
+    privacy: bool,
+) -> None:
+    """Render CSV and JSON download buttons for the filtered accounts view."""
+    privacy_help = "Rohdaten-Export im öffentlichen Datenschutz-Modus deaktiviert." if privacy else None
+    with csv_col:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.download_button(
+            label="CSV",
+            data=b"" if privacy else build_export_csv(view_df),
+            file_name=f"botdetec_accounts_{timestamp_tag}.csv",
+            mime="text/csv",
+            width="stretch",
+            disabled=privacy or view_df.empty,
+            help=privacy_help,
+        )
+    with json_col:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.download_button(
+            label="JSON",
+            data=b"" if privacy else build_export_json(view_accounts),
+            file_name=f"botdetec_accounts_{timestamp_tag}.json",
+            mime="application/json",
+            width="stretch",
+            disabled=privacy or not view_accounts,
+            help=privacy_help,
+        )
+
+
+def _render_accounts_table_or_groups(view_df: Any, acc_group: str) -> None:
+    """Render either the flat selectable accounts table or grouped expanders."""
+    col_cfg = {
+        "Bot-Score": st.column_config.ProgressColumn(
+            "Bot-Score", min_value=0, max_value=100, format="%.1f"
+        ),
+        "Alter (Tage)": st.column_config.NumberColumn(format="%.1f"),
+    }
+    if acc_group == "Keine":
+        st.caption(
+            "Tipp: Klicke links auf eine Zeile, um direkt darunter das vollständige Explainable-AI-Dossier zu laden."
+        )
+        event = st.dataframe(
+            view_df[_ACCOUNT_TABLE_COLS],
+            width="stretch",
+            hide_index=True,
+            column_config=col_cfg,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="inv_accounts_table",
+        )
+        selected_rows = event.selection.rows if event and hasattr(event, "selection") else []
+        if selected_rows:
+            st.session_state["dossier_account_id"] = str(view_df.iloc[selected_rows[0]]["account_id"])
+        return
+
+    group_col_name = _GROUP_COL_MAP[acc_group]
+    for group_val, group_df in view_df.groupby(group_col_name, sort=False):
+        with st.expander(
+            f"{group_val} — {len(group_df)} Accounts · Ø Score {group_df['Bot-Score'].mean():.1f}",
+            expanded=True,
+        ):
+            st.dataframe(
+                group_df[_ACCOUNT_TABLE_COLS],
+                width="stretch",
+                hide_index=True,
+                column_config=col_cfg,
+            )
+
+
+def _render_inline_dossier_selector(
+    data: DashboardData,
+    view_df: Any,
+    privacy: bool,
+) -> str:
+    """Render the inline Dossier dropdown bar and return the selected account_id."""
+    selectable_aids = view_df["account_id"].tolist()
+    preselected = st.session_state.get("dossier_account_id")
+    if preselected and preselected in data.accounts_by_id and preselected not in selectable_aids:
+        selectable_aids = [preselected, *selectable_aids]
+    default_idx = selectable_aids.index(preselected) if preselected in selectable_aids else 0
+
+    def _format_option(aid: str) -> str:
+        acc = data.accounts_by_id[aid]
+        plat = str(acc.get("platform") or "")
+        handle = format_public_handle(aid, acc.get("handle"), plat, privacy_mode=privacy)
+        return f"[{plat.upper()}] {handle} — Score {float(acc.get('bot_score') or 0):.1f} ({acc.get('bot_type')})"
+
+    st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+    label_col, select_col, link_col = st.columns([1.6, 3.2, 1.5])
+    with label_col:
+        st.markdown(
+            "<div style='padding-top: 0.42rem; font-weight: 600; color: #F8FAFC; font-size: 0.96rem;'>"
+            "Aktives Account-Dossier</div>",
+            unsafe_allow_html=True,
+        )
+    with select_col:
+        chosen_dossier_aid = st.selectbox(
+            "Aktives Account-Dossier",
+            options=selectable_aids,
+            index=default_idx,
+            format_func=_format_option,
+            label_visibility="collapsed",
+            key="inv_dossier_select",
+        )
+        st.session_state["dossier_account_id"] = chosen_dossier_aid
+    with link_col:
+        if not privacy:
+            st.markdown(
+                f"<div style='padding-top: 0.48rem; text-align: right; font-size: 0.76rem; color: #94A3B8;' class='mono'>"
+                f"Link: <code>?dossier={html.escape(quote(chosen_dossier_aid, safe=''))}</code></div>",
+                unsafe_allow_html=True,
+            )
+    return str(chosen_dossier_aid)
 
 
 def _render_accounts_master_detail(
@@ -88,28 +209,7 @@ def _render_accounts_master_detail(
     ]
 
     privacy = is_privacy_mode()
-    with csv_col:
-        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-        st.download_button(
-            label="CSV",
-            data=b"" if privacy else build_export_csv(view_df),
-            file_name=f"botdetec_accounts_{scoped.timestamp_tag}.csv",
-            mime="text/csv",
-            width="stretch",
-            disabled=privacy or view_df.empty,
-            help="Rohdaten-Export im öffentlichen Datenschutz-Modus deaktiviert." if privacy else None,
-        )
-    with json_col:
-        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-        st.download_button(
-            label="JSON",
-            data=b"" if privacy else build_export_json(view_accounts),
-            file_name=f"botdetec_accounts_{scoped.timestamp_tag}.json",
-            mime="application/json",
-            width="stretch",
-            disabled=privacy or not view_accounts,
-            help="Rohdaten-Export im öffentlichen Datenschutz-Modus deaktiviert." if privacy else None,
-        )
+    _render_account_export_buttons(csv_col, json_col, view_df, view_accounts, scoped.timestamp_tag, privacy)
 
     if view_df.empty:
         st.info(
@@ -118,82 +218,8 @@ def _render_accounts_master_detail(
         )
         return
 
-    col_cfg = {
-        "Bot-Score": st.column_config.ProgressColumn(
-            "Bot-Score", min_value=0, max_value=100, format="%.1f"
-        ),
-        "Alter (Tage)": st.column_config.NumberColumn(format="%.1f"),
-    }
-
-    if acc_group == "Keine":
-        st.caption(
-            "Tipp: Klicke links auf eine Zeile, um direkt darunter das vollständige Explainable-AI-Dossier zu laden."
-        )
-        event = st.dataframe(
-            view_df[_ACCOUNT_TABLE_COLS],
-            width="stretch",
-            hide_index=True,
-            column_config=col_cfg,
-            on_select="rerun",
-            selection_mode="single-row",
-            key="inv_accounts_table",
-        )
-        selected_rows = event.selection.rows if event and hasattr(event, "selection") else []
-        if selected_rows:
-            chosen_aid = str(view_df.iloc[selected_rows[0]]["account_id"])
-            st.session_state["dossier_account_id"] = chosen_aid
-    else:
-        group_col_name = _GROUP_COL_MAP[acc_group]
-        for group_val, group_df in view_df.groupby(group_col_name, sort=False):
-            with st.expander(
-                f"{group_val} — {len(group_df)} Accounts · Ø Score {group_df['Bot-Score'].mean():.1f}",
-                expanded=True,
-            ):
-                st.dataframe(
-                    group_df[_ACCOUNT_TABLE_COLS],
-                    width="stretch",
-                    hide_index=True,
-                    column_config=col_cfg,
-                )
-
-    # Master-Detail Dossier section compactly connected right below the table
-    selectable_aids = view_df["account_id"].tolist()
-    preselected = st.session_state.get("dossier_account_id")
-    if preselected and preselected in data.accounts_by_id and preselected not in selectable_aids:
-        selectable_aids = [preselected, *selectable_aids]
-    default_idx = selectable_aids.index(preselected) if preselected in selectable_aids else 0
-
-    st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
-    label_col, select_col, link_col = st.columns([1.6, 3.2, 1.5])
-    with label_col:
-        st.markdown(
-            "<div style='padding-top: 0.42rem; font-weight: 600; color: #F8FAFC; font-size: 0.96rem;'>"
-            "Aktives Account-Dossier</div>",
-            unsafe_allow_html=True,
-        )
-    with select_col:
-        chosen_dossier_aid = st.selectbox(
-            "Aktives Account-Dossier",
-            options=selectable_aids,
-            index=default_idx,
-            format_func=lambda aid: (
-                f"[{data.accounts_by_id[aid]['platform'].upper()}] "
-                f"{format_public_handle(aid, data.accounts_by_id[aid].get('handle'), str(data.accounts_by_id[aid].get('platform') or ''), privacy_mode=privacy)} — "
-                f"Score {float(data.accounts_by_id[aid].get('bot_score') or 0):.1f} "
-                f"({data.accounts_by_id[aid].get('bot_type')})"
-            ),
-            label_visibility="collapsed",
-            key="inv_dossier_select",
-        )
-        st.session_state["dossier_account_id"] = chosen_dossier_aid
-    with link_col:
-        if not privacy:
-            st.markdown(
-                f"<div style='padding-top: 0.48rem; text-align: right; font-size: 0.76rem; color: #94A3B8;' class='mono'>"
-                f"Link: <code>?dossier={html.escape(quote(chosen_dossier_aid, safe=''))}</code></div>",
-                unsafe_allow_html=True,
-            )
-
+    _render_accounts_table_or_groups(view_df, acc_group)
+    chosen_dossier_aid = _render_inline_dossier_selector(data, view_df, privacy)
     render_account_dossier(
         acc=data.accounts_by_id[chosen_dossier_aid],
         account_posts=data.posts_by_account_all.get(chosen_dossier_aid, []),

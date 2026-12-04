@@ -18,7 +18,7 @@ import pandas as pd
 
 from collectors.reddit_source import parse_reddit_target
 from collectors.youtube_source import parse_youtube_target
-from core.constants import BOT_TYPE_BENIGN, PLATFORM_SHORT_TAGS, normalize_bot_type
+from core.constants import PLATFORM_SHORT_TAGS, normalize_bot_type
 from core.text import (
     parse_iso_datetime,
     strip_trailing_video_id,

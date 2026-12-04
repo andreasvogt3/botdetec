@@ -237,6 +237,51 @@ def _compute_max_circular_sleep_gap(hour_counts: Counter[int]) -> int:
     return min(24, best_run)
 
 
+def _parse_utc_timestamps(timestamps: Sequence[Any]) -> list[datetime]:
+    """Parse and sort timestamps as timezone-aware UTC datetimes."""
+    parsed: list[datetime] = []
+    for ts in timestamps:
+        dt = ts if isinstance(ts, datetime) else parse_iso_datetime(str(ts) if ts else None)
+        if dt is None:
+            continue
+        parsed.append(dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc))
+    parsed.sort()
+    return parsed
+
+
+def _compute_hourly_entropy(hour_counts: Counter[int], total_events: int) -> float | None:
+    """Return normalized 24-hour Shannon entropy in [0, 1] when enough events exist."""
+    if total_events < REGULAR_CADENCE_MIN_EVENTS:
+        return None
+    probs = [cnt / total_events for cnt in hour_counts.values()]
+    raw_h = -sum(p * math.log2(p) for p in probs if p > 0)
+    return round(raw_h / math.log2(24), 4)
+
+
+def _compute_inter_arrival_stats(
+    parsed: Sequence[datetime],
+) -> tuple[float, float, float, float | None]:
+    """Return ``(min_gap, median_gap, span_seconds, inter_arrival_cv)`` for >= 2 sorted timestamps."""
+    gaps = [(parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, len(parsed))]
+    gaps_sorted = sorted(gaps)
+    mid = len(gaps_sorted) // 2
+    median_gap = (
+        gaps_sorted[mid]
+        if len(gaps_sorted) % 2 == 1
+        else (gaps_sorted[mid - 1] + gaps_sorted[mid]) / 2.0
+    )
+    span_seconds = (parsed[-1] - parsed[0]).total_seconds()
+
+    pos_gaps = [g for g in gaps if g > 0]
+    inter_arrival_cv: float | None = None
+    if len(pos_gaps) >= 3:
+        mean_g = sum(pos_gaps) / len(pos_gaps)
+        if mean_g > 0:
+            var_g = sum((g - mean_g) ** 2 for g in pos_gaps) / len(pos_gaps)
+            inter_arrival_cv = round(math.sqrt(var_g) / mean_g, 4)
+    return min(gaps), median_gap, span_seconds, inter_arrival_cv
+
+
 class BehaviorFeatureExtractor:
     """Extracts account-level and post-level behavioral signals across YouTube, X, and Reddit."""
 
@@ -248,76 +293,36 @@ class BehaviorFeatureExtractor:
         timestamps: Sequence[Any],
     ) -> dict[str, Any]:
         """Compute inter-arrival cadence (CV), hourly Shannon entropy, and circular 24h sleep gap."""
-        parsed = sorted(
-            dt
-            for dt in (
-                ts if isinstance(ts, datetime) else parse_iso_datetime(str(ts) if ts else None)
-                for ts in timestamps
-            )
-            if dt is not None
-        )
-        # Ensure timezone-aware UTC
-        parsed = [
-            dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-            for dt in parsed
-        ]
+        parsed = _parse_utc_timestamps(timestamps)
         n = len(parsed)
+        base: dict[str, Any] = {
+            "event_count": n,
+            "min_gap_seconds": None,
+            "median_gap_seconds": None,
+            "span_seconds": 0.0,
+            "inter_arrival_cv": None,
+            "regular_posting_cadence": False,
+            "active_hours_count": 0,
+            "hourly_entropy": None,
+            "max_sleep_gap_hours": None,
+            "no_sleep_window_24h": False,
+        }
         if n == 0:
-            return {
-                "event_count": 0,
-                "min_gap_seconds": None,
-                "median_gap_seconds": None,
-                "span_seconds": 0.0,
-                "inter_arrival_cv": None,
-                "regular_posting_cadence": False,
-                "active_hours_count": 0,
-                "hourly_entropy": None,
-                "max_sleep_gap_hours": None,
-                "no_sleep_window_24h": False,
-            }
+            return base
 
         hour_counts = Counter(dt.hour for dt in parsed)
         active_hours_count = len(hour_counts)
         max_sleep_gap = _compute_max_circular_sleep_gap(hour_counts)
-
-        hourly_entropy: float | None = None
-        if n >= REGULAR_CADENCE_MIN_EVENTS:
-            probs = [cnt / n for cnt in hour_counts.values()]
-            raw_h = -sum(p * math.log2(p) for p in probs if p > 0)
-            hourly_entropy = round(raw_h / math.log2(24), 4)
-
-        if n < 2:
-            return {
-                "event_count": n,
-                "min_gap_seconds": None,
-                "median_gap_seconds": None,
-                "span_seconds": 0.0,
-                "inter_arrival_cv": None,
-                "regular_posting_cadence": False,
-                "active_hours_count": active_hours_count,
-                "hourly_entropy": hourly_entropy,
-                "max_sleep_gap_hours": max_sleep_gap,
-                "no_sleep_window_24h": False,
-            }
-
-        gaps = [(parsed[i] - parsed[i - 1]).total_seconds() for i in range(1, n)]
-        gaps_sorted = sorted(gaps)
-        mid = len(gaps_sorted) // 2
-        median_gap = (
-            gaps_sorted[mid]
-            if len(gaps_sorted) % 2 == 1
-            else (gaps_sorted[mid - 1] + gaps_sorted[mid]) / 2.0
+        hourly_entropy = _compute_hourly_entropy(hour_counts, n)
+        base.update(
+            active_hours_count=active_hours_count,
+            hourly_entropy=hourly_entropy,
+            max_sleep_gap_hours=max_sleep_gap,
         )
-        span_seconds = (parsed[-1] - parsed[0]).total_seconds()
+        if n < 2:
+            return base
 
-        pos_gaps = [g for g in gaps if g > 0]
-        inter_arrival_cv: float | None = None
-        if len(pos_gaps) >= 3:
-            mean_g = sum(pos_gaps) / len(pos_gaps)
-            if mean_g > 0:
-                var_g = sum((g - mean_g) ** 2 for g in pos_gaps) / len(pos_gaps)
-                inter_arrival_cv = round(math.sqrt(var_g) / mean_g, 4)
-
+        min_gap, median_gap, span_seconds, inter_arrival_cv = _compute_inter_arrival_stats(parsed)
         regular_cadence = bool(
             n >= REGULAR_CADENCE_MIN_EVENTS
             and inter_arrival_cv is not None
@@ -330,19 +335,15 @@ class BehaviorFeatureExtractor:
             and active_hours_count >= NO_SLEEP_MIN_ACTIVE_HOURS
             and max_sleep_gap <= NO_SLEEP_MAX_GAP_HOURS
         )
-
-        return {
-            "event_count": n,
-            "min_gap_seconds": round(min(gaps), 2),
-            "median_gap_seconds": round(median_gap, 2),
-            "span_seconds": round(span_seconds, 2),
-            "inter_arrival_cv": inter_arrival_cv,
-            "regular_posting_cadence": regular_cadence,
-            "active_hours_count": active_hours_count,
-            "hourly_entropy": hourly_entropy,
-            "max_sleep_gap_hours": max_sleep_gap,
-            "no_sleep_window_24h": no_sleep_24h,
-        }
+        base.update(
+            min_gap_seconds=round(min_gap, 2),
+            median_gap_seconds=round(median_gap, 2),
+            span_seconds=round(span_seconds, 2),
+            inter_arrival_cv=inter_arrival_cv,
+            regular_posting_cadence=regular_cadence,
+            no_sleep_window_24h=no_sleep_24h,
+        )
+        return base
 
     def extract_account_features(
         self,

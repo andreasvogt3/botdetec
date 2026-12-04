@@ -19,6 +19,7 @@ from collectors.youtube_source import (
     parse_youtube_target,
 )
 from core.env import RAW_DATA_DIR, load_project_env, write_json_export
+from core.text import redact_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +29,6 @@ MIN_UPLOAD_BUFFER = 20
 _DURATION_RE = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
 )
-_API_KEY_RE = re.compile(r"(key=)[^&\s\"'>]+", re.IGNORECASE)
-
-
-def redact_api_key(text: Any) -> str:
-    """Mask ``key=...`` query parameters in YouTube API error/log strings."""
-    return _API_KEY_RE.sub(r"\1***REDACTED***", str(text))
 
 
 def _sanitize_http_error(exc: HttpError) -> str:

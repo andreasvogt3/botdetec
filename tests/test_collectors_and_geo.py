@@ -107,7 +107,9 @@ class TestYouTubeHelpers(unittest.TestCase):
 
     def test_resolve_channel_uploads_handles_404_playlist_not_found(self) -> None:
         from unittest.mock import MagicMock
+
         from googleapiclient.errors import HttpError
+
         from collectors.youtube_collector import YouTubeCollector
 
         collector = YouTubeCollector.__new__(YouTubeCollector)
@@ -149,6 +151,7 @@ class TestYouTubeHelpers(unittest.TestCase):
 
     def test_resolve_and_fetch_skips_shorts_and_disabled_comments_from_buffer(self) -> None:
         from unittest.mock import MagicMock
+
         from collectors.youtube_collector import YouTubeCollector
 
         collector = YouTubeCollector.__new__(YouTubeCollector)
@@ -238,6 +241,7 @@ class TestYouTubeHelpers(unittest.TestCase):
 
     def test_youtube_and_reddit_paginate_past_known_comments_on_repeat_scan(self) -> None:
         from unittest.mock import MagicMock
+
         from collectors.reddit_collector import ArcticShiftClient
         from collectors.youtube_collector import YouTubeCollector
 

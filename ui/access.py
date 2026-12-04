@@ -49,7 +49,7 @@ def _get_setting(name: str, default: str = "") -> str:
     value = os.getenv(name)
     if value is None:
         try:
-            value = st.secrets.get(name)  # type: ignore[assignment]
+            value = st.secrets.get(name)
         except Exception:  # no secrets.toml present
             value = None
     return default if value is None else str(value)
@@ -81,9 +81,8 @@ def is_privacy_mode() -> bool:
     if raw in _FALSY:
         return False
     if raw in _TRUTHY:
-        if not is_read_only() and admin_password() and st.session_state.get(_UNLOCK_KEY, False):
-            return False
-        return True
+        admin_unlocked = not is_read_only() and bool(admin_password()) and bool(st.session_state.get(_UNLOCK_KEY, False))
+        return not admin_unlocked
     return is_write_locked()
 
 

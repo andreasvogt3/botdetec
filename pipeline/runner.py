@@ -316,17 +316,82 @@ def _score_and_calibrate_accounts(
     return anomalies_by_acc, al_result
 
 
+def _collect_cross_target_contexts(posts: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Compute scoped cross-target campaign context identifiers per platform."""
+    from analyzers.network_profiler import cross_target_context
+
+    targets_by_platform: dict[str, set[str]] = {}
+    for post in posts:
+        plat = str(post.get("platform") or "")
+        ctx = str(post.get("target_context") or "")
+        if plat and ctx:
+            targets_by_platform.setdefault(plat, set()).add(ctx)
+    return [
+        cross_target_context(plat, target_ctxs)
+        for plat, target_ctxs in sorted(targets_by_platform.items())
+    ]
+
+
+def _run_behavior_scoring_and_campaigns(
+    *,
+    accounts: dict[str, dict[str, Any]],
+    posts: list[dict[str, Any]],
+    nlp_by_post: Mapping[str, Mapping[str, Any]],
+    ref_time: datetime,
+    human_labels: Mapping[str, Mapping[str, Any]],
+    historical_activity: Sequence[Mapping[str, Any]] | None = None,
+    extra_accounts: Mapping[str, Mapping[str, Any]] | None = None,
+    preserve_existing_age: bool = False,
+    on_behavior_start: Any = None,
+    on_scoring_start: Any = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, Any]]:
+    """Run behavior analysis, bot scoring/ML calibration, and campaign profiling."""
+    from analyzers.behavior_features import BehaviorFeatureExtractor
+    from analyzers.network_profiler import NetworkProfiler
+
+    if on_behavior_start is not None:
+        on_behavior_start()
+    behavior_extractor = BehaviorFeatureExtractor()
+    account_behavior, post_behavior = behavior_extractor.analyze_dataset(
+        accounts=accounts,
+        posts=posts,
+        nlp_by_post=nlp_by_post,
+        reference_time=ref_time,
+        historical_activity=historical_activity,
+    )
+    posts_by_account: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for post in posts:
+        post["behavior_metrics"] = post_behavior.get(str(post["post_id"])) or {}
+        posts_by_account[str(post["account_id"])].append(post)
+
+    if on_scoring_start is not None:
+        on_scoring_start()
+    combined_accounts: Mapping[str, Mapping[str, Any]] = (
+        {**extra_accounts, **accounts} if extra_accounts else accounts
+    )
+    anomalies_by_acc, al_result = _score_and_calibrate_accounts(
+        accounts=accounts,
+        posts_by_account=posts_by_account,
+        account_behavior=account_behavior,
+        human_labels=human_labels,
+        calibration_accounts=combined_accounts if extra_accounts else None,
+        preserve_existing_age=preserve_existing_age,
+    )
+
+    campaigns = NetworkProfiler().detect_campaigns(
+        accounts=combined_accounts,
+        posts=posts,
+        historical_activity=historical_activity,
+    )
+    return campaigns, anomalies_by_acc, al_result
+
+
 def run_analyze_files(
     json_files: Sequence[Path],
     platform_filter: str | None = None,
 ) -> dict[str, Any]:
     """Run NLP (incl. narrative clusters), behavior/entropy/co-activity, ML calibration, NetworkX & Neon upsert."""
-    # Lazy import heavy ML modules only when analysis actually runs
-    from analyzers import (
-        BehaviorFeatureExtractor,
-        NetworkProfiler,
-        NLPFeatureExtractor,
-    )
+    from analyzers import NLPFeatureExtractor
 
     console = make_safe_console(width=130)
     if not json_files:
@@ -343,7 +408,6 @@ def run_analyze_files(
         return {"accounts": 0, "posts": 0, "campaigns": 0}
 
     with DatabaseClient() as db:
-        # Fetch longitudinal history & human analyst labels from Neon for cross-target & Active-Learning calibration
         historical_activity = db.list_post_activity_summary(platform=platform_filter)
         human_labels = db.list_account_labels()
         neon_accounts_map: dict[str, dict[str, Any]] = (
@@ -355,66 +419,29 @@ def run_analyze_files(
         console.print(
             "[bold cyan]2/5[/bold cyan] Berechne lokale NLP-Embeddings (MiniLM), DBSCAN- & Narrativ-Cluster..."
         )
-        nlp_extractor = NLPFeatureExtractor()
-        nlp_by_post = nlp_extractor.analyze_posts(posts)
+        nlp_by_post = NLPFeatureExtractor().analyze_posts(posts)
         for post in posts:
-            pid = str(post["post_id"])
-            metrics = nlp_by_post.get(pid) or {}
+            metrics = nlp_by_post.get(str(post["post_id"])) or {}
             post["cluster_id"] = metrics.get("cluster_id")
             post["nlp_metrics"] = metrics
 
-        console.print("[bold cyan]3/5[/bold cyan] Berechne Verhalten, Entropie/Schlafphasen & Ko-Aktivität...")
-        behavior_extractor = BehaviorFeatureExtractor()
-        account_behavior, post_behavior = behavior_extractor.analyze_dataset(
+        campaigns, _anomalies, _al = _run_behavior_scoring_and_campaigns(
             accounts=accounts,
             posts=posts,
             nlp_by_post=nlp_by_post,
-            reference_time=ref_time,
-            historical_activity=historical_activity,
-        )
-        for post in posts:
-            pid = str(post["post_id"])
-            post["behavior_metrics"] = post_behavior.get(pid) or {}
-
-        console.print(
-            "[bold cyan]4/5[/bold cyan] Berechne Bot-Scores, IsolationForest-Anomalien, Active-Learning & Kampagnen..."
-        )
-        posts_by_account: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for post in posts:
-            posts_by_account[str(post["account_id"])].append(post)
-
-        # Combine current batch with stored Neon accounts so human labels across all scans train the calibrator
-        combined_for_al: dict[str, Mapping[str, Any]] = {**neon_accounts_map, **accounts}
-        _score_and_calibrate_accounts(
-            accounts=accounts,
-            posts_by_account=posts_by_account,
-            account_behavior=account_behavior,
+            ref_time=ref_time,
             human_labels=human_labels,
-            calibration_accounts=combined_for_al,
-            preserve_existing_age=False,
-        )
-
-        # Include Neon accounts in cross-target campaign profiling when historical activity links them
-        campaign_accounts: dict[str, Mapping[str, Any]] = {**neon_accounts_map, **accounts}
-        profiler = NetworkProfiler()
-        campaigns = profiler.detect_campaigns(
-            accounts=campaign_accounts,
-            posts=posts,
             historical_activity=historical_activity,
+            extra_accounts=neon_accounts_map,
+            preserve_existing_age=False,
+            on_behavior_start=lambda: console.print(
+                "[bold cyan]3/5[/bold cyan] Berechne Verhalten, Entropie/Schlafphasen & Ko-Aktivität..."
+            ),
+            on_scoring_start=lambda: console.print(
+                "[bold cyan]4/5[/bold cyan] Berechne Bot-Scores, IsolationForest-Anomalien, Active-Learning & Kampagnen..."
+            ),
         )
-        from analyzers.network_profiler import cross_target_context
-
-        targets_by_platform: dict[str, set[str]] = {}
-        for p in posts:
-            plat = str(p.get("platform") or "")
-            ctx = str(p.get("target_context") or "")
-            if plat and ctx:
-                targets_by_platform.setdefault(plat, set()).add(ctx)
-        ct_contexts = [
-            cross_target_context(plat, t_ctxs)
-            for plat, t_ctxs in sorted(targets_by_platform.items())
-        ]
-        contexts_to_replace = list(dict.fromkeys([*target_contexts, *ct_contexts]))
+        contexts_to_replace = list(dict.fromkeys([*target_contexts, *_collect_cross_target_contexts(posts)]))
 
         console.print("[bold cyan]5/5[/bold cyan] Speichere Ergebnisse per Batch-Upsert in Neon PostgreSQL...")
         db.upsert_accounts(list(accounts.values()))
@@ -443,9 +470,6 @@ def run_recalibrate(platform_filter: str | None = None) -> dict[str, Any]:
 
     Does NOT load PyTorch/MiniLM — reuses persisted ``posts.nlp_metrics`` so recalibration finishes in seconds.
     """
-    from analyzers.behavior_features import BehaviorFeatureExtractor
-    from analyzers.network_profiler import NetworkProfiler
-
     console = make_safe_console(width=120)
     console.print("[bold cyan]1/4[/bold cyan] Lade Bestand (Accounts, Posts & Analyst-Labels) aus Neon...")
     with DatabaseClient() as db:
@@ -463,53 +487,31 @@ def run_recalibrate(platform_filter: str | None = None) -> dict[str, Any]:
             str(p["post_id"]): dict(p.get("nlp_metrics") or {}) for p in posts
         }
 
-        # Derive reference time from latest post timestamp
-        ts_list = [parse_iso_datetime(str(p["published_at"])) for p in posts if p.get("published_at")]
-        ts_valid = [t for t in ts_list if t is not None]
+        ts_valid = [
+            dt
+            for p in posts
+            if p.get("published_at") and (dt := parse_iso_datetime(str(p["published_at"]))) is not None
+        ]
         ref_time = max(ts_valid) if ts_valid else datetime.now(timezone.utc)
 
-        console.print(
-            f"[bold cyan]2/4[/bold cyan] Berechne Entropie, 24h-Schlafphasen & Ko-Aktivität über "
-            f"{len(accounts)} Accounts / {len(posts)} Posts..."
-        )
-        behavior_extractor = BehaviorFeatureExtractor()
-        account_behavior, post_behavior = behavior_extractor.analyze_dataset(
+        campaigns, anomalies_by_acc, al_result = _run_behavior_scoring_and_campaigns(
             accounts=accounts,
             posts=posts,
             nlp_by_post=nlp_by_post,
-            reference_time=ref_time,
-        )
-        for post in posts:
-            post["behavior_metrics"] = post_behavior.get(str(post["post_id"])) or {}
-
-        posts_by_account: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for post in posts:
-            posts_by_account[str(post["account_id"])].append(post)
-
-        console.print(
-            "[bold cyan]3/4[/bold cyan] Starte IsolationForest-Anomalie-Scan & Active-Learning-Kalibrierung..."
-        )
-        anomalies_by_acc, al_result = _score_and_calibrate_accounts(
-            accounts=accounts,
-            posts_by_account=posts_by_account,
-            account_behavior=account_behavior,
+            ref_time=ref_time,
             human_labels=human_labels,
             preserve_existing_age=True,
+            on_behavior_start=lambda: console.print(
+                f"[bold cyan]2/4[/bold cyan] Berechne Entropie, 24h-Schlafphasen & Ko-Aktivität über "
+                f"{len(accounts)} Accounts / {len(posts)} Posts..."
+            ),
+            on_scoring_start=lambda: console.print(
+                "[bold cyan]3/4[/bold cyan] Starte IsolationForest-Anomalie-Scan & Active-Learning-Kalibrierung..."
+            ),
         )
-
-        profiler = NetworkProfiler()
-        campaigns = profiler.detect_campaigns(accounts=accounts, posts=posts)
-        from analyzers.network_profiler import cross_target_context
-
-        targets_by_plat: dict[str, set[str]] = {}
-        for p in posts:
-            plat = str(p.get("platform") or "")
-            ctx = str(p.get("target_context") or "")
-            if plat and ctx:
-                targets_by_plat.setdefault(plat, set()).add(ctx)
         all_contexts = sorted(
             {str(p["target_context"]) for p in posts if p.get("target_context")}
-            | {cross_target_context(plat, t_ctxs) for plat, t_ctxs in targets_by_plat.items()}
+            | set(_collect_cross_target_contexts(posts))
             | {f"cross_target:{a['platform']}" for a in accounts.values()}
         )
 
