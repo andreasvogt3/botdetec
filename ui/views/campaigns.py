@@ -8,7 +8,9 @@ from typing import Any
 
 import streamlit as st
 
+from core.constants import METHODOLOGY_DISCLAIMER
 from core.text import strip_trailing_video_id
+from ui.access import format_public_handle, is_privacy_mode
 from ui.dashboard_data import format_campaign_label, format_dt_short
 from ui.network_graph import build_campaign_network_figure
 from ui.sidebar import DashboardData, ScopedData, open_account_dossier
@@ -25,7 +27,7 @@ def _render_campaign_summary_card(
     selected_camp: Mapping[str, Any],
     data: DashboardData,
 ) -> tuple[str, Mapping[str, Any]]:
-    """Render the left-column campaign KPI card and Patient Zero dossier button."""
+    """Render the left-column campaign KPI card and earliest-account dossier button."""
     pz_id = str(selected_camp.get("patient_zero_account_id") or "")
     pz_acc = data.accounts_by_id.get(pz_id) or {}
     coord_sig = selected_camp.get("coordination_signals") or {}
@@ -34,6 +36,12 @@ def _render_campaign_summary_card(
     camp_plat = str(selected_camp.get("platform") or "")
     avg_camp_score = float(selected_camp.get("avg_bot_score") or 0.0)
     density_val = float(coord_sig.get("graph_density") or 0.0)
+    pz_display = format_public_handle(
+        pz_id,
+        pz_acc.get("handle"),
+        str(pz_acc.get("platform") or camp_plat),
+        privacy_mode=is_privacy_mode(),
+    )
 
     if ctx.startswith("cross_target:"):
         shared_t_list = coord_sig.get("shared_targets") or []
@@ -48,9 +56,9 @@ def _render_campaign_summary_card(
             <div style="font-size:1.05rem; font-weight:700; color:#F8FAFC; margin:0.22rem 0 0.65rem 0;">
                 {html.escape(str(selected_camp.get('campaign_type') or '-'))}
             </div>
-            <div class="bd-kpi-label">Patient Zero (Frühester Account)</div>
+            <div class="bd-kpi-label">Frühester Account im Cluster</div>
             <div class="mono" style="font-size:0.96rem; font-weight:600; color:#FACC15; margin:0.18rem 0 0.65rem 0;">
-                ★ {html.escape(str(pz_acc.get('handle') or pz_id))}
+                ★ {html.escape(pz_display)}
             </div>
             <div class="bd-mini-grid">
                 <div class="bd-mini-cell">
@@ -79,7 +87,7 @@ def _render_campaign_summary_card(
     )
 
     if pz_id in data.accounts_by_id and st.button(
-        "Patient Zero im Dossier öffnen →", type="primary", width="stretch"
+        "Frühesten Account im Dossier öffnen →", type="primary", width="stretch"
     ):
         open_account_dossier(pz_id)
 
@@ -145,6 +153,7 @@ def _render_campaign_graph_panel(
         campaign_posts=camp_posts,
         edge_filter=edge_filter_choice,
         graph_title=readable_graph_title,
+        privacy_mode=is_privacy_mode(),
     )
     st.plotly_chart(fig_net, width="stretch", config=PLOTLY_CONFIG)
     return edge_counts
@@ -195,9 +204,10 @@ def render_campaigns_workspace(data: DashboardData, scoped: ScopedData) -> None:
     """Render Workspace 4: Coordinated Campaigns & Network Graph."""
     render_header_bar(
         title="Kampagnen & Netzwerk",
-        subtitle="Koordinierte Bot-Cluster aus NetworkX inkl. Patient-Zero-Bestimmung und interaktivem Beziehungsgraphen.",
+        subtitle="Auffällige Koordinations-Cluster aus NetworkX inkl. zeitlicher Einordnung und interaktivem Beziehungsgraphen.",
         context_pills=scoped.active_pills,
     )
+    st.caption(METHODOLOGY_DISCLAIMER)
 
     if not scoped.campaigns:
         render_empty_state(

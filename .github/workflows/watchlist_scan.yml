@@ -55,3 +55,6 @@ jobs:
             FLAGS=""
           fi
           python3 main.py scan-watchlist --exclude-platform x $FLAGS
+
+      - name: Purge expired data (30-day TTL)
+        run: python3 main.py purge --days 30

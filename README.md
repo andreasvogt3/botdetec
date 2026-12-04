@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>🌐 Live-Dashboard:</strong> <a href="https://botdetec.streamlit.app/"><strong>https://botdetec.streamlit.app/</strong></a><br />
-  <sub>Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
+  <sub>Version <code>v0.0.2-alpha</code> · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
 </p>
 
 ---
@@ -250,7 +250,7 @@ In der linken **Sidebar** findest du die Navigation, eine eingeklappte Live-Übe
 
 ### 1. Lagebild & Weltkarte
 - **Executive KPIs:** Analysierte Accounts, Hochverdächtige (`>= 70`), erkannte Kampagnen und Ø Bot-Score.
-- **Weltkarte (Herkunftsländer):** Interaktive Choropleth-Karte auf Basis öffentlicher YouTube-Kanal-Länder und X-Profil-Standorte (Reddit stellt kein öffentliches Länderfeld bereit) — umschaltbar nach Account-Fokus (`Auffällig & Bots >= 40`, `Hochverdächtig >= 70`, `Alle Accounts >= 0`), Farb-Metrik (`Accounts`, `Verdächtig >= 40`, `Ø Bot-Score`, `Bot-Anteil %`) und Region (`Weltweit`, `Europa`, `Nordamerika`, `Asien`) inkl. Top-Länder-Ranking und **CSV-Export**.
+- **Weltkarte (Herkunftsländer):** Interaktive Choropleth-Karte auf Basis öffentlicher YouTube-Kanal-Länder und X-Profil-Standorte (Reddit stellt kein öffentliches Länderfeld bereit) — umschaltbar nach Account-Fokus (`Alle Accounts >= 0`, `Auffällig & Bots >= 40`, `Hochverdächtig >= 70`), Farb-Metrik (`Accounts`, `Verdächtig >= 40`, `Ø Bot-Score`, `Bot-Anteil %`) und Region (`Weltweit`, `Europa`, `Nordamerika`, `Asien`) inkl. Top-Länder-Ranking und **CSV-Export**.
 - **Risiko- & Typ-Verteilung** (mit Option zum Ausblenden von Score 0 und logarithmischer Y-Achse) sowie **Top-5 Handlungsbedarf** mit 1-Klick-Sprung ins Account-Dossier.
 
 ### 2. Vergleich (Benchmark)

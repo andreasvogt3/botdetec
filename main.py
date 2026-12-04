@@ -17,6 +17,9 @@ from core.text import (
     clean_hashtag as _clean_hashtag,
 )
 from core.text import (
+    redact_api_key as _redact_secrets,
+)
+from core.text import (
     safe_filename_tag as _safe_filename_tag,
 )
 from database import DatabaseClient
@@ -162,70 +165,110 @@ def run_fetch_reddit(
     return output_path
 
 
+def _count_and_track_new_ids(
+    items: Sequence[Mapping[str, Any]],
+    id_key: str,
+    known_post_ids: set[str] | None,
+) -> int:
+    """Count unseen item IDs and register them into ``known_post_ids`` when provided."""
+    known = known_post_ids if known_post_ids is not None else set()
+    new_ids = [str(row.get(id_key) or "") for row in items if row.get(id_key)]
+    new_count = sum(1 for item_id in new_ids if item_id not in known)
+    if known_post_ids is not None:
+        known_post_ids.update(new_ids)
+    return new_count
+
+
+def _scan_youtube_watchlist_item(
+    target: str,
+    config: Mapping[str, Any],
+    max_items: int,
+    min_new_posts: int,
+    known_post_ids: set[str] | None,
+) -> str:
+    from collectors.youtube_collector import fetch_youtube_channel_comments
+
+    summary = fetch_youtube_channel_comments(
+        channel_target=target,
+        max_videos=int(config.get("max_videos", 3)),
+        max_comments_per_video=max_items,
+        run_analysis=True,
+        exclude_shorts=bool(config.get("exclude_shorts", False)),
+        min_new_comments=min_new_posts,
+        known_comment_ids=known_post_ids,
+    )
+    if known_post_ids is not None:
+        known_post_ids.update(summary.get("new_comment_ids") or ())
+    return (
+        f"{len(summary['fetched_files'])} Video(s), "
+        f"{summary['total_comments']} Kommentare ({summary.get('new_comments', 0)} neu)"
+    )
+
+
+def _scan_x_watchlist_item(
+    target: str,
+    _config: Mapping[str, Any],
+    max_items: int,
+    _min_new_posts: int,
+    known_post_ids: set[str] | None,
+) -> str:
+    from collectors.x_collector import fetch_x_hashtag_data
+
+    clean_tag = _clean_hashtag(target)
+    payload = fetch_x_hashtag_data(hashtag=clean_tag, max_tweets=max_items)
+    raw_file = RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
+    run_analyze_files([raw_file])
+    tweets = payload.get("tweets", [])
+    new_count = _count_and_track_new_ids(tweets, "tweet_id", known_post_ids)
+    return f"{len(tweets)} Tweets ({new_count} neu, {payload.get('source')})"
+
+
+def _scan_reddit_watchlist_item(
+    target: str,
+    config: Mapping[str, Any],
+    max_items: int,
+    min_new_posts: int,
+    known_post_ids: set[str] | None,
+) -> str:
+    from collectors.reddit_collector import fetch_reddit_data
+
+    payload, raw_file = fetch_reddit_data(
+        target=target,
+        max_comments=max_items,
+        max_posts=int(config.get("max_posts", 3)),
+        known_comment_ids=known_post_ids,
+        min_new_comments=min_new_posts,
+    )
+    run_analyze_files([raw_file])
+    comments = payload.get("comments", [])
+    new_count = _count_and_track_new_ids(comments, "comment_id", known_post_ids)
+    return f"{len(comments)} Kommentare ({new_count} neu, {payload.get('source')})"
+
+
+_WATCHLIST_SCANNERS: dict[
+    str,
+    Callable[[str, Mapping[str, Any], int, int, set[str] | None], str],
+] = {
+    "youtube": _scan_youtube_watchlist_item,
+    "x": _scan_x_watchlist_item,
+    "reddit": _scan_reddit_watchlist_item,
+}
+
+
 def _scan_single_watchlist_item(
     item: Mapping[str, Any],
     known_post_ids: set[str] | None = None,
 ) -> str:
     """Fetch and analyze one watchlist target; return a compact Rich status detail string."""
     platform = str(item["platform"])
+    scanner = _WATCHLIST_SCANNERS.get(platform)
+    if scanner is None:
+        raise ValueError(f"Unsupported platform: {platform}")
     target = str(item["target_value"])
     config = item.get("config") or {}
     max_items = int(config.get("max_items", 100))
     min_new_posts = int(config.get("min_new_posts", max(50, max_items // 2)))
-
-    if platform == "youtube":
-        from collectors.youtube_collector import fetch_youtube_channel_comments
-
-        summary = fetch_youtube_channel_comments(
-            channel_target=target,
-            max_videos=int(config.get("max_videos", 3)),
-            max_comments_per_video=max_items,
-            run_analysis=True,
-            exclude_shorts=bool(config.get("exclude_shorts", False)),
-            min_new_comments=min_new_posts,
-            known_comment_ids=known_post_ids,
-        )
-        if known_post_ids is not None:
-            known_post_ids.update(summary.get("new_comment_ids") or ())
-        return (
-            f"{len(summary['fetched_files'])} Video(s), "
-            f"{summary['total_comments']} Kommentare ({summary.get('new_comments', 0)} neu)"
-        )
-    if platform == "x":
-        from collectors.x_collector import fetch_x_hashtag_data
-
-        clean_tag = _clean_hashtag(target)
-        payload = fetch_x_hashtag_data(hashtag=clean_tag, max_tweets=max_items)
-        raw_file = RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
-        run_analyze_files([raw_file])
-        tweets = payload.get("tweets", [])
-        new_count = sum(
-            1 for t in tweets if str(t.get("tweet_id") or "") not in (known_post_ids or set())
-        )
-        if known_post_ids is not None:
-            known_post_ids.update(str(t.get("tweet_id") or "") for t in tweets if t.get("tweet_id"))
-        return f"{len(tweets)} Tweets ({new_count} neu, {payload.get('source')})"
-    if platform == "reddit":
-        from collectors.reddit_collector import fetch_reddit_data
-
-        payload, raw_file = fetch_reddit_data(
-            target=target,
-            max_comments=max_items,
-            max_posts=int(config.get("max_posts", 3)),
-            known_comment_ids=known_post_ids,
-            min_new_comments=min_new_posts,
-        )
-        run_analyze_files([raw_file])
-        comments = payload.get("comments", [])
-        new_count = sum(
-            1 for c in comments if str(c.get("comment_id") or "") not in (known_post_ids or set())
-        )
-        if known_post_ids is not None:
-            known_post_ids.update(
-                str(c.get("comment_id") or "") for c in comments if c.get("comment_id")
-            )
-        return f"{len(comments)} Kommentare ({new_count} neu, {payload.get('source')})"
-    raise ValueError(f"Unsupported platform: {platform}")
+    return scanner(target, config, max_items, min_new_posts, known_post_ids)
 
 
 def _is_watchlist_item_due(item: Mapping[str, Any], slack_minutes: int = 45) -> bool:
@@ -259,13 +302,6 @@ def _deduplicate_watchlist_batch(items: list[dict[str, Any]]) -> list[dict[str, 
         normalized_item["target_value"] = canonical
         deduped.append(normalized_item)
     return deduped
-
-
-def _redact_secrets(text: str) -> str:
-    """Mask query-string API keys (``key=...``) before printing error details."""
-    import re
-
-    return re.sub(r"(key=)[^&\s\"'>]+", r"\1***REDACTED***", text, flags=re.IGNORECASE)
 
 
 def run_scan_watchlist(
@@ -383,6 +419,20 @@ def run_clear_db(
                 f"accounts={deleted['accounts']}, watchlist={deleted['watchlist']}, "
                 f"raw_files={deleted['raw_files']}."
             )
+
+
+def run_purge(days: int = 30, dry_run: bool = False) -> None:
+    """Purge posts, stale campaigns, and orphaned accounts older than ``days`` from Neon."""
+    console = _make_safe_console(width=120)
+    with DatabaseClient() as db:
+        stats = db.purge_expired_data(retention_days=days, dry_run=dry_run)
+
+    mode_label = "[bold yellow]DRY-RUN (nichts gelöscht)[/bold yellow]" if dry_run else "[bold green]TTL-Bereinigung abgeschlossen[/bold green]"
+    console.print(
+        f"{mode_label} (Frist: > {stats['retention_days']} Tage): "
+        f"posts={stats['posts']}, campaigns={stats['campaigns']}, "
+        f"verwaiste accounts={stats['accounts']}."
+    )
 
 
 def run_collect(platform: str, target: str) -> None:
@@ -634,6 +684,22 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         help="Optional platform filter for recalibration.",
     )
 
+    purge_parser = subparsers.add_parser(
+        "purge",
+        help="Purge posts, stale campaigns, and orphaned accounts older than --days (TTL data minimization).",
+    )
+    purge_parser.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="Retention period in days (default: 30).",
+    )
+    purge_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report how many rows would be purged without deleting anything.",
+    )
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
@@ -710,6 +776,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], Any]] = {
         due_only=a.due_only,
     ),
     "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform),
+    "purge": lambda a: run_purge(days=a.days, dry_run=a.dry_run),
     "clear-db": lambda a: run_clear_db(
         confirmed=a.yes,
         include_watchlist=a.include_watchlist,

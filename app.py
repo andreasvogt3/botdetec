@@ -11,7 +11,7 @@ from typing import Any
 
 import streamlit as st
 
-from core.constants import BOT_TYPE_BENIGN
+from core.constants import BOT_TYPE_BENIGN, normalize_bot_type
 from core.text import parse_iso_datetime as _parse_dt
 from database import DatabaseClient
 from ui.access import render_admin_unlock
@@ -196,6 +196,15 @@ def _load_dashboard_data() -> DashboardData | None:
             "Prüfe `DATABASE_URL` in `.env`."
         )
         return None
+
+    all_accounts = [
+        {**a, "bot_type": normalize_bot_type(a.get("bot_type"))}
+        for a in all_accounts
+    ]
+    all_campaigns = [
+        {**c, "campaign_type": normalize_bot_type(c.get("campaign_type"))}
+        for c in all_campaigns
+    ]
 
     accounts_by_id: dict[str, dict[str, Any]] = {str(a["account_id"]): a for a in all_accounts}
     posts_by_account_all: dict[str, list[dict[str, Any]]] = defaultdict(list)

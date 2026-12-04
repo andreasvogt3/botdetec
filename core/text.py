@@ -8,6 +8,12 @@ from typing import Any
 
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 _TRAILING_YT_ID_RE = re.compile(r"\s*\([A-Za-z0-9_-]{11}\)\s*$")
+_API_KEY_RE = re.compile(r"(key=)[^&\s\"'>]+", re.IGNORECASE)
+
+
+def redact_api_key(text: Any) -> str:
+    """Mask ``key=...`` query parameters in API error/log strings."""
+    return _API_KEY_RE.sub(r"\1***REDACTED***", str(text))
 
 
 def parse_iso_datetime(value: Any) -> datetime | None:

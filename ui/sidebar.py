@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, PLATFORM_SHORT_TAGS, RISK_CRITICAL_THRESHOLD
+from ui.access import is_privacy_mode
 from ui.dashboard_data import (
     ALL_VIEWS,
     FILTER_ALL_CONTEXTS,
@@ -292,21 +293,57 @@ def _campaign_matches_scope(
     )
 
 
+def _post_matches_filters(post: Mapping[str, Any], filters: FilterState) -> bool:
+    """Return True if a post satisfies the active platform, YouTube channel, and context filters."""
+    if filters.platform_choice != FILTER_ALL_PLATFORMS and post.get("platform") != filters.platform_choice:
+        return False
+    if (
+        filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS
+        and extract_yt_channel_label(post) != filters.selected_yt_channel
+    ):
+        return False
+    return (
+        filters.selected_context == FILTER_ALL_CONTEXTS
+        or str(post.get("target_context")) == filters.selected_context
+    )
+
+
+def _account_matches_filters(
+    acc: Mapping[str, Any],
+    filters: FilterState,
+    *,
+    context_filter_active: bool,
+    eligible_aids: set[str],
+) -> bool:
+    """Return True if an account satisfies platform, context, score, and bot-type filters."""
+    if filters.platform_choice != FILTER_ALL_PLATFORMS and acc.get("platform") != filters.platform_choice:
+        return False
+    if context_filter_active and str(acc["account_id"]) not in eligible_aids:
+        return False
+    if float(acc.get("bot_score") or 0.0) < float(filters.min_score):
+        return False
+    if filters.selected_bot_types:
+        return str(acc.get("bot_type") or BOT_TYPE_BENIGN) in filters.selected_bot_types
+    return True
+
+
+def _build_active_pills(filters: FilterState, context_labels: Mapping[str, str]) -> list[str]:
+    """Format active sidebar filters as compact status pill labels."""
+    pills: list[str] = [f"Plattform: {filters.platform_choice}"]
+    if filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS:
+        pills.append(f"Kanal: {filters.selected_yt_channel}")
+    if filters.selected_context != FILTER_ALL_CONTEXTS:
+        pills.append(context_labels.get(filters.selected_context, filters.selected_context))
+    if filters.min_score > 0:
+        pills.append(f"Score >= {filters.min_score}")
+    if filters.selected_bot_types:
+        pills.append(f"Typen: {len(filters.selected_bot_types)}")
+    return pills
+
+
 def apply_global_filters(data: DashboardData, filters: FilterState) -> ScopedData:
     """Filter accounts, posts, and campaigns according to the active sidebar filter state."""
-    filtered_posts = [
-        p
-        for p in data.posts
-        if (filters.platform_choice == FILTER_ALL_PLATFORMS or p.get("platform") == filters.platform_choice)
-        and (
-            filters.selected_yt_channel == FILTER_ALL_YT_CHANNELS
-            or extract_yt_channel_label(p) == filters.selected_yt_channel
-        )
-        and (
-            filters.selected_context == FILTER_ALL_CONTEXTS
-            or str(p.get("target_context")) == filters.selected_context
-        )
-    ]
+    filtered_posts = [p for p in data.posts if _post_matches_filters(p, filters)]
 
     posts_by_account_filtered: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for post in filtered_posts:
@@ -321,40 +358,28 @@ def apply_global_filters(data: DashboardData, filters: FilterState) -> ScopedDat
     filtered_accounts = [
         acc
         for acc in data.accounts
-        if (filters.platform_choice == FILTER_ALL_PLATFORMS or acc.get("platform") == filters.platform_choice)
-        and (not context_filter_active or str(acc["account_id"]) in eligible_aids)
-        and float(acc.get("bot_score") or 0.0) >= float(filters.min_score)
-        and (
-            not filters.selected_bot_types
-            or str(acc.get("bot_type") or BOT_TYPE_BENIGN) in filters.selected_bot_types
+        if _account_matches_filters(
+            acc,
+            filters,
+            context_filter_active=context_filter_active,
+            eligible_aids=eligible_aids,
         )
     ]
     filtered_account_ids = {str(a["account_id"]) for a in filtered_accounts}
     filtered_posts_by_selected_accounts = [
         p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids
     ]
-
     filtered_campaigns = [
         camp
         for camp in data.campaigns
         if _campaign_matches_scope(camp, filters, data.channel_to_contexts)
     ]
-
     filtered_df = build_accounts_dataframe(
         filtered_accounts,
         posts_by_account=posts_by_account_filtered if context_filter_active else data.posts_by_account_all,
         context_labels=data.context_labels,
+        privacy_mode=is_privacy_mode(),
     )
-
-    active_pills: list[str] = [f"Plattform: {filters.platform_choice}"]
-    if filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS:
-        active_pills.append(f"Kanal: {filters.selected_yt_channel}")
-    if filters.selected_context != FILTER_ALL_CONTEXTS:
-        active_pills.append(data.context_labels.get(filters.selected_context, filters.selected_context))
-    if filters.min_score > 0:
-        active_pills.append(f"Score >= {filters.min_score}")
-    if filters.selected_bot_types:
-        active_pills.append(f"Typen: {len(filters.selected_bot_types)}")
 
     return ScopedData(
         accounts=filtered_accounts,
@@ -362,6 +387,6 @@ def apply_global_filters(data: DashboardData, filters: FilterState) -> ScopedDat
         posts_by_selected_accounts=filtered_posts_by_selected_accounts,
         campaigns=filtered_campaigns,
         accounts_df=filtered_df,
-        active_pills=active_pills,
+        active_pills=_build_active_pills(filters, data.context_labels),
         timestamp_tag=datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S"),
     )
