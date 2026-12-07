@@ -9,8 +9,8 @@ import streamlit as st
 
 from collectors.reddit_source import parse_reddit_target
 from collectors.youtube_source import parse_youtube_target
-from database import DatabaseClient
 from ui.access import is_write_locked, render_locked_notice
+from ui.cache import clear_all_dashboard_caches, clear_watchlist_cache, get_db_client
 from ui.dashboard_data import (
     ACTIVE_LEARNING_MIN_PER_CLASS,
     clean_watchlist_display,
@@ -121,19 +121,19 @@ def _render_youtube_scan_card() -> None:
                         if resolved_cache and st.session_state.get("yt_resolved_target") == raw_yt
                         else clean_lbl
                     )
-                    with DatabaseClient() as db:
-                        db.add_watchlist_item(
-                            platform="youtube",
-                            target_value=raw_yt,
-                            display_label=display_label or clean_lbl,
-                            config={
-                                "max_videos": yt_max_videos,
-                                "max_items": yt_max_comments,
-                                "exclude_shorts": yt_exclude_shorts,
-                            },
-                            is_active=True,
-                        )
-                    st.cache_data.clear()
+                    db = get_db_client()
+                    db.add_watchlist_item(
+                        platform="youtube",
+                        target_value=raw_yt,
+                        display_label=display_label or clean_lbl,
+                        config={
+                            "max_videos": yt_max_videos,
+                            "max_items": yt_max_comments,
+                            "exclude_shorts": yt_exclude_shorts,
+                        },
+                        is_active=True,
+                    )
+                    clear_watchlist_cache()
                     st.success(f"YouTube-Ziel `{clean_lbl}` wurde zur Watchlist hinzugefügt.")
                     st.rerun()
                 except Exception as exc:
@@ -244,16 +244,16 @@ def _render_x_scan_card() -> None:
                 st.warning("Bitte gib mindestens einen Hashtag ein.")
             else:
                 try:
-                    with DatabaseClient() as db:
-                        for tag in tags:
-                            db.add_watchlist_item(
-                                platform="x",
-                                target_value=f"#{tag}",
-                                display_label=f"#{tag}",
-                                config={"max_items": x_max_tweets},
-                                is_active=True,
-                            )
-                    st.cache_data.clear()
+                    db = get_db_client()
+                    for tag in tags:
+                        db.add_watchlist_item(
+                            platform="x",
+                            target_value=f"#{tag}",
+                            display_label=f"#{tag}",
+                            config={"max_items": x_max_tweets},
+                            is_active=True,
+                        )
+                    clear_watchlist_cache()
                     st.success(f"{len(tags)} Hashtag(s) zur Watchlist hinzugefügt.")
                     st.rerun()
                 except Exception as exc:
@@ -326,18 +326,18 @@ def _render_reddit_scan_card() -> None:
                 st.warning("Bitte gib mindestens ein Subreddit oder eine Thread-URL ein.")
             else:
                 try:
-                    with DatabaseClient() as db:
-                        for tgt in targets:
-                            kind, val = parse_reddit_target(tgt)
-                            canon = f"r/{val}" if kind == "subreddit" else f"reddit_post:{val}"
-                            db.add_watchlist_item(
-                                platform="reddit",
-                                target_value=canon,
-                                display_label=canon,
-                                config={"max_items": rd_max_comments, "max_posts": rd_max_posts},
-                                is_active=True,
-                            )
-                    st.cache_data.clear()
+                    db = get_db_client()
+                    for tgt in targets:
+                        kind, val = parse_reddit_target(tgt)
+                        canon = f"r/{val}" if kind == "subreddit" else f"reddit_post:{val}"
+                        db.add_watchlist_item(
+                            platform="reddit",
+                            target_value=canon,
+                            display_label=canon,
+                            config={"max_items": rd_max_comments, "max_posts": rd_max_posts},
+                            is_active=True,
+                        )
+                    clear_watchlist_cache()
                     st.success(f"{len(targets)} Reddit-Ziel(e) zur Watchlist hinzugefügt.")
                     st.rerun()
                 except Exception as exc:
@@ -383,9 +383,8 @@ def _render_watchlist_row_actions(
                     exclude_shorts=bool(cfg.get("exclude_shorts", False)),
                 )
             if ok:
-                with DatabaseClient() as db:
-                    db.update_watchlist_last_scanned(item_id)
-                st.cache_data.clear()
+                get_db_client().update_watchlist_last_scanned(item_id)
+                clear_all_dashboard_caches()
                 st.success(f"`{clean_target_lbl}` erfolgreich gescannt.")
             else:
                 st.error(f"Scan für `{clean_target_lbl}` fehlgeschlagen.")
@@ -398,9 +397,8 @@ def _render_watchlist_row_actions(
             help=f"{clean_target_lbl} aus Watchlist löschen",
             width="stretch",
         ):
-            with DatabaseClient() as db:
-                db.delete_watchlist_item(item_id)
-            st.cache_data.clear()
+            get_db_client().delete_watchlist_item(item_id)
+            clear_watchlist_cache()
             st.rerun()
 
 
@@ -446,9 +444,8 @@ def _render_watchlist_row(item: dict[str, Any]) -> None:
             key=f"wl_toggle_sw_{item_id}",
         )
         if new_active != is_active:
-            with DatabaseClient() as db:
-                db.toggle_watchlist_item(item_id, is_active=new_active)
-            st.cache_data.clear()
+            get_db_client().toggle_watchlist_item(item_id, is_active=new_active)
+            clear_watchlist_cache()
             st.rerun()
     with actions_col:
         _render_watchlist_row_actions(
@@ -490,8 +487,7 @@ def _render_watchlist_section(data: DashboardData) -> None:
             )
 
         def _mark_scanned(item: dict[str, Any]) -> None:
-            with DatabaseClient() as db:
-                db.update_watchlist_last_scanned(int(item["id"]))
+            get_db_client().update_watchlist_last_scanned(int(item["id"]))
 
         run_batch_scan(
             active_items,
@@ -595,7 +591,7 @@ def _render_ml_calibration_section(data: DashboardData) -> None:
                     "Kalibriere Entropie, Ko-Aktivität, IsolationForest & Active Learning in Neon..."
                 ):
                     ok_rec, log_rec = run_cli(cli_args)
-                st.cache_data.clear()
+                clear_all_dashboard_caches()
                 if ok_rec:
                     st.success("Neon-Bestand erfolgreich neu kalibriert!")
                 else:
@@ -636,9 +632,8 @@ def _render_danger_zone(data: DashboardData) -> None:
                 disabled=not confirm_clear,
                 key="btn_clear_analysis_keep_wl",
             ):
-                with DatabaseClient() as db:
-                    res = db.clear_analysis_data(keep_watchlist=True, clear_raw_files=True)
-                st.cache_data.clear()
+                res = get_db_client().clear_analysis_data(keep_watchlist=True, clear_raw_files=True)
+                clear_all_dashboard_caches()
                 st.session_state.pop("yt_resolved_videos", None)
                 st.success(
                     f"Bereinigt: {res['accounts']} Accounts, {res['posts']} Posts, "
@@ -654,9 +649,8 @@ def _render_danger_zone(data: DashboardData) -> None:
                 disabled=not confirm_clear,
                 key="btn_clear_all_incl_wl",
             ):
-                with DatabaseClient() as db:
-                    res = db.clear_analysis_data(keep_watchlist=False, clear_raw_files=True)
-                st.cache_data.clear()
+                res = get_db_client().clear_analysis_data(keep_watchlist=False, clear_raw_files=True)
+                clear_all_dashboard_caches()
                 st.session_state.pop("yt_resolved_videos", None)
                 st.success(
                     f"Kompletter Reset: {res['accounts']} Accounts, {res['posts']} Posts, "
@@ -681,9 +675,8 @@ def _render_danger_zone(data: DashboardData) -> None:
                     disabled=not confirm_clear,
                     key="btn_delete_single_target",
                 ):
-                    with DatabaseClient() as db:
-                        res = db.delete_target_data(del_ctx, clear_raw_file=True)
-                    st.cache_data.clear()
+                    res = get_db_client().delete_target_data(del_ctx, clear_raw_file=True)
+                    clear_all_dashboard_caches()
                     st.success(
                         f"Ziel `{del_ctx}` entfernt ({res['posts']} Posts, {res['campaigns']} Kampagnen, "
                         f"{res['accounts']} verwaiste Accounts)."

@@ -15,6 +15,7 @@ from collectors.reddit_source import parse_reddit_target, resolve_reddit_source
 from collectors.x_source import resolve_x_source
 from collectors.youtube_source import parse_youtube_target
 from core.env import PROJECT_ROOT, RAW_DATA_DIR
+from ui.cache import clear_all_dashboard_caches
 from ui.dashboard_data import safe_filename_tag
 
 T = TypeVar("T")
@@ -198,7 +199,7 @@ def run_batch_scan(
                 on_success_fn(item)
         progress.progress(idx / total)
 
-    st.cache_data.clear()
+    clear_all_dashboard_caches()
     if success_cnt == total:
         st.success(all_ok_msg_fn(success_cnt, total))
     else:

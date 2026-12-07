@@ -604,7 +604,11 @@ def build_suspicious_posts_dataframe(
                 "YouTube-Kanal": ch_label or "-",
                 "Kontext": ctx_label,
                 "Link": "" if privacy_mode else (extract_post_url(post) or ""),
-                "Text": redact_post_text(post.get("text"), privacy_mode=privacy_mode),
+                "Text": redact_post_text(
+                    post.get("text"),
+                    privacy_mode=privacy_mode,
+                    text_len=post.get("_text_len"),
+                ),
                 "Verdachtsgrund": " + ".join(chips),
                 "_chips": chips,
                 "Veröffentlicht": format_dt_short(pub_dt, empty="-"),

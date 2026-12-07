@@ -7,6 +7,7 @@ normalize profile countries without loading dashboard libraries.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 # ISO 3166-1 alpha-2 -> (ISO 3166-1 alpha-3, German display name)
 ISO2_TO_COUNTRY: dict[str, tuple[str, str]] = {
@@ -382,11 +383,14 @@ for _iso2, (_, _de_name) in ISO2_TO_COUNTRY.items():
     LOCATION_KEYWORD_TO_ISO2.setdefault(_de_name.lower(), _iso2)
 
 _LOCATION_SPLIT_RE = re.compile(r"[,/|·\-]+")
-_LOCATION_KEYWORD_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(rf"\b{re.escape(kw)}\b"), code)
-    for kw, code in LOCATION_KEYWORD_TO_ISO2.items()
-    if len(kw) >= 4
-]
+_SORTED_LOCATION_KEYWORDS: list[str] = sorted(
+    (kw for kw in LOCATION_KEYWORD_TO_ISO2 if len(kw) >= 4),
+    key=len,
+    reverse=True,
+)
+_LOCATION_KEYWORD_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(kw) for kw in _SORTED_LOCATION_KEYWORDS) + r")\b"
+)
 
 
 def _lookup_country_token(token: str) -> str | None:
@@ -401,15 +405,10 @@ def _lookup_country_token(token: str) -> str | None:
     return LOCATION_KEYWORD_TO_ISO2.get(token.lower())
 
 
-def normalize_country_code(
-    raw_country: str | None = None,
-    location: str | None = None,
-) -> str | None:
-    """Normalize a raw ISO-2/ISO-3 code or free-text profile location into ISO 3166-1 alpha-2."""
-    for candidate in (raw_country, location):
-        if not candidate:
-            continue
-        cleaned = str(candidate).strip()
+@lru_cache(maxsize=4096)
+def _normalize_country_code_cached(raw_country: str, location: str) -> str | None:
+    """Memoized ISO-2 country normalization for raw country codes and free-text locations."""
+    for cleaned in (raw_country, location):
         if not cleaned:
             continue
 
@@ -424,10 +423,21 @@ def normalize_country_code(
             if matched:
                 return matched
 
-        # Substring word-boundary scan for multi-word places (e.g. "Living in New York City")
-        lower = cleaned.lower()
-        for pattern, code in _LOCATION_KEYWORD_PATTERNS:
-            if pattern.search(lower):
-                return code
+        # Single-pass word-boundary scan for multi-word places (e.g. "Living in New York City")
+        match = _LOCATION_KEYWORD_RE.search(cleaned.lower())
+        if match:
+            return LOCATION_KEYWORD_TO_ISO2.get(match.group(0))
 
     return None
+
+
+def normalize_country_code(
+    raw_country: str | None = None,
+    location: str | None = None,
+) -> str | None:
+    """Normalize a raw ISO-2/ISO-3 code or free-text profile location into ISO 3166-1 alpha-2."""
+    raw_str = str(raw_country).strip() if raw_country else ""
+    loc_str = str(location).strip() if location else ""
+    if not raw_str and not loc_str:
+        return None
+    return _normalize_country_code_cached(raw_str, loc_str)

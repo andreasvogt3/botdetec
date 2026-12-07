@@ -128,6 +128,7 @@ botdetec/
 │   └── maintenance_mixin.py          # 30-Tage-TTL-Purge, Reset, Analyst-Labels & Tabellen-Zähler
 ├── ui/
 │   ├── access.py                     # Read-Only-Modus, Public Privacy Mode & Admin-Unlock
+│   ├── cache.py                      # Gemeinsamer Neon-Pool, Zero-Copy-Snapshot- & Chart-Caching
 │   ├── theme.py                      # OSINT Dark-Slate Design-System, Plotly-Theme & HTML-Cards
 │   ├── styles.css                    # Ausgelagertes Dashboard-Stylesheet
 │   ├── geo.py                        # Länder-Aggregation & interaktive Plotly-Weltkarte
@@ -154,6 +155,7 @@ botdetec/
 │   ├── test_behavior_features.py     # Unit-Tests für Verhaltens-, Entropie- & Burst-Features
 │   ├── test_collectors_and_geo.py    # Unit-Tests für Collectoren, Paginierung, DB-Helfer & Geo-Codes
 │   ├── test_comparison.py            # Unit-Tests für plattformübergreifende Vergleichsebenen
+│   ├── test_dashboard_performance.py # Unit- & Streamlit-AppTest-Suite für Caching, Pooling & UI-Performance
 │   ├── test_main_and_app_helpers.py  # Unit-Tests für CLI-, Normalizer- & Dashboard-Helfer
 │   ├── test_network_profiler.py      # Unit-Tests für NetworkX-Kampagnenerkennung & Patient Zero
 │   ├── test_reddit_collector.py      # Unit-Tests für Reddit/Arctic-Shift-Parser & Pipeline

@@ -24,24 +24,37 @@ from core.constants import (
 from core.env import PROJECT_ROOT
 
 LOGO_PATH = PROJECT_ROOT / "assets" / "logo.png"
+LOGO_UI_PATH = PROJECT_ROOT / "assets" / "logo_ui.webp"
 BANNER_PATH = PROJECT_ROOT / "assets" / "logo_banner.png"
+BANNER_UI_PATH = PROJECT_ROOT / "assets" / "logo_banner_ui.webp"
 FAVICON_PATH = PROJECT_ROOT / "assets" / "favicon.png"
 STYLESHEET_PATH = Path(__file__).resolve().parent / "styles.css"
 
+_IMAGE_MIME_TYPES: dict[str, str] = {
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml",
+}
 
-@lru_cache(maxsize=6)
+
+@lru_cache(maxsize=8)
 def get_logo_data_uri(path: Path | None = None) -> str:
-    """Return a cached base64 PNG data URI for embedding the emblem crisply in HTML."""
-    target = Path(path) if path is not None else LOGO_PATH
+    """Return a cached base64 image data URI, preferring compact WebP UI assets."""
+    default_logo = LOGO_UI_PATH if LOGO_UI_PATH.exists() else LOGO_PATH
+    target = Path(path) if path is not None else default_logo
     if not target.exists() or not target.is_file():
         return ""
+    mime = _IMAGE_MIME_TYPES.get(target.suffix.lower(), "image/png")
     encoded = base64.b64encode(target.read_bytes()).decode("ascii")
-    return f"data:image/png;base64,{encoded}"
+    return f"data:{mime};base64,{encoded}"
 
 
 def get_banner_data_uri(path: Path | None = None) -> str:
-    """Return a cached base64 PNG data URI for the 16:9 world-map hero banner."""
-    target = Path(path) if path is not None else BANNER_PATH
+    """Return a cached base64 data URI for the 16:9 world-map hero banner."""
+    default_banner = BANNER_UI_PATH if BANNER_UI_PATH.exists() else BANNER_PATH
+    target = Path(path) if path is not None else default_banner
     return get_logo_data_uri(target)
 
 

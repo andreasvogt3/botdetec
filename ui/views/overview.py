@@ -2,21 +2,38 @@
 
 from __future__ import annotations
 
+import heapq
 import html
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
+from typing import Any
 
+import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
-from core.constants import METHODOLOGY_DISCLAIMER, RISK_CRITICAL_THRESHOLD, RISK_WARNING_THRESHOLD
+from core.constants import (
+    BOT_TYPE_BENIGN,
+    METHODOLOGY_DISCLAIMER,
+    RISK_CRITICAL_THRESHOLD,
+    RISK_WARNING_THRESHOLD,
+)
 from ui.access import format_public_handle, is_privacy_mode
+from ui.cache import (
+    CORE_CACHE_TTL_SECONDS,
+    get_country_stats_cached,
+    get_export_csv_cached,
+    get_world_map_figure_cached,
+    register_derived_cache,
+)
 from ui.dashboard_data import (
     VIEW_CAMPAIGNS,
     VIEW_SOURCES,
-    build_export_csv,
+    build_accounts_dataframe,
     format_campaign_label,
     sort_accounts_dataframe,
 )
-from ui.geo import build_country_stats_dataframe, build_world_map_figure
 from ui.sidebar import DashboardData, FilterState, ScopedData, open_account_dossier
 from ui.theme import (
     BOT_TYPE_COLORS,
@@ -48,10 +65,140 @@ _GEO_FOCUS_OPTIONS: list[str] = [
     "Hochverdächtig (>= 70)",
 ]
 
+_HIST_BIN_COUNT = 20
+_HIST_BIN_WIDTH = 100.0 / _HIST_BIN_COUNT
+_HIST_BIN_CENTERS: list[float] = [
+    (idx + 0.5) * _HIST_BIN_WIDTH for idx in range(_HIST_BIN_COUNT)
+]
+_HIST_BIN_LABELS: list[str] = [
+    f"{int(idx * _HIST_BIN_WIDTH)}–{int((idx + 1) * _HIST_BIN_WIDTH)}"
+    for idx in range(_HIST_BIN_COUNT)
+]
 
-def _render_world_map_section(filters: FilterState, scoped: ScopedData) -> None:
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=12, show_spinner=False)
+def _build_risk_charts_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    hide_zero_score: bool,
+    use_log_axis: bool,
+    _accounts: Sequence[Mapping[str, Any]],
+) -> tuple[go.Figure | None, go.Figure | None]:
+    """Build and cache bot-type bar chart and pre-binned 20-bin platform score histogram."""
+    del snapshot_version, scope_key
+    type_counter: Counter[str] = Counter()
+    hist_by_plat: dict[str, list[int]] = defaultdict(lambda: [0] * _HIST_BIN_COUNT)
+    total_matched = 0
+
+    for acc in _accounts:
+        score = float(acc.get("bot_score") or 0.0)
+        if hide_zero_score and score <= 0.0:
+            continue
+        total_matched += 1
+        type_counter[str(acc.get("bot_type") or BOT_TYPE_BENIGN)] += 1
+        plat = str(acc.get("platform") or "unknown")
+        bin_idx = min(_HIST_BIN_COUNT - 1, max(0, int(score / _HIST_BIN_WIDTH)))
+        hist_by_plat[plat][bin_idx] += 1
+
+    if total_matched == 0:
+        return None, None
+
+    type_counts = pd.DataFrame(
+        type_counter.most_common(),
+        columns=["Bot-Typ", "Anzahl"],
+    )
+    fig_types = px.bar(
+        type_counts,
+        y="Bot-Typ",
+        x="Anzahl",
+        color="Bot-Typ",
+        orientation="h",
+        color_discrete_map=BOT_TYPE_COLORS,
+        text="Anzahl",
+    )
+    apply_plotly_theme(fig_types, height=320, title="Verteilung der Bot-Typen")
+    fig_types.update_layout(
+        showlegend=False,
+        xaxis_title="Accounts (log)" if use_log_axis else "Accounts",
+        xaxis_type="log" if use_log_axis else "linear",
+        yaxis_title="",
+        yaxis={"categoryorder": "total ascending"},
+    )
+
+    fig_hist = go.Figure()
+    ordered_plats = [p for p in PLATFORM_COLORS if p in hist_by_plat] + [
+        p for p in sorted(hist_by_plat) if p not in PLATFORM_COLORS
+    ]
+    for plat in ordered_plats:
+        counts = hist_by_plat[plat]
+        fig_hist.add_trace(
+            go.Bar(
+                name=plat,
+                x=_HIST_BIN_CENTERS,
+                y=counts,
+                width=_HIST_BIN_WIDTH * 0.92,
+                marker_color=PLATFORM_COLORS.get(plat, PALETTE["primary"]),
+                customdata=_HIST_BIN_LABELS,
+                hovertemplate=(
+                    f"<b>{plat}</b><br>Score %{{customdata}}: <b>%{{y}}</b> Accounts<extra></extra>"
+                ),
+            )
+        )
+    fig_hist.add_vline(x=70, line_dash="dash", line_color=PALETTE["critical"], annotation_text="70")
+    fig_hist.add_vline(x=40, line_dash="dot", line_color=PALETTE["warning"], annotation_text="40")
+    apply_plotly_theme(fig_hist, height=320, title="Score-Verteilung nach Plattform")
+    fig_hist.update_layout(
+        barmode="stack",
+        bargap=0.05,
+        xaxis={"title": "Bot-Score", "range": [0, 100]},
+        yaxis_title="Accounts (log)" if use_log_axis else "Accounts",
+        yaxis_type="log" if use_log_axis else "linear",
+        legend_title="",
+    )
+    return fig_types, fig_hist
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def _build_top5_suspects_df_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    privacy_mode: bool,
+    _accounts: Sequence[Mapping[str, Any]],
+    _posts_by_account: Mapping[str, Sequence[Mapping[str, Any]]],
+    _context_labels: Mapping[str, str],
+) -> pd.DataFrame:
+    """Build only the Top-5 suspects DataFrame instead of flattening all accounts."""
+    del snapshot_version, scope_key
+    if not _accounts:
+        return build_accounts_dataframe([], {}, _context_labels, privacy_mode=privacy_mode)
+    top_candidates = heapq.nlargest(
+        50,
+        _accounts,
+        key=lambda a: float(a.get("bot_score") or 0.0),
+    )
+    cand_df = build_accounts_dataframe(
+        top_candidates,
+        posts_by_account=_posts_by_account,
+        context_labels=_context_labels,
+        privacy_mode=privacy_mode,
+    )
+    return sort_accounts_dataframe(cand_df, "Bot-Score (absteigend)").head(5)
+
+
+def _render_world_map_section(
+    data: DashboardData,
+    filters: FilterState,
+    scoped: ScopedData,
+) -> None:
     """Render the interactive Choropleth world map and country ranking table."""
-    all_country_df, geo_all_cov = build_country_stats_dataframe(scoped.accounts, min_score=0.0)
+    all_country_df, geo_all_cov = get_country_stats_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        0.0,
+        scoped.accounts,
+    )
 
     cov_pct = (
         geo_all_cov["with_country"] / geo_all_cov["total"] * 100.0
@@ -98,18 +245,23 @@ def _render_world_map_section(filters: FilterState, scoped: ScopedData) -> None:
     if focus_min_score == 0.0:
         country_df, active_cov = all_country_df, geo_all_cov
     else:
-        country_df, active_cov = build_country_stats_dataframe(
+        country_df, active_cov = get_country_stats_cached(
+            data.snapshot_version,
+            scoped.scope_key,
+            focus_min_score,
             scoped.accounts,
-            min_score=focus_min_score,
         )
 
     map_col, rank_col = st.columns([7.4, 4.6])
     with map_col:
-        fig_map = build_world_map_figure(
+        fig_map = get_world_map_figure_cached(
+            data.snapshot_version,
+            scoped.scope_key,
+            focus_min_score,
+            geo_metric,
+            _GEO_SCOPE_MAP[geo_region_label],
+            430,
             country_df,
-            metric=geo_metric,
-            scope=_GEO_SCOPE_MAP[geo_region_label],
-            height=430,
         )
         st.plotly_chart(fig_map, width="stretch", config=PLOTLY_CONFIG)
 
@@ -159,17 +311,21 @@ def _render_world_map_section(filters: FilterState, scoped: ScopedData) -> None:
             )
         )
         st.dataframe(styled_countries, width="stretch", height=275, hide_index=True)
+        country_csv = get_export_csv_cached(
+            ("ov_countries", data.snapshot_version, scoped.scope_key, focus_min_score),
+            country_df,
+        )
         st.download_button(
             label=f"Länder-Report als CSV ({len(country_df)} Länder)",
-            data=build_export_csv(country_df),
+            data=country_csv,
             file_name=f"botdetec_countries_{scoped.timestamp_tag}.csv",
             mime="text/csv",
             width="stretch",
         )
 
 
-def _render_risk_distribution_section(scoped: ScopedData) -> None:
-    """Render bot-type horizontal bar chart and platform score histogram."""
+def _render_risk_distribution_section(data: DashboardData, scoped: ScopedData) -> None:
+    """Render bot-type horizontal bar chart and pre-binned platform score histogram."""
     render_section_header(
         "Risiko- & Typ-Verteilung",
         subtitle="Klassifizierung aller gefilterten Accounts nach Bot-Typ und Plattform-Score-Profil.",
@@ -189,13 +345,14 @@ def _render_risk_distribution_section(scoped: ScopedData) -> None:
             key="ov_log_axis",
         )
 
-    chart_df = (
-        scoped.accounts_df[scoped.accounts_df["Bot-Score"] > 0.0]
-        if hide_zero_score
-        else scoped.accounts_df
+    fig_types, fig_hist = _build_risk_charts_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        hide_zero_score,
+        use_log_axis,
+        scoped.accounts,
     )
-
-    if chart_df.empty:
+    if fig_types is None or fig_hist is None:
         st.info(
             "Alle gefilterten Accounts haben aktuell einen Bot-Score von 0. "
             "Deaktiviere den Toggle, um sie anzuzeigen."
@@ -204,44 +361,8 @@ def _render_risk_distribution_section(scoped: ScopedData) -> None:
 
     types_col, hist_col = st.columns([1.15, 1.0])
     with types_col:
-        type_counts = chart_df["Bot-Typ"].value_counts().reset_index()
-        type_counts.columns = ["Bot-Typ", "Anzahl"]
-        fig_types = px.bar(
-            type_counts,
-            y="Bot-Typ",
-            x="Anzahl",
-            color="Bot-Typ",
-            orientation="h",
-            color_discrete_map=BOT_TYPE_COLORS,
-            text="Anzahl",
-        )
-        apply_plotly_theme(fig_types, height=320, title="Verteilung der Bot-Typen")
-        fig_types.update_layout(
-            showlegend=False,
-            xaxis_title="Accounts (log)" if use_log_axis else "Accounts",
-            xaxis_type="log" if use_log_axis else "linear",
-            yaxis_title="",
-            yaxis={"categoryorder": "total ascending"},
-        )
         st.plotly_chart(fig_types, width="stretch", config=PLOTLY_CONFIG)
-
     with hist_col:
-        fig_hist = px.histogram(
-            chart_df,
-            x="Bot-Score",
-            color="Plattform",
-            nbins=20,
-            color_discrete_map=PLATFORM_COLORS,
-        )
-        fig_hist.add_vline(x=70, line_dash="dash", line_color=PALETTE["critical"], annotation_text="70")
-        fig_hist.add_vline(x=40, line_dash="dot", line_color=PALETTE["warning"], annotation_text="40")
-        apply_plotly_theme(fig_hist, height=320, title="Score-Verteilung nach Plattform")
-        fig_hist.update_layout(
-            xaxis_title="Bot-Score",
-            yaxis_title="Accounts (log)" if use_log_axis else "Accounts",
-            yaxis_type="log" if use_log_axis else "linear",
-            legend_title="",
-        )
         st.plotly_chart(fig_hist, width="stretch", config=PLOTLY_CONFIG)
 
 
@@ -253,7 +374,15 @@ def _render_top_suspects_section(data: DashboardData, scoped: ScopedData) -> Non
         badge="Top 5 nach Score",
     )
     st.caption(METHODOLOGY_DISCLAIMER)
-    top5 = sort_accounts_dataframe(scoped.accounts_df, "Bot-Score (absteigend)").head(5)
+    posts_by_acc = scoped.posts_by_account or data.posts_by_account_all
+    top5 = _build_top5_suspects_df_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        is_privacy_mode(),
+        scoped.accounts,
+        posts_by_acc,
+        data.context_labels,
+    )
     for _, row in top5.iterrows():
         aid = str(row["account_id"])
         info_col, action_col = st.columns([5.2, 1.0])
@@ -384,10 +513,10 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         ]
     )
 
-    if scoped.accounts_df.empty:
+    if not scoped.accounts:
         st.info("Keine Accounts entsprechen den aktuellen globalen Filtern.")
         return
 
-    _render_world_map_section(filters, scoped)
-    _render_risk_distribution_section(scoped)
+    _render_world_map_section(data, filters, scoped)
+    _render_risk_distribution_section(data, scoped)
     _render_top_suspects_section(data, scoped)

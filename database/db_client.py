@@ -6,13 +6,14 @@ Optimized for Neon serverless compute efficiency via batched execute_values upse
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from psycopg2 import InterfaceError, OperationalError
 from psycopg2.extras import Json, RealDictCursor, execute_values
 from psycopg2.pool import ThreadedConnectionPool
 
@@ -23,6 +24,7 @@ from database.watchlist_mixin import WatchlistMixin
 
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 _delete_raw_files_for_contexts = delete_raw_files_for_contexts
+_T = TypeVar("_T")
 
 
 def _ensure_sslmode(database_url: str) -> str:
@@ -77,16 +79,35 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
 
     @contextmanager
     def get_connection(self) -> Iterator[Any]:
-        """Yield a pooled connection, committing on success or rolling back on error."""
+        """Yield a pooled connection, committing on success and discarding broken connections."""
         conn = self._pool.getconn()
+        if getattr(conn, "closed", 0):
+            self._pool.putconn(conn, close=True)
+            conn = self._pool.getconn()
+
+        broken = False
         try:
             yield conn
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            broken = isinstance(exc, (OperationalError, InterfaceError)) or bool(
+                getattr(conn, "closed", 0)
+            )
+            if not broken:
+                try:
+                    conn.rollback()
+                except Exception:
+                    broken = True
             raise
         finally:
-            self._pool.putconn(conn)
+            self._pool.putconn(conn, close=broken)
+
+    def run_read_with_retry(self, fn: Callable[[], _T]) -> _T:
+        """Execute a read-only database operation, retrying once if Neon closed an idle socket."""
+        try:
+            return fn()
+        except (OperationalError, InterfaceError):
+            return fn()
 
     def health_check(self) -> bool:
         """Verify database connectivity with a lightweight query."""
@@ -498,3 +519,98 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
                 params,
             )
             return [dict(row) for row in cur.fetchall()]
+
+    def load_dashboard_core(
+        self,
+        *,
+        omit_post_text: bool = False,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Load accounts, posts, and campaigns in one pooled connection checkout.
+
+        When ``omit_post_text`` is True (permanent read-only privacy deployments), raw post
+        texts, URLs, and account bios are omitted at the SQL layer while preserving
+        ``_text_len`` for redaction placeholders.
+        """
+        profile_meta_expr = (
+            "profile_metadata - 'description' - 'bio' AS profile_metadata"
+            if omit_post_text
+            else "profile_metadata"
+        )
+        post_text_expr = (
+            "'' AS text, LENGTH(BTRIM(text)) AS _text_len, '[]'::jsonb AS urls"
+            if omit_post_text
+            else "text, urls"
+        )
+
+        accounts_sql = f"""
+            SELECT
+                account_id,
+                platform,
+                platform_account_id,
+                handle,
+                display_name,
+                account_created_at,
+                account_age_days,
+                followers_count,
+                following_count,
+                media_count,
+                hidden_subscribers,
+                is_default_avatar,
+                bot_score,
+                bot_type,
+                indicators,
+                {profile_meta_expr}
+            FROM accounts
+            ORDER BY bot_score DESC, account_id ASC;
+        """
+        posts_sql = f"""
+            SELECT
+                post_id,
+                platform,
+                platform_post_id,
+                account_id,
+                target_context,
+                parent_post_id,
+                is_reply,
+                {post_text_expr},
+                hashtags,
+                published_at,
+                like_count,
+                cluster_id,
+                nlp_metrics,
+                behavior_metrics,
+                raw_metadata
+            FROM posts
+            ORDER BY published_at DESC NULLS LAST, post_id ASC;
+        """
+        campaigns_sql = """
+            SELECT
+                campaign_id,
+                platform,
+                target_context,
+                cluster_id,
+                campaign_type,
+                patient_zero_account_id,
+                account_ids,
+                account_count,
+                post_count,
+                avg_bot_score,
+                first_post_at,
+                last_post_at,
+                coordination_signals
+            FROM campaigns
+            ORDER BY avg_bot_score DESC, account_count DESC;
+        """
+
+        def _fetch() -> dict[str, list[dict[str, Any]]]:
+            with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(accounts_sql)
+                accounts = [dict(row) for row in cur.fetchall()]
+                cur.execute(posts_sql)
+                posts = [dict(row) for row in cur.fetchall()]
+                cur.execute(campaigns_sql)
+                campaigns = [dict(row) for row in cur.fetchall()]
+            return {"accounts": accounts, "posts": posts, "campaigns": campaigns}
+
+        return self.run_read_with_retry(_fetch)
+

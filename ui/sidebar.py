@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import html
 from collections import defaultdict
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -14,7 +14,13 @@ import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, PLATFORM_SHORT_TAGS, RISK_CRITICAL_THRESHOLD
 from ui.access import is_privacy_mode
+from ui.cache import (
+    CORE_CACHE_TTL_SECONDS,
+    clear_all_dashboard_caches,
+    register_derived_cache,
+)
 from ui.dashboard_data import (
+    ACCOUNTS_DF_COLUMNS,
     ALL_VIEWS,
     FILTER_ALL_CONTEXTS,
     FILTER_ALL_PLATFORMS,
@@ -48,6 +54,8 @@ class DashboardData:
     channel_to_contexts: dict[str, set[str]]
     yt_channel_options: list[str]
     available_bot_types: list[str]
+    snapshot_version: int = 0
+    total_high_risk_all: int | None = None
 
 
 @dataclass(frozen=True)
@@ -60,10 +68,20 @@ class FilterState:
     min_score: int
     selected_bot_types: list[str]
 
+    def cache_key(self) -> tuple[Any, ...]:
+        """Return a hashable tuple uniquely identifying this filter configuration."""
+        return (
+            self.platform_choice,
+            self.selected_yt_channel,
+            self.selected_context,
+            self.min_score,
+            tuple(self.selected_bot_types),
+        )
+
 
 @dataclass(frozen=True)
 class ScopedData:
-    """Filtered accounts, posts, campaigns, DataFrame, and UI pills for the current scope."""
+    """Filtered accounts, posts, campaigns, optional DataFrame, and UI pills for the current scope."""
 
     accounts: list[dict[str, Any]]
     posts: list[dict[str, Any]]
@@ -72,6 +90,8 @@ class ScopedData:
     accounts_df: pd.DataFrame
     active_pills: list[str]
     timestamp_tag: str
+    scope_key: tuple[Any, ...] = ()
+    posts_by_account: Mapping[str, Sequence[Mapping[str, Any]]] = field(default_factory=dict)
 
 
 def open_account_dossier(account_id: str) -> None:
@@ -126,10 +146,21 @@ def _render_sidebar_watchlist(data: DashboardData, active_wl_count: int) -> None
             st.rerun()
 
 
+def _sync_active_view_from_nav() -> None:
+    """Sync active_view from the sidebar radio before the rerun body executes."""
+    chosen = st.session_state.get("_nav_radio")
+    if chosen in ALL_VIEWS:
+        st.session_state["active_view"] = chosen
+
+
 def render_sidebar(data: DashboardData) -> FilterState:
     """Render the executive sidebar (brand, navigation, watchlist preview, global filters)."""
-    total_high_risk_all = sum(
-        1 for a in data.accounts if float(a.get("bot_score") or 0.0) >= RISK_CRITICAL_THRESHOLD
+    total_high_risk_all = (
+        data.total_high_risk_all
+        if data.total_high_risk_all is not None
+        else sum(
+            1 for a in data.accounts if float(a.get("bot_score") or 0.0) >= RISK_CRITICAL_THRESHOLD
+        )
     )
     active_wl_count = sum(1 for w in data.watchlist_items if w.get("is_active"))
     banner_uri = get_banner_data_uri()
@@ -176,18 +207,20 @@ def render_sidebar(data: DashboardData) -> FilterState:
             VIEW_SOURCES: f"Scans & Watchlist ({active_wl_count})",
             VIEW_HELP: "Hilfe & Methodik",
         }
-        selected_view = st.radio(
+        current_view = st.session_state.get("active_view", VIEW_OVERVIEW)
+        if current_view not in ALL_VIEWS:
+            current_view = VIEW_OVERVIEW
+            st.session_state["active_view"] = current_view
+        if st.session_state.get("_nav_radio") != current_view:
+            st.session_state["_nav_radio"] = current_view
+        st.radio(
             "Navigation",
             options=ALL_VIEWS,
-            index=ALL_VIEWS.index(st.session_state["active_view"])
-            if st.session_state["active_view"] in ALL_VIEWS
-            else 0,
             format_func=lambda v: nav_labels[v],
             label_visibility="collapsed",
+            key="_nav_radio",
+            on_change=_sync_active_view_from_nav,
         )
-        if selected_view != st.session_state["active_view"]:
-            st.session_state["active_view"] = selected_view
-            st.rerun()
 
         st.divider()
         _render_sidebar_watchlist(data, active_wl_count)
@@ -260,7 +293,7 @@ def render_sidebar(data: DashboardData) -> FilterState:
 
         st.divider()
         if st.button("Neon-Daten aktualisieren", width="stretch"):
-            st.cache_data.clear()
+            clear_all_dashboard_caches()
             st.rerun()
 
     return FilterState(
@@ -341,44 +374,92 @@ def _build_active_pills(filters: FilterState, context_labels: Mapping[str, str])
     return pills
 
 
-def apply_global_filters(data: DashboardData, filters: FilterState) -> ScopedData:
-    """Filter accounts, posts, and campaigns according to the active sidebar filter state."""
-    filtered_posts = [p for p in data.posts if _post_matches_filters(p, filters)]
-
-    posts_by_account_filtered: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for post in filtered_posts:
-        posts_by_account_filtered[str(post["account_id"])].append(post)
-
-    context_filter_active = (
-        filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS
-        or filters.selected_context != FILTER_ALL_CONTEXTS
+def _is_unfiltered(filters: FilterState) -> bool:
+    """Return True when no global sidebar filters restrict the dataset."""
+    return (
+        filters.platform_choice == FILTER_ALL_PLATFORMS
+        and filters.selected_yt_channel == FILTER_ALL_YT_CHANNELS
+        and filters.selected_context == FILTER_ALL_CONTEXTS
+        and filters.min_score <= 0
+        and not filters.selected_bot_types
     )
-    eligible_aids = set(posts_by_account_filtered.keys())
 
-    filtered_accounts = [
-        acc
-        for acc in data.accounts
-        if _account_matches_filters(
-            acc,
-            filters,
-            context_filter_active=context_filter_active,
-            eligible_aids=eligible_aids,
+
+def apply_global_filters(
+    data: DashboardData,
+    filters: FilterState,
+    *,
+    include_accounts_df: bool = True,
+) -> ScopedData:
+    """Filter accounts, posts, and campaigns according to the active sidebar filter state."""
+    scope_key = filters.cache_key()
+    pills = _build_active_pills(filters, data.context_labels)
+    ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+
+    if _is_unfiltered(filters):
+        filtered_accounts = data.accounts
+        filtered_posts = data.posts
+        filtered_posts_by_selected_accounts = data.posts
+        filtered_campaigns = data.campaigns
+        posts_by_account: Mapping[str, Sequence[Mapping[str, Any]]] = data.posts_by_account_all
+    else:
+        context_filter_active = (
+            filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS
+            or filters.selected_context != FILTER_ALL_CONTEXTS
         )
-    ]
-    filtered_account_ids = {str(a["account_id"]) for a in filtered_accounts}
-    filtered_posts_by_selected_accounts = [
-        p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids
-    ]
-    filtered_campaigns = [
-        camp
-        for camp in data.campaigns
-        if _campaign_matches_scope(camp, filters, data.channel_to_contexts)
-    ]
-    filtered_df = build_accounts_dataframe(
-        filtered_accounts,
-        posts_by_account=posts_by_account_filtered if context_filter_active else data.posts_by_account_all,
-        context_labels=data.context_labels,
-        privacy_mode=is_privacy_mode(),
+        post_filter_active = (
+            filters.platform_choice != FILTER_ALL_PLATFORMS or context_filter_active
+        )
+        filtered_posts = (
+            [p for p in data.posts if _post_matches_filters(p, filters)]
+            if post_filter_active
+            else data.posts
+        )
+
+        if context_filter_active:
+            posts_by_account_filtered: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for post in filtered_posts:
+                posts_by_account_filtered[str(post["account_id"])].append(post)
+            eligible_aids = set(posts_by_account_filtered.keys())
+            posts_by_account = posts_by_account_filtered
+        else:
+            eligible_aids = set()
+            posts_by_account = data.posts_by_account_all
+
+        filtered_accounts = [
+            acc
+            for acc in data.accounts
+            if _account_matches_filters(
+                acc,
+                filters,
+                context_filter_active=context_filter_active,
+                eligible_aids=eligible_aids,
+            )
+        ]
+        account_filter_active = filters.min_score > 0 or bool(filters.selected_bot_types)
+        if account_filter_active:
+            filtered_account_ids = {str(a["account_id"]) for a in filtered_accounts}
+            filtered_posts_by_selected_accounts = [
+                p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids
+            ]
+        else:
+            filtered_posts_by_selected_accounts = filtered_posts
+
+        filtered_campaigns = [
+            camp
+            for camp in data.campaigns
+            if _campaign_matches_scope(camp, filters, data.channel_to_contexts)
+        ]
+
+    filtered_df = (
+        build_accounts_dataframe(
+            filtered_accounts,
+            posts_by_account=posts_by_account,
+            context_labels=data.context_labels,
+            privacy_mode=is_privacy_mode(),
+        )
+        if include_accounts_df
+        else pd.DataFrame(columns=ACCOUNTS_DF_COLUMNS)
     )
 
     return ScopedData(
@@ -387,6 +468,32 @@ def apply_global_filters(data: DashboardData, filters: FilterState) -> ScopedDat
         posts_by_selected_accounts=filtered_posts_by_selected_accounts,
         campaigns=filtered_campaigns,
         accounts_df=filtered_df,
-        active_pills=_build_active_pills(filters, data.context_labels),
-        timestamp_tag=datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S"),
+        active_pills=pills,
+        timestamp_tag=ts_tag,
+        scope_key=scope_key,
+        posts_by_account=posts_by_account,
     )
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=12, show_spinner=False)
+def _apply_global_filters_cached_impl(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    _data: DashboardData,
+    _filters: FilterState,
+) -> ScopedData:
+    """Cached global scope filter (defers accounts_df building to views that need it)."""
+    del snapshot_version, scope_key
+    return apply_global_filters(_data, _filters, include_accounts_df=False)
+
+
+def apply_global_filters_cached(data: DashboardData, filters: FilterState) -> ScopedData:
+    """Return a cached ScopedData slice keyed by snapshot version and active sidebar filters."""
+    return _apply_global_filters_cached_impl(
+        data.snapshot_version,
+        filters.cache_key(),
+        data,
+        filters,
+    )
+

@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import html
+import math
 from typing import Any
 from urllib.parse import quote
 
+import pandas as pd
 import streamlit as st
 
 from ui.access import format_public_handle, is_privacy_mode
+from ui.cache import (
+    get_accounts_df_cached,
+    get_export_csv_cached,
+    get_export_json_cached,
+    get_suspicious_posts_df_cached,
+)
 from ui.dashboard_data import (
     INVESTIGATION_MODE_ACCOUNTS,
     INVESTIGATION_MODE_POSTS,
-    build_export_csv,
-    build_export_json,
-    build_suspicious_posts_dataframe,
     sort_accounts_dataframe,
 )
 from ui.dossier import render_account_dossier
@@ -41,23 +46,63 @@ _GROUP_COL_MAP: dict[str, str] = {
 }
 
 _EVIDENCE_CARD_LIMIT = 40
+_TABLE_PAGE_SIZE = 200
+
+
+def _paginate_dataframe(df: pd.DataFrame, *, key_prefix: str, item_label: str) -> pd.DataFrame:
+    """Slice large DataFrames into 200-row pages so browser tables and dropdowns stay snappy."""
+    total = len(df)
+    if total <= _TABLE_PAGE_SIZE:
+        return df
+
+    total_pages = math.ceil(total / _TABLE_PAGE_SIZE)
+    page_key = f"{key_prefix}_page"
+    current_page = min(max(int(st.session_state.get(page_key, 1)), 1), total_pages)
+    if st.session_state.get(page_key) != current_page:
+        st.session_state[page_key] = current_page
+
+    info_col, page_col = st.columns([4.2, 1.4])
+    with page_col:
+        page = int(
+            st.number_input(
+                f"Seite (1–{total_pages})",
+                min_value=1,
+                max_value=total_pages,
+                step=1,
+                key=page_key,
+            )
+        )
+    start_idx = (page - 1) * _TABLE_PAGE_SIZE
+    end_idx = min(start_idx + _TABLE_PAGE_SIZE, total)
+    with info_col:
+        st.caption(
+            f"Zeige **{start_idx + 1}–{end_idx}** von **{total}** {item_label} "
+            f"(Seite {page}/{total_pages} · begrenzt auf {_TABLE_PAGE_SIZE} Einträge pro Seite für hohe Performance)."
+        )
+    return df.iloc[start_idx:end_idx].reset_index(drop=True)
 
 
 def _render_account_export_buttons(
     csv_col: Any,
     json_col: Any,
-    view_df: Any,
+    view_df: pd.DataFrame,
     view_accounts: list[dict[str, Any]],
+    export_key: tuple[Any, ...],
     timestamp_tag: str,
     privacy: bool,
 ) -> None:
-    """Render CSV and JSON download buttons for the filtered accounts view."""
+    """Render CSV and JSON download buttons with cached payloads for the filtered accounts view."""
     privacy_help = "Rohdaten-Export im öffentlichen Datenschutz-Modus deaktiviert." if privacy else None
     with csv_col:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        csv_bytes = (
+            b""
+            if (privacy or view_df.empty)
+            else get_export_csv_cached(("inv_acc_csv", *export_key), view_df)
+        )
         st.download_button(
             label="CSV",
-            data=b"" if privacy else build_export_csv(view_df),
+            data=csv_bytes,
             file_name=f"botdetec_accounts_{timestamp_tag}.csv",
             mime="text/csv",
             width="stretch",
@@ -66,9 +111,14 @@ def _render_account_export_buttons(
         )
     with json_col:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        json_bytes = (
+            b""
+            if (privacy or not view_accounts)
+            else get_export_json_cached(("inv_acc_json", *export_key), view_accounts)
+        )
         st.download_button(
             label="JSON",
-            data=b"" if privacy else build_export_json(view_accounts),
+            data=json_bytes,
             file_name=f"botdetec_accounts_{timestamp_tag}.json",
             mime="application/json",
             width="stretch",
@@ -77,7 +127,7 @@ def _render_account_export_buttons(
         )
 
 
-def _render_accounts_table_or_groups(view_df: Any, acc_group: str) -> None:
+def _render_accounts_table_or_groups(view_df: pd.DataFrame, acc_group: str) -> None:
     """Render either the flat selectable accounts table or grouped expanders."""
     col_cfg = {
         "Bot-Score": st.column_config.ProgressColumn(
@@ -119,11 +169,11 @@ def _render_accounts_table_or_groups(view_df: Any, acc_group: str) -> None:
 
 def _render_inline_dossier_selector(
     data: DashboardData,
-    view_df: Any,
+    page_df: pd.DataFrame,
     privacy: bool,
 ) -> str:
-    """Render the inline Dossier dropdown bar and return the selected account_id."""
-    selectable_aids = view_df["account_id"].tolist()
+    """Render the inline Dossier dropdown bar for the active page and return the selected account_id."""
+    selectable_aids = page_df["account_id"].tolist()
     preselected = st.session_state.get("dossier_account_id")
     if preselected and preselected in data.accounts_by_id and preselected not in selectable_aids:
         selectable_aids = [preselected, *selectable_aids]
@@ -198,18 +248,38 @@ def _render_accounts_master_detail(
             key="inv_acc_group",
         )
 
-    view_df = (
-        scoped.accounts_df[scoped.accounts_df["Bot-Score"] >= float(acc_threshold)].copy()
-        if not scoped.accounts_df.empty and "Bot-Score" in scoped.accounts_df.columns
-        else scoped.accounts_df.copy()
-    )
-    view_df = sort_accounts_dataframe(view_df, sort_mode=acc_sort).reset_index(drop=True)
-    view_accounts = [
-        data.accounts_by_id[aid] for aid in view_df["account_id"].tolist() if aid in data.accounts_by_id
-    ]
-
     privacy = is_privacy_mode()
-    _render_account_export_buttons(csv_col, json_col, view_df, view_accounts, scoped.timestamp_tag, privacy)
+    posts_by_acc = scoped.posts_by_account or data.posts_by_account_all
+    base_df = get_accounts_df_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        float(acc_threshold),
+        privacy,
+        scoped.accounts,
+        posts_by_acc,
+        data.context_labels,
+    )
+    view_df = sort_accounts_dataframe(base_df, sort_mode=acc_sort).reset_index(drop=True)
+    view_accounts = (
+        []
+        if privacy
+        else [
+            data.accounts_by_id[aid]
+            for aid in view_df["account_id"].tolist()
+            if aid in data.accounts_by_id
+        ]
+    )
+
+    export_key = (data.snapshot_version, scoped.scope_key, acc_threshold, acc_sort, privacy)
+    _render_account_export_buttons(
+        csv_col,
+        json_col,
+        view_df,
+        view_accounts,
+        export_key,
+        scoped.timestamp_tag,
+        privacy,
+    )
 
     if view_df.empty:
         st.info(
@@ -218,8 +288,9 @@ def _render_accounts_master_detail(
         )
         return
 
-    _render_accounts_table_or_groups(view_df, acc_group)
-    chosen_dossier_aid = _render_inline_dossier_selector(data, view_df, privacy)
+    page_df = _paginate_dataframe(view_df, key_prefix="inv_acc", item_label="Accounts")
+    _render_accounts_table_or_groups(page_df, acc_group)
+    chosen_dossier_aid = _render_inline_dossier_selector(data, page_df, privacy)
     render_account_dossier(
         acc=data.accounts_by_id[chosen_dossier_aid],
         account_posts=data.posts_by_account_all.get(chosen_dossier_aid, []),
@@ -265,12 +336,14 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
             key="ev_post_layout",
         )
 
-    susp_posts_df = build_suspicious_posts_dataframe(
-        posts=scoped.posts_by_selected_accounts,
-        accounts_by_id=data.accounts_by_id,
-        context_labels=data.context_labels,
-        score_threshold=float(post_thresh),
-        privacy_mode=privacy,
+    susp_posts_df = get_suspicious_posts_df_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        float(post_thresh),
+        privacy,
+        scoped.posts_by_selected_accounts,
+        data.accounts_by_id,
+        data.context_labels,
     )
 
     if search_q and not susp_posts_df.empty:
@@ -296,9 +369,17 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
 
     with export_col:
         st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        posts_csv = (
+            b""
+            if (privacy or susp_posts_df.empty)
+            else get_export_csv_cached(
+                ("inv_posts", data.snapshot_version, scoped.scope_key, post_thresh, search_q, post_sort),
+                susp_posts_df,
+            )
+        )
         st.download_button(
             label=f"CSV ({len(susp_posts_df)})",
-            data=b"" if (privacy or susp_posts_df.empty) else build_export_csv(susp_posts_df),
+            data=posts_csv,
             file_name=f"botdetec_suspicious_posts_{scoped.timestamp_tag}.csv",
             mime="text/csv",
             width="stretch",
@@ -309,6 +390,7 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
     if susp_posts_df.empty:
         st.info("Keine verdächtigen Kommentare oder Posts für die aktuellen Filter gefunden.")
     elif post_layout == "Kompakte Tabelle":
+        page_posts_df = _paginate_dataframe(susp_posts_df, key_prefix="inv_posts", item_label="Posts")
         table_cols = [
             "Plattform",
             "Autor",
@@ -329,7 +411,7 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
             table_cols.append("Link")
             table_cfg["Link"] = st.column_config.LinkColumn("Quelle", display_text="Öffnen ↗")
         st.dataframe(
-            susp_posts_df[table_cols],
+            page_posts_df[table_cols],
             width="stretch",
             hide_index=True,
             column_config=table_cfg,

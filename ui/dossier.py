@@ -15,7 +15,6 @@ import streamlit as st
 
 from core.constants import METHODOLOGY_DISCLAIMER, normalize_bot_type
 from core.text import parse_iso_datetime
-from database import DatabaseClient
 from ui.access import (
     format_public_handle,
     is_privacy_mode,
@@ -23,6 +22,7 @@ from ui.access import (
     redact_post_text,
     sanitize_profile_metadata,
 )
+from ui.cache import clear_labels_cache, get_db_client
 from ui.dashboard_data import (
     ACTIVE_LEARNING_MIN_PER_CLASS,
     extract_context_label,
@@ -356,9 +356,11 @@ def _render_analyst_feedback_bar(
                 type="primary" if current_label != "bot" else "secondary",
                 width="stretch",
             ):
-                with DatabaseClient() as db:
-                    db.set_account_label(account_id=aid, platform=plat, label="bot")
-                st.cache_data.clear()
+                db = get_db_client()
+                db.run_read_with_retry(
+                    lambda: db.set_account_label(account_id=aid, platform=plat, label="bot")
+                )
+                clear_labels_cache()
                 st.rerun()
         with human_col:
             if st.button(
@@ -367,9 +369,11 @@ def _render_analyst_feedback_bar(
                 type="secondary",
                 width="stretch",
             ):
-                with DatabaseClient() as db:
-                    db.set_account_label(account_id=aid, platform=plat, label="human")
-                st.cache_data.clear()
+                db = get_db_client()
+                db.run_read_with_retry(
+                    lambda: db.set_account_label(account_id=aid, platform=plat, label="human")
+                )
+                clear_labels_cache()
                 st.rerun()
         with clear_col:
             if st.button(
@@ -378,9 +382,9 @@ def _render_analyst_feedback_bar(
                 disabled=not bool(current_label),
                 width="stretch",
             ):
-                with DatabaseClient() as db:
-                    db.delete_account_label(account_id=aid)
-                st.cache_data.clear()
+                db = get_db_client()
+                db.run_read_with_retry(lambda: db.delete_account_label(account_id=aid))
+                clear_labels_cache()
                 st.rerun()
 
 
@@ -525,7 +529,11 @@ def _render_account_posts_table(
             "Veröffentlicht": format_dt_short(post.get("published_at"), empty="-"),
             "Quelle": context_labels.get(ctx, extract_context_label(post)),
             "Antwort": bool(post.get("is_reply", False)),
-            "Text": redact_post_text(post.get("text"), privacy_mode=privacy),
+            "Text": redact_post_text(
+                post.get("text"),
+                privacy_mode=privacy,
+                text_len=post.get("_text_len"),
+            ),
             "cluster_id": post.get("cluster_id") or "-",
             "hashtag_similarity": nlp_m.get("target_hashtag_similarity"),
             "hashtag_heterogeneity": nlp_m.get("hashtag_heterogeneity"),

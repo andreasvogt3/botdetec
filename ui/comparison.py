@@ -419,38 +419,58 @@ def build_comparison_bot_type_mix_figure(
     return fig
 
 
+def _sorted_percentile(sorted_vals: Sequence[float], pct: float) -> float:
+    """Compute linear-interpolated percentile (0–100) on a non-empty sorted float sequence."""
+    n = len(sorted_vals)
+    if n == 1:
+        return float(sorted_vals[0])
+    pos = (n - 1) * (pct / 100.0)
+    lo = int(pos)
+    hi = min(lo + 1, n - 1)
+    frac = pos - lo
+    return float(sorted_vals[lo] + frac * (sorted_vals[hi] - sorted_vals[lo]))
+
+
 def build_comparison_distribution_figure(
     ordered_ids: Sequence[str],
     entity_data: Mapping[str, Mapping[str, Any]],
     *,
     height: int = 360,
 ) -> go.Figure:
-    """Horizontal Box Plot colored consistently by each target's average Bot-Score risk."""
+    """Horizontal Box Plot using precomputed quartiles (avoids huge raw-array Plotly payloads)."""
     fig = go.Figure()
     plotted = 0
     for eid in ordered_ids:
         ent = entity_data.get(eid)
         if not ent:
             continue
-        scores = [float(a.get("bot_score") or 0.0) for a in ent["accounts"]]
+        scores = sorted(float(a.get("bot_score") or 0.0) for a in ent["accounts"])
         if not scores:
             continue
         avg_s = sum(scores) / len(scores)
+        q1 = _sorted_percentile(scores, 25.0)
+        med = _sorted_percentile(scores, 50.0)
+        q3 = _sorted_percentile(scores, 75.0)
+        iqr = q3 - q1
+        lo_bound = q1 - 1.5 * iqr
+        hi_bound = q3 + 1.5 * iqr
+        lower_fence = next((s for s in scores if s >= lo_bound), scores[0])
+        upper_fence = next((s for s in reversed(scores) if s <= hi_bound), scores[-1])
         box_color = risk_color(avg_s)
         plotted += 1
         fig.add_trace(
             go.Box(
-                x=scores,
+                y=[ent["short_label"]],
+                q1=[round(q1, 1)],
+                median=[round(med, 1)],
+                q3=[round(q3, 1)],
+                lowerfence=[round(lower_fence, 1)],
+                upperfence=[round(upper_fence, 1)],
+                mean=[round(avg_s, 1)],
                 name=ent["short_label"],
                 orientation="h",
                 marker_color=box_color,
-                boxpoints="outliers",
-                boxmean=True,
                 line={"width": 1.6, "color": box_color},
-                hovertemplate=(
-                    f"<b>{ent['label']}</b><br>"
-                    f"Ø Score: {avg_s:.1f} · Wert: %{{x:.1f}}<extra></extra>"
-                ),
             )
         )
 

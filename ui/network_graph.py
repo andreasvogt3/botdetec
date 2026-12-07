@@ -111,28 +111,25 @@ def _populate_burst_and_reply_edges(
 ) -> None:
     """Add synchronized burst edges and YouTube/Reddit reply-chain edges."""
     timed = [
-        (dt, post)
+        (
+            dt,
+            str(post["account_id"]),
+            {str(t).lower() for t in (post.get("hashtags") or ())},
+            bool((post.get("behavior_metrics") or {}).get("has_suspicious_url")),
+        )
         for post in campaign_posts
         if (dt := parse_iso_datetime(post.get("published_at"))) is not None
     ]
     timed.sort(key=lambda item: item[0])
 
-    for i, (dt_i, post_i) in enumerate(timed):
-        aid_i = str(post_i["account_id"])
-        tags_i = {str(t).lower() for t in (post_i.get("hashtags") or [])}
-        beh_i = post_i.get("behavior_metrics") or {}
+    for i, (dt_i, aid_i, tags_i, susp_i) in enumerate(timed):
         for j in range(i + 1, len(timed)):
-            dt_j, post_j = timed[j]
+            dt_j, aid_j, tags_j, susp_j = timed[j]
             if (dt_j - dt_i).total_seconds() > burst_window_seconds:
                 break
-            aid_j = str(post_j["account_id"])
             if aid_i == aid_j:
                 continue
-            tags_j = {str(t).lower() for t in (post_j.get("hashtags") or [])}
-            beh_j = post_j.get("behavior_metrics") or {}
-            if len(tags_i & tags_j) >= 2 or (
-                beh_i.get("has_suspicious_url") and beh_j.get("has_suspicious_url")
-            ):
+            if (susp_i and susp_j) or len(tags_i & tags_j) >= 2:
                 _add_graph_edge(graph, aid_i, aid_j, "sync_burst")
 
     if platform in ("youtube", "reddit"):

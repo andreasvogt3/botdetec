@@ -6,15 +6,20 @@ heavy NLP/PyTorch models on UI startup.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Any
 
 import streamlit as st
 
-from core.constants import BOT_TYPE_BENIGN, normalize_bot_type
 from core.text import parse_iso_datetime as _parse_dt
-from database import DatabaseClient
-from ui.access import render_admin_unlock
+from ui.access import is_permanent_privacy_mode, render_admin_unlock
+from ui.cache import (
+    CORE_CACHE_TTL_SECONDS,
+    META_CACHE_TTL_SECONDS,
+    get_db_client,
+    load_account_labels_cached,
+    load_core_snapshot,
+    load_watchlist_cached,
+)
 from ui.dashboard_data import (
     ALL_VIEWS,
     SIGNAL_LABELS,
@@ -83,11 +88,11 @@ from ui.pipeline_runner import (
 )
 from ui.sidebar import (
     DashboardData,
-    apply_global_filters,
+    apply_global_filters_cached,
     handle_dossier_query_param,
     render_sidebar,
 )
-from ui.theme import BOT_TYPE_COLORS, FAVICON_PATH, inject_global_css
+from ui.theme import FAVICON_PATH, inject_global_css
 from ui.views import (
     maybe_open_welcome_dialog,
     render_campaigns_workspace,
@@ -143,53 +148,49 @@ __all__ = [
 
 
 # ---------------------------------------------------------------------------
-# Cached Neon PostgreSQL loaders
+# Cached Neon PostgreSQL loaders (backed by shared connection pool)
 # ---------------------------------------------------------------------------
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=CORE_CACHE_TTL_SECONDS, show_spinner=False)
 def load_all_accounts() -> list[dict[str, Any]]:
     """Load all accounts from Neon PostgreSQL ordered by bot_score descending."""
-    with DatabaseClient() as db:
-        return db.list_accounts()
+    db = get_db_client()
+    return db.run_read_with_retry(db.list_accounts)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=CORE_CACHE_TTL_SECONDS, show_spinner=False)
 def load_all_posts() -> list[dict[str, Any]]:
     """Load all posts from Neon PostgreSQL (no raw embeddings stored)."""
-    with DatabaseClient() as db:
-        return db.list_posts()
+    db = get_db_client()
+    return db.run_read_with_retry(db.list_posts)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=CORE_CACHE_TTL_SECONDS, show_spinner=False)
 def load_all_campaigns() -> list[dict[str, Any]]:
     """Load all detected campaigns from Neon PostgreSQL."""
-    with DatabaseClient() as db:
-        return db.list_campaigns()
+    db = get_db_client()
+    return db.run_read_with_retry(db.list_campaigns)
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=META_CACHE_TTL_SECONDS, show_spinner=False)
 def load_watchlist_items() -> list[dict[str, Any]]:
     """Load all saved watchlist entries from Neon PostgreSQL."""
-    with DatabaseClient() as db:
-        return db.list_watchlist_items()
+    return load_watchlist_cached()
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=META_CACHE_TTL_SECONDS, show_spinner=False)
 def load_account_labels() -> dict[str, dict[str, Any]]:
     """Load all analyst verification labels ('bot'/'human') from Neon PostgreSQL."""
-    with DatabaseClient() as db:
-        return db.list_account_labels()
+    return load_account_labels_cached()
 
 
 def _load_dashboard_data() -> DashboardData | None:
-    """Load cached Neon snapshots and assemble lookup tables for all workspaces."""
+    """Assemble zero-copy cached Neon snapshot + lightweight watchlist/label metadata."""
     try:
-        all_accounts = load_all_accounts()
-        all_posts = load_all_posts()
-        all_campaigns = load_all_campaigns()
-        watchlist_items = load_watchlist_items()
-        account_labels = load_account_labels()
+        core = load_core_snapshot(omit_post_text=is_permanent_privacy_mode())
+        watchlist_items = load_watchlist_cached()
+        account_labels = load_account_labels_cached()
     except Exception as exc:
         st.error(
             f"Verbindung zur Neon-Datenbank fehlgeschlagen: {exc}\n\n"
@@ -197,38 +198,20 @@ def _load_dashboard_data() -> DashboardData | None:
         )
         return None
 
-    all_accounts = [
-        {**a, "bot_type": normalize_bot_type(a.get("bot_type"))}
-        for a in all_accounts
-    ]
-    all_campaigns = [
-        {**c, "campaign_type": normalize_bot_type(c.get("campaign_type"))}
-        for c in all_campaigns
-    ]
-
-    accounts_by_id: dict[str, dict[str, Any]] = {str(a["account_id"]): a for a in all_accounts}
-    posts_by_account_all: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for post in all_posts:
-        posts_by_account_all[str(post["account_id"])].append(post)
-
-    context_labels, channel_to_contexts, yt_channel_options = build_context_catalog(all_posts)
-    available_bot_types = sorted(
-        {str(a.get("bot_type") or BOT_TYPE_BENIGN) for a in all_accounts}
-        | set(BOT_TYPE_COLORS.keys())
-    )
-
     return DashboardData(
-        accounts=all_accounts,
-        posts=all_posts,
-        campaigns=all_campaigns,
+        accounts=core.accounts,
+        posts=core.posts,
+        campaigns=core.campaigns,
         watchlist_items=watchlist_items,
         account_labels=account_labels,
-        accounts_by_id=accounts_by_id,
-        posts_by_account_all=dict(posts_by_account_all),
-        context_labels=context_labels,
-        channel_to_contexts=channel_to_contexts,
-        yt_channel_options=yt_channel_options,
-        available_bot_types=available_bot_types,
+        accounts_by_id=core.accounts_by_id,
+        posts_by_account_all=core.posts_by_account_all,
+        context_labels=core.context_labels,
+        channel_to_contexts=core.channel_to_contexts,
+        yt_channel_options=core.yt_channel_options,
+        available_bot_types=core.available_bot_types,
+        snapshot_version=core.version,
+        total_high_risk_all=core.total_high_risk_all,
     )
 
 
@@ -250,9 +233,16 @@ def main() -> None:
     filters = render_sidebar(data)
     render_admin_unlock()
     maybe_open_welcome_dialog()
-    scoped = apply_global_filters(data, filters)
 
     active_view = st.session_state["active_view"]
+    if active_view == VIEW_HELP:
+        render_help_workspace(data)
+        return
+    if active_view == VIEW_SOURCES:
+        render_sources_workspace(data)
+        return
+
+    scoped = apply_global_filters_cached(data, filters)
     if active_view == VIEW_OVERVIEW:
         render_overview_workspace(data, filters, scoped)
     elif active_view == VIEW_COMPARE:
@@ -261,8 +251,6 @@ def main() -> None:
         render_investigation_workspace(data, filters, scoped)
     elif active_view == VIEW_CAMPAIGNS:
         render_campaigns_workspace(data, scoped)
-    elif active_view == VIEW_HELP:
-        render_help_workspace(data)
     else:
         render_sources_workspace(data)
 

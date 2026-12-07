@@ -11,8 +11,8 @@ import streamlit as st
 from core.constants import METHODOLOGY_DISCLAIMER
 from core.text import strip_trailing_video_id
 from ui.access import format_public_handle, is_privacy_mode
+from ui.cache import get_campaign_network_cached
 from ui.dashboard_data import format_campaign_label, format_dt_short
-from ui.network_graph import build_campaign_network_figure
 from ui.sidebar import DashboardData, ScopedData, open_account_dossier
 from ui.theme import (
     PLOTLY_CONFIG,
@@ -100,22 +100,9 @@ def _render_campaign_graph_panel(
     coord_sig: Mapping[str, Any],
     data: DashboardData,
 ) -> dict[str, int]:
-    """Render the edge-filter radio bar and interactive Plotly campaign network graph."""
-    member_id_set = {str(aid) for aid in (selected_camp.get("account_ids") or [])}
+    """Render the edge-filter radio bar and cached interactive Plotly campaign network graph."""
     camp_ctx = str(selected_camp.get("target_context") or "")
     is_cross_target = camp_ctx.startswith("cross_target:")
-    if is_cross_target:
-        camp_posts = [
-            p
-            for p in data.posts
-            if str(p["account_id"]) in member_id_set and str(p.get("platform")) == camp_plat
-        ]
-    else:
-        camp_posts = [
-            p
-            for p in data.posts
-            if str(p["account_id"]) in member_id_set and str(p.get("target_context")) == camp_ctx
-        ]
 
     stored_edge_types = coord_sig.get("edge_type_counts") or coord_sig.get("edge_counts") or {}
     edge_filter_opts = ["Alle", "Text-Cluster", "Sync-Burst"]
@@ -147,13 +134,15 @@ def _render_campaign_graph_panel(
         f"Koordinations-Netzwerk · "
         f"{format_campaign_label(selected_camp, data.context_labels, include_count=False)}"
     )
-    fig_net, edge_counts = build_campaign_network_figure(
-        campaign=selected_camp,
-        accounts_by_id=data.accounts_by_id,
-        campaign_posts=camp_posts,
-        edge_filter=edge_filter_choice,
-        graph_title=readable_graph_title,
-        privacy_mode=is_privacy_mode(),
+    fig_net, edge_counts = get_campaign_network_cached(
+        data.snapshot_version,
+        str(selected_camp.get("campaign_id") or ""),
+        edge_filter_choice,
+        is_privacy_mode(),
+        readable_graph_title,
+        selected_camp,
+        data.accounts_by_id,
+        data.posts_by_account_all,
     )
     st.plotly_chart(fig_net, width="stretch", config=PLOTLY_CONFIG)
     return edge_counts

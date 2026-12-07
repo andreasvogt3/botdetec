@@ -6,10 +6,18 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 from core.constants import RISK_CRITICAL_THRESHOLD
 from core.text import parse_iso_datetime
+from ui.cache import (
+    CORE_CACHE_TTL_SECONDS,
+    get_comparison_entities_cached,
+    get_comparison_summary_cached,
+    get_export_csv_cached,
+    register_derived_cache,
+)
 from ui.comparison import (
     MODE_CONTAINERS,
     MODE_ITEMS,
@@ -18,11 +26,8 @@ from ui.comparison import (
     build_comparison_bot_type_mix_figure,
     build_comparison_country_figure,
     build_comparison_distribution_figure,
-    build_comparison_entities,
     build_comparison_score_rate_figure,
-    build_comparison_summary_df,
 )
-from ui.dashboard_data import build_export_csv, extract_yt_channel_label
 from ui.sidebar import DashboardData, ScopedData
 from ui.theme import (
     PALETTE,
@@ -51,12 +56,49 @@ _COMPARISON_DISPLAY_COLS: list[str] = [
 ]
 
 
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def _build_primary_comparison_charts_cached(
+    snapshot_version: int,
+    cmp_mode: str,
+    risk_ordered_ids: tuple[str, ...],
+    cmp_threshold: int,
+    _summary_df: pd.DataFrame,
+    _entity_data: Mapping[str, Mapping[str, Any]],
+) -> tuple[go.Figure, go.Figure, go.Figure]:
+    """Build and cache the three primary side-by-side Plotly comparison figures."""
+    del snapshot_version, cmp_mode, cmp_threshold
+    fig_sr = build_comparison_score_rate_figure(_summary_df, height=360)
+    fig_mix = build_comparison_bot_type_mix_figure(risk_ordered_ids, _entity_data, height=360)
+    fig_dist = build_comparison_distribution_figure(risk_ordered_ids, _entity_data, height=360)
+    return fig_sr, fig_mix, fig_dist
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def _build_secondary_comparison_chart_cached(
+    snapshot_version: int,
+    cmp_mode: str,
+    risk_ordered_ids: tuple[str, ...],
+    sub_chart_choice: str,
+    _entity_data: Mapping[str, Mapping[str, Any]],
+) -> tuple[go.Figure, bool]:
+    """Build and cache the secondary comparison chart (geo heatmap or 24h UTC activity)."""
+    del snapshot_version, cmp_mode
+    if sub_chart_choice == "Herkunftsländer (Heatmap)":
+        return build_comparison_country_figure(risk_ordered_ids, _entity_data, top_n=8, height=325)
+    return build_comparison_activity_figure(
+        risk_ordered_ids, _entity_data, parse_iso_datetime, height=325
+    ), True
+
+
 def _render_comparison_kpis_and_matrix(
     summary_df: pd.DataFrame,
     cmp_threshold: int,
+    export_key: tuple[Any, ...],
     timestamp_tag: str,
 ) -> None:
-    """Render benchmark KPI cards, risk-colored comparison matrix, and CSV download."""
+    """Render benchmark KPI cards, risk-colored comparison matrix, and cached CSV download."""
     top_rate_row = summary_df.iloc[0]
     top_score_row = summary_df.sort_values(by=["Ø Bot-Score", "Bot-Rate (%)"], ascending=False).iloc[0]
     total_cmp_posts = int(summary_df["Posts"].sum())
@@ -113,9 +155,10 @@ def _render_comparison_kpis_and_matrix(
 
     _, export_col = st.columns([4.8, 1.4])
     with export_col:
+        cmp_csv = get_export_csv_cached(("cmp_csv", *export_key), summary_df)
         st.download_button(
             label="Vergleich als CSV",
-            data=build_export_csv(summary_df),
+            data=cmp_csv,
             file_name=f"botdetec_comparison_{timestamp_tag}.csv",
             mime="text/csv",
             width="stretch",
@@ -123,28 +166,36 @@ def _render_comparison_kpis_and_matrix(
 
 
 def _render_comparison_charts(
+    snapshot_version: int,
     summary_df: pd.DataFrame,
     risk_ordered_ids: Sequence[str],
     entity_data: Mapping[str, Mapping[str, Any]],
     cmp_mode: str,
+    cmp_threshold: int,
 ) -> None:
-    """Render the two rows of side-by-side Plotly benchmark visualizations."""
+    """Render the two rows of cached side-by-side Plotly benchmark visualizations."""
     render_section_header(
         "Visueller Direktvergleich",
         subtitle="Kritischste Ziele stehen konsistent oben; Boxplot-Farben folgen direkt dem Ø-Bot-Score.",
         badge=cmp_mode,
     )
+    ordered_tuple = tuple(risk_ordered_ids)
+    fig_sr, fig_mix, fig_dist = _build_primary_comparison_charts_cached(
+        snapshot_version,
+        cmp_mode,
+        ordered_tuple,
+        cmp_threshold,
+        summary_df,
+        entity_data,
+    )
     score_col, mix_col = st.columns(2)
     with score_col:
-        fig_sr = build_comparison_score_rate_figure(summary_df, height=360)
         st.plotly_chart(fig_sr, width="stretch", config=PLOTLY_CONFIG)
     with mix_col:
-        fig_mix = build_comparison_bot_type_mix_figure(risk_ordered_ids, entity_data, height=360)
         st.plotly_chart(fig_mix, width="stretch", config=PLOTLY_CONFIG)
 
     dist_col, secondary_col = st.columns(2)
     with dist_col:
-        fig_dist = build_comparison_distribution_figure(risk_ordered_ids, entity_data, height=360)
         st.plotly_chart(fig_dist, width="stretch", config=PLOTLY_CONFIG)
     with secondary_col:
         sub_chart_choice = st.radio(
@@ -154,25 +205,23 @@ def _render_comparison_charts(
             label_visibility="collapsed",
             key="cmp_secondary_chart",
         )
-        if sub_chart_choice == "Herkunftsländer (Heatmap)":
-            fig_geo_cmp, has_geo_cmp = build_comparison_country_figure(
-                risk_ordered_ids, entity_data, top_n=8, height=325
-            )
-            if has_geo_cmp:
-                st.plotly_chart(fig_geo_cmp, width="stretch", config=PLOTLY_CONFIG)
-            else:
-                render_empty_state(
-                    title="Keine öffentlichen Länderangaben in den gewählten Zielen",
-                    subtitle=(
-                        "Reddit veröffentlicht keine Länderangaben pro Profil. "
-                        "Wechsle oben auf «24h-Aktivität (UTC)», um die zeitlichen Aktivitätsmuster zu vergleichen."
-                    ),
-                )
+        fig_sec, has_sec_data = _build_secondary_comparison_chart_cached(
+            snapshot_version,
+            cmp_mode,
+            ordered_tuple,
+            sub_chart_choice,
+            entity_data,
+        )
+        if has_sec_data:
+            st.plotly_chart(fig_sec, width="stretch", config=PLOTLY_CONFIG)
         else:
-            fig_act = build_comparison_activity_figure(
-                risk_ordered_ids, entity_data, parse_iso_datetime, height=325
+            render_empty_state(
+                title="Keine öffentlichen Länderangaben in den gewählten Zielen",
+                subtitle=(
+                    "Reddit veröffentlicht keine Länderangaben pro Profil. "
+                    "Wechsle oben auf «24h-Aktivität (UTC)», um die zeitlichen Aktivitätsmuster zu vergleichen."
+                ),
             )
-            st.plotly_chart(fig_act, width="stretch", config=PLOTLY_CONFIG)
 
 
 def render_compare_workspace(data: DashboardData, scoped: ScopedData) -> None:
@@ -199,13 +248,13 @@ def render_compare_workspace(data: DashboardData, scoped: ScopedData) -> None:
             key="cmp_entity_mode",
         )
 
-    ordered_ids, entity_data = build_comparison_entities(
-        posts=data.posts,
-        accounts_by_id=data.accounts_by_id,
-        campaigns=data.campaigns,
-        context_labels=data.context_labels,
-        extract_yt_channel_label=extract_yt_channel_label,
-        entity_mode=cmp_mode,
+    ordered_ids, entity_data = get_comparison_entities_cached(
+        data.snapshot_version,
+        cmp_mode,
+        data.posts,
+        data.accounts_by_id,
+        data.campaigns,
+        data.context_labels,
     )
 
     with select_col:
@@ -250,14 +299,25 @@ def render_compare_workspace(data: DashboardData, scoped: ScopedData) -> None:
         if not selected_cmp_ids:
             return
 
-    summary_df = build_comparison_summary_df(
-        selected_cmp_ids,
+    selected_tuple = tuple(selected_cmp_ids)
+    summary_df = get_comparison_summary_cached(
+        data.snapshot_version,
+        cmp_mode,
+        selected_tuple,
+        float(cmp_threshold),
+        RISK_CRITICAL_THRESHOLD,
         entity_data,
-        suspicious_threshold=float(cmp_threshold),
-        high_risk_threshold=RISK_CRITICAL_THRESHOLD,
     )
     # Keep all visual charts strictly aligned with the risk-sorted order (highest risk at top)
     risk_ordered_ids = summary_df["entity_id"].tolist()
 
-    _render_comparison_kpis_and_matrix(summary_df, cmp_threshold, scoped.timestamp_tag)
-    _render_comparison_charts(summary_df, risk_ordered_ids, entity_data, cmp_mode)
+    export_key = (data.snapshot_version, cmp_mode, selected_tuple, cmp_threshold)
+    _render_comparison_kpis_and_matrix(summary_df, cmp_threshold, export_key, scoped.timestamp_tag)
+    _render_comparison_charts(
+        data.snapshot_version,
+        summary_df,
+        risk_ordered_ids,
+        entity_data,
+        cmp_mode,
+        cmp_threshold,
+    )

@@ -86,6 +86,11 @@ def is_privacy_mode() -> bool:
     return is_write_locked()
 
 
+def is_permanent_privacy_mode() -> bool:
+    """Return True if privacy mode is permanently enforced (READ_ONLY with no admin unlock)."""
+    return is_read_only() and is_privacy_mode()
+
+
 def pseudonymize_account(account_id: str, platform: str = "") -> str:
     """Return a stable, non-reversible display pseudonym (e.g. ``YT-Account #A4F9C2``)."""
     aid = str(account_id or "").strip()
@@ -111,13 +116,18 @@ def format_public_handle(
     return str(handle or account_id)
 
 
-def redact_post_text(text: str | None, *, privacy_mode: bool | None = None) -> str:
+def redact_post_text(
+    text: str | None,
+    *,
+    privacy_mode: bool | None = None,
+    text_len: int | None = None,
+) -> str:
     """Redact raw user-authored post/comment text in privacy mode."""
     active = is_privacy_mode() if privacy_mode is None else bool(privacy_mode)
     raw = str(text or "")
     if not active:
         return raw
-    length = len(raw.strip())
+    length = int(text_len) if text_len is not None else len(raw.strip())
     return f"[Originaltext im öffentlichen Modus ausgeblendet · {length} Zeichen]"
 
 

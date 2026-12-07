@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS campaigns (
 CREATE INDEX IF NOT EXISTS idx_accounts_bot_score
     ON accounts (bot_score DESC);
 
+CREATE INDEX IF NOT EXISTS idx_accounts_bot_score_id
+    ON accounts (bot_score DESC, account_id ASC);
+
 CREATE INDEX IF NOT EXISTS idx_accounts_platform
     ON accounts (platform);
 
@@ -86,6 +89,12 @@ CREATE INDEX IF NOT EXISTS idx_posts_platform
 
 CREATE INDEX IF NOT EXISTS idx_posts_target_context
     ON posts (target_context);
+
+CREATE INDEX IF NOT EXISTS idx_posts_published_at
+    ON posts (published_at DESC NULLS LAST, post_id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_posts_updated_created
+    ON posts (COALESCE(updated_at, created_at));
 
 CREATE INDEX IF NOT EXISTS idx_posts_cluster_id
     ON posts (cluster_id)
@@ -102,6 +111,9 @@ CREATE INDEX IF NOT EXISTS idx_campaigns_target_context
 
 CREATE INDEX IF NOT EXISTS idx_campaigns_cluster_id
     ON campaigns (cluster_id);
+
+CREATE INDEX IF NOT EXISTS idx_campaigns_score_count
+    ON campaigns (avg_bot_score DESC, account_count DESC);
 
 CREATE TABLE IF NOT EXISTS watchlist (
     id SERIAL PRIMARY KEY,
