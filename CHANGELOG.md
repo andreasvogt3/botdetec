@@ -6,6 +6,29 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 
 ---
 
+## [v0.0.3-alpha] – 2026-12-14
+
+### Performance & Architektur
+- **Gemeinsamer Neon-Verbindungspool & Zero-Copy-Snapshot-Caching (`ui/cache.py`):**
+  - Ein geteilter `ThreadedConnectionPool` (`@st.cache_resource`) ersetzt die bisherigen 5 separaten DB-Verbindungen pro Cache-Miss.
+  - Accounts, Posts und Kampagnen werden gebündelt über `DatabaseClient.load_dashboard_core` mit 10-Minuten-TTL (`ttl=600`) geladen; abgebrochene Neon-Sockets nach Auto-Suspend werden sauber verworfen und Leseabfragen einmal automatisch wiederholt (`run_read_with_retry`).
+  - Im permanenten öffentlichen Read-Only-Datenschutzmodus (`is_permanent_privacy_mode`) werden rohe Post-Texte, URLs und Profil-Bios bereits auf SQL-Ebene ausgelassen (`_text_len` bleibt für Platzhalter erhalten).
+  - Gezielte Cache-Invalidierung für Watchlist- und Analyst-Label-Änderungen ohne kompletten Reload.
+- **SQL-Indizes (`database/schema.sql`):** Neue Indizes auf `accounts(bot_score DESC, account_id ASC)`, `posts(published_at DESC NULLS LAST, post_id ASC)`, `posts(COALESCE(updated_at, created_at))` und `campaigns(avg_bot_score DESC, account_count DESC)`.
+- **Schnellere Interaktionen & geringerer Rerun-Overhead:**
+  - Doppel-Rerun beim Sidebar-Seitenwechsel über `on_change`-Callback entfernt; globale Filter laufen nicht mehr unnötig auf *Hilfe* und *Scans & Watchlist* und nutzen im ungefilterten Zustand einen `O(1)`-Fast-Path mit verzögertem `accounts_df`-Bau.
+  - Länder-Erkennung (`core/geo_codes.py`) von ~300 sequenziellen Regex-Scans auf eine kombinierte Alternations-Regex + `@lru_cache(maxsize=4096)` umgestellt.
+- **Kleinere Browser-Payloads & gecachte Views:**
+  - Komprimierte WebP-UI-Assets (`assets/logo_banner_ui.webp` 26,8 KB, `assets/logo_ui.webp` 11,3 KB) reduzieren den Inline-Base64-Payload pro Rerun um ~96 %.
+  - Lagebild (`overview.py`), Vergleich (`compare.py`), Ermittlung (`investigation.py`) und Kampagnen-Graph (`campaigns.py`) nutzen gecachte Charts, voraggregierte Histogramm-Bins, vorberechnete Boxplot-Quartile, 200-Zeilen-Paginierung sowie gecachte CSV-/JSON-Exporte.
+
+### Qualitätssicherung
+- `ruff check .`: 0 Fehler
+- `mypy .`: 0 Fehler in 64 Quelldateien
+- `pytest`: 79/79 Tests bestanden (inkl. neuer Performance- & Streamlit-`AppTest`-Suite `tests/test_dashboard_performance.py`)
+
+---
+
 ## [v0.0.2-alpha] – 2026-12-04
 
 ### Hinzugefügt
@@ -39,5 +62,6 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 - **Interaktives Streamlit-Dashboard:** 5 Arbeitsbereiche (Lagebild mit Weltkarte, Vergleich, Ermittlung mit Explainable-AI-Dossier, Kampagnen-Graph, Quellen & Watchlist) sowie Hilfe-/Methodik-Bereich und Willkommens-Popup.
 - **Gestaffelter Scanplan & CI:** Automatisierter 3-Stunden-GitHub-Actions-Workflow (`watchlist_scan.yml`) mit `--due-only`, `--exclude-platform`, `force_all`-Trigger, Paginierung über bereits bekannte Kommentare sowie Read-Only-/Admin-Zugriffsschutz.
 
+[v0.0.3-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.3-alpha
 [v0.0.2-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.2-alpha
 [v0.0.1-alpha]: https://github.com/andreasvogt3/botdetec/tree/release/v.0.0.1-alpha
