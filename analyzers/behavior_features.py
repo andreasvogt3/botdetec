@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from core.constants import SUSPICIOUS_TLDS as _SUSPICIOUS_TLDS
+from core.constants import URL_SHORTENERS as _URL_SHORTENERS
 from core.text import parse_iso_datetime
 
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -24,32 +26,6 @@ _BOT_HANDLE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _WORD_RE = re.compile(r"[^\s\W_]+", re.UNICODE)
-
-_SUSPICIOUS_TLDS = {
-    ".xyz",
-    ".top",
-    ".click",
-    ".buzz",
-    ".vip",
-    ".icu",
-    ".tk",
-    ".ml",
-    ".ga",
-    ".cf",
-    ".work",
-    ".loan",
-}
-_URL_SHORTENERS = {
-    "bit.ly",
-    "tinyurl.com",
-    "rb.gy",
-    "cutt.ly",
-    "is.gd",
-    "ow.ly",
-    "shorturl.at",
-    "t.ly",
-    "tiny.cc",
-}
 _SUSPICIOUS_URL_KEYWORDS = (
     "airdrop",
     "claim",

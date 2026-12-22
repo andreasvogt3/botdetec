@@ -17,6 +17,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD, normalize_bot_type
+from core.intelligence import build_dataset_intelligence
 from database import DatabaseClient
 from ui.comparison import build_comparison_entities, build_comparison_summary_df
 from ui.dashboard_data import (
@@ -181,6 +182,26 @@ def get_world_map_figure_cached(
     """Build and cache the Plotly choropleth world map figure."""
     del snapshot_version, scope_key, min_score
     return build_world_map_figure(_country_df, metric=metric, scope=geo_scope, height=height)
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def get_intelligence_briefing_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    _accounts: Sequence[Mapping[str, Any]],
+    _posts: Sequence[Mapping[str, Any]],
+    _campaigns: Sequence[Mapping[str, Any]],
+    _context_labels: Mapping[str, str],
+) -> dict[str, Any]:
+    """Compute and cache the automatic OSINT intelligence briefing for the active filter scope."""
+    del snapshot_version, scope_key
+    return build_dataset_intelligence(
+        accounts=_accounts,
+        posts=_posts,
+        campaigns=_campaigns,
+        context_labels=_context_labels,
+    )
 
 
 @register_derived_cache

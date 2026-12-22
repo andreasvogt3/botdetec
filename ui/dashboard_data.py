@@ -18,7 +18,7 @@ import pandas as pd
 
 from collectors.reddit_source import parse_reddit_target
 from collectors.youtube_source import parse_youtube_target
-from core.constants import PLATFORM_SHORT_TAGS, normalize_bot_type
+from core.constants import PLATFORM_SHORT_TAGS, SIGNAL_LABELS, normalize_bot_type
 from core.text import (
     parse_iso_datetime,
     strip_trailing_video_id,
@@ -54,36 +54,6 @@ ACTIVE_LEARNING_MIN_PER_CLASS = 6
 
 _YT_HANDLE_URL_RE = re.compile(r"/@([A-Za-z0-9_.-]+)")
 _CAMPAIGN_NUM_RE = re.compile(r"camp[_-]?(\d+)$", re.IGNORECASE)
-
-# Central German plaintext mapping for all internal snake_case scorer indicator keys
-SIGNAL_LABELS: dict[str, str] = {
-    "suspicious_url_or_scam_cta": "Verdächtige URL / Scam-CTA",
-    "text_cluster_coordination": "Text-Cluster / Spintax",
-    "hashtag_hijacking": "Hashtag-Hijacking",
-    "moderate_hashtag_hijacking": "Erhöhte Hashtag-Streuung",
-    "hashtag_stuffing": "Hashtag-Stuffing",
-    "very_young_account": "Sehr junger Account (< 14 T.)",
-    "young_account": "Junger Account (< 30 T.)",
-    "suspicious_follow_ratio": "Auffälliges Follower-Verhältnis",
-    "numeric_handle": "Numerisches Handle",
-    "default_avatar": "Standard-Avatar",
-    "temporal_sync_burst": "Zeitlicher Sync-Burst",
-    "sync_burst": "Zeitlicher Sync-Burst",
-    "scam_reply_chain": "Scam-Antwortkette",
-    "unicode_obfuscation": "Unicode-Obfuskation",
-    "yt_burner_channel": "Junger 0-Video-Kanal",
-    "yt_zero_videos_hidden_subs": "0 Videos & versteckte Abos",
-    "yt_zero_videos_only": "Keine eigenen Videos",
-    "reddit_low_karma_new": "Junger Reddit-Account mit Minimal-Karma",
-    "reddit_sleeper_account": "Reddit Sleeper-Account (alt, kaum Karma)",
-    "reddit_auto_handle": "Auto-generiertes Reddit-Handle",
-    "reddit_reply_chain": "Reddit-Antwortkette",
-    "narrative_cluster_coordination": "Semantisches Narrativ-Cluster (LLM)",
-    "cross_target_coactivity": "Zielübergreifende Ko-Aktivität",
-    "regular_posting_cadence": "Maschinelle Posting-Taktung (Entropie)",
-    "no_sleep_window_24h": "24/7-Aktivität ohne Schlafpause",
-    "ml_anomaly_outlier": "ML-Anomalie-Ausreißer (IsolationForest)",
-}
 
 ACCOUNTS_DF_COLUMNS: list[str] = [
     "account_id",

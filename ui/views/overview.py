@@ -24,6 +24,7 @@ from ui.cache import (
     CORE_CACHE_TTL_SECONDS,
     get_country_stats_cached,
     get_export_csv_cached,
+    get_intelligence_briefing_cached,
     get_world_map_figure_cached,
     register_derived_cache,
 )
@@ -50,6 +51,11 @@ from ui.theme import (
     render_severity_pill,
     risk_color,
     style_risk_cell,
+)
+from ui.views.overview_intelligence import (
+    render_executive_briefing_section,
+    render_goals_and_motives_section,
+    render_origin_deep_dive_section,
 )
 
 _GEO_SCOPE_MAP: dict[str, str] = {
@@ -449,10 +455,10 @@ def _render_top_suspects_section(data: DashboardData, scoped: ScopedData) -> Non
 
 
 def render_overview_workspace(data: DashboardData, filters: FilterState, scoped: ScopedData) -> None:
-    """Render Workspace 1: Executive Overview & World Map."""
+    """Render Workspace 1: Executive Overview, Automatic Intelligence Briefing & World Map."""
     render_header_bar(
         title="Lagebild & Herkunftskarte",
-        subtitle="Executive-Überblick über Risikolage, geografische Verteilung der Accounts & Bots sowie prioritären Handlungsbedarf.",
+        subtitle="Executive-Überblick über Risikolage, automatische Rückschlüsse, Herkunft der Netzwerke, Ziele & prioritären Handlungsbedarf.",
         context_pills=scoped.active_pills,
     )
 
@@ -517,6 +523,18 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         st.info("Keine Accounts entsprechen den aktuellen globalen Filtern.")
         return
 
+    briefing = get_intelligence_briefing_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        scoped.accounts,
+        scoped.posts_by_selected_accounts,
+        scoped.campaigns,
+        data.context_labels,
+    )
+
+    render_executive_briefing_section(data.snapshot_version, scoped, briefing)
     _render_world_map_section(data, filters, scoped)
+    render_origin_deep_dive_section(data.snapshot_version, scoped, briefing)
     _render_risk_distribution_section(data, scoped)
+    render_goals_and_motives_section(data.snapshot_version, scoped, briefing)
     _render_top_suspects_section(data, scoped)
