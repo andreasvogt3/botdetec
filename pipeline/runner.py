@@ -547,49 +547,50 @@ def run_recalibrate(
         raw_posts = db.list_posts(platform=platform_filter)
         human_labels = db.list_account_labels()
 
-        if not raw_accounts or not raw_posts:
-            console.print("[yellow]Keine Accounts/Posts in Neon zur Rekalibrierung vorhanden.[/yellow]")
-            return {"accounts": 0, "campaigns": 0, "active_learning": False}
+    if not raw_accounts or not raw_posts:
+        console.print("[yellow]Keine Accounts/Posts in Neon zur Rekalibrierung vorhanden.[/yellow]")
+        return {"accounts": 0, "campaigns": 0, "active_learning": False}
 
-        accounts: dict[str, dict[str, Any]] = {str(a["account_id"]): dict(a) for a in raw_accounts}
-        posts: list[dict[str, Any]] = [dict(p) for p in raw_posts]
-        backfilled = backfill_post_metadata(posts)
-        if any(backfilled.values()):
-            console.print(
-                f"[dim]Metadaten-Backfill: +{backfilled['lang']} Sprachen, "
-                f"+{backfilled['hashtags']} Hashtag-Posts, +{backfilled['urls']} URL-Posts[/dim]"
-            )
-
-        nlp_by_post = _prepare_recalibrate_nlp(console, posts, with_nlp=with_nlp)
-        ts_valid = [
-            dt
-            for p in posts
-            if p.get("published_at") and (dt := parse_iso_datetime(str(p["published_at"]))) is not None
-        ]
-        ref_time = max(ts_valid) if ts_valid else datetime.now(timezone.utc)
-
-        campaigns, anomalies_by_acc, al_result = _run_behavior_scoring_and_campaigns(
-            accounts=accounts,
-            posts=posts,
-            nlp_by_post=nlp_by_post,
-            ref_time=ref_time,
-            human_labels=human_labels,
-            preserve_existing_age=True,
-            on_behavior_start=lambda: console.print(
-                f"[bold cyan]2/4[/bold cyan] Berechne Entropie, 24h-Schlafphasen, Copy-Paste & Ko-Aktivität über "
-                f"{len(accounts)} Accounts / {len(posts)} Posts..."
-            ),
-            on_scoring_start=lambda: console.print(
-                "[bold cyan]3/4[/bold cyan] Starte IsolationForest-Anomalie-Scan & Active-Learning-Kalibrierung..."
-            ),
-        )
-        all_contexts = sorted(
-            {str(p["target_context"]) for p in posts if p.get("target_context")}
-            | set(_collect_cross_target_contexts(posts))
-            | {f"cross_target:{a['platform']}" for a in accounts.values()}
+    accounts: dict[str, dict[str, Any]] = {str(a["account_id"]): dict(a) for a in raw_accounts}
+    posts: list[dict[str, Any]] = [dict(p) for p in raw_posts]
+    backfilled = backfill_post_metadata(posts)
+    if any(backfilled.values()):
+        console.print(
+            f"[dim]Metadaten-Backfill: +{backfilled['lang']} Sprachen, "
+            f"+{backfilled['hashtags']} Hashtag-Posts, +{backfilled['urls']} URL-Posts[/dim]"
         )
 
-        console.print("[bold cyan]4/4[/bold cyan] Schreibe kalibrierte Scores & Kampagnen nach Neon...")
+    nlp_by_post = _prepare_recalibrate_nlp(console, posts, with_nlp=with_nlp)
+    ts_valid = [
+        dt
+        for p in posts
+        if p.get("published_at") and (dt := parse_iso_datetime(str(p["published_at"]))) is not None
+    ]
+    ref_time = max(ts_valid) if ts_valid else datetime.now(timezone.utc)
+
+    campaigns, anomalies_by_acc, al_result = _run_behavior_scoring_and_campaigns(
+        accounts=accounts,
+        posts=posts,
+        nlp_by_post=nlp_by_post,
+        ref_time=ref_time,
+        human_labels=human_labels,
+        preserve_existing_age=True,
+        on_behavior_start=lambda: console.print(
+            f"[bold cyan]2/4[/bold cyan] Berechne Entropie, 24h-Schlafphasen, Copy-Paste & Ko-Aktivität über "
+            f"{len(accounts)} Accounts / {len(posts)} Posts..."
+        ),
+        on_scoring_start=lambda: console.print(
+            "[bold cyan]3/4[/bold cyan] Starte IsolationForest-Anomalie-Scan & Active-Learning-Kalibrierung..."
+        ),
+    )
+    all_contexts = sorted(
+        {str(p["target_context"]) for p in posts if p.get("target_context")}
+        | set(_collect_cross_target_contexts(posts))
+        | {f"cross_target:{a['platform']}" for a in accounts.values()}
+    )
+
+    console.print("[bold cyan]4/4[/bold cyan] Schreibe kalibrierte Scores & Kampagnen nach Neon...")
+    with DatabaseClient() as db:
         db.upsert_accounts(list(accounts.values()))
         db.upsert_posts(posts)
         db.replace_campaigns(campaigns, target_contexts=all_contexts)

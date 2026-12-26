@@ -109,6 +109,13 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
         except (OperationalError, InterfaceError):
             return fn()
 
+    def run_write_with_retry(self, fn: Callable[[], _T]) -> _T:
+        """Execute an idempotent write/upsert operation, retrying once if Neon closed an idle socket."""
+        try:
+            return fn()
+        except (OperationalError, InterfaceError):
+            return fn()
+
     def health_check(self) -> bool:
         """Verify database connectivity with a lightweight query."""
         with self.get_connection() as conn, conn.cursor() as cur:
@@ -197,9 +204,12 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
             for a in deduped.values()
         ]
 
-        with self.get_connection() as conn, conn.cursor() as cur:
-            execute_values(cur, query, values, page_size=page_size)
-        return len(values)
+        def _exec_accounts() -> int:
+            with self.get_connection() as conn, conn.cursor() as cur:
+                execute_values(cur, query, values, page_size=page_size)
+            return len(values)
+
+        return self.run_write_with_retry(_exec_accounts)
 
     def upsert_posts(
         self,
@@ -276,9 +286,12 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
             for p in deduped.values()
         ]
 
-        with self.get_connection() as conn, conn.cursor() as cur:
-            execute_values(cur, query, values, page_size=page_size)
-        return len(values)
+        def _exec_posts() -> int:
+            with self.get_connection() as conn, conn.cursor() as cur:
+                execute_values(cur, query, values, page_size=page_size)
+            return len(values)
+
+        return self.run_write_with_retry(_exec_posts)
 
     def replace_campaigns(
         self,
@@ -339,21 +352,23 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
             for c in campaigns
         ]
 
-        with self.get_connection() as conn, conn.cursor() as cur:
-            if target_contexts is not None:
-                contexts = list(dict.fromkeys(str(ctx) for ctx in target_contexts if ctx))
-                if contexts:
-                    cur.execute(
-                        "DELETE FROM campaigns WHERE target_context = ANY(%s);",
-                        (contexts,),
-                    )
-            else:
-                cur.execute("DELETE FROM campaigns;")
+        def _exec_campaigns() -> int:
+            with self.get_connection() as conn, conn.cursor() as cur:
+                if target_contexts is not None:
+                    contexts = list(dict.fromkeys(str(ctx) for ctx in target_contexts if ctx))
+                    if contexts:
+                        cur.execute(
+                            "DELETE FROM campaigns WHERE target_context = ANY(%s);",
+                            (contexts,),
+                        )
+                else:
+                    cur.execute("DELETE FROM campaigns;")
 
-            if values:
-                execute_values(cur, insert_query, values, page_size=page_size)
+                if values:
+                    execute_values(cur, insert_query, values, page_size=page_size)
+            return len(values)
 
-        return len(values)
+        return self.run_write_with_retry(_exec_campaigns)
 
     def get_top_accounts(
         self,
