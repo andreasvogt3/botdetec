@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>🌐 Live-Dashboard:</strong> <a href="https://botdetec.streamlit.app/"><strong>https://botdetec.streamlit.app/</strong></a><br />
-  <sub>Version <code>v0.0.5-alpha</code> (<a href="CHANGELOG.md">Changelog</a>) · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
+  <sub>Version <code>v0.0.6-alpha</code> (<a href="CHANGELOG.md">Changelog</a>) · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
 </p>
 
 ---
@@ -23,7 +23,7 @@
 4. [Architektur & Projektstruktur](#architektur--projektstruktur)
 5. [Schnellstart & Installation](#schnellstart--installation)
 6. [Konfiguration (.env & Zugriffssteuerung)](#konfiguration-env--zugriffssteuerung)
-7. [Dashboard-Anleitung (5 Arbeitsbereiche)](#dashboard-anleitung-5-arbeitsbereiche)
+7. [Dashboard-Anleitung (4 Arbeitsbereiche)](#dashboard-anleitung-4-arbeitsbereiche)
 8. [CLI-Referenz (Kommandozeile)](#cli-referenz-kommandozeile)
 9. [Methodik: Bot-Score-Vergabe, False-Positive- & Duplikat-Schutz](#methodik-bot-score-vergabe-false-positive---duplikat-schutz)
 
@@ -287,43 +287,26 @@ python3 main.py fetch-x --hashtag <HASHTAG> --max 50 --source playwright
 
 ---
 
-## Dashboard-Anleitung (5 Arbeitsbereiche)
+## Dashboard-Anleitung (4 Arbeitsbereiche)
 
-In der linken **Sidebar** findest du die Navigation, eine eingeklappte Live-Übersicht deiner **Watchlist** sowie **globale Filter** (Plattform, YouTube-Kanal, Video / Post / Hashtag, Mindest-Bot-Score, Bot-Typ) inkl. *Filter zurücksetzen*.
+In der schlanken **Sidebar** findest du die Navigation über **4 Arbeitsbereiche**, direkte Schnellfilter für **Plattform** (`Alle · YT · RD · X`) und **Themen-/Konfliktfeld** sowie eingeklappte **Erweiterte Filter** (YouTube-Kanal, Video / Post / Hashtag, Mindest-Bot-Score, Bot-Typ) inkl. *Filter zurücksetzen*.
 
-### 1. Lagebild & Weltkarte
-- **Executive KPIs:** Analysierte Accounts, Hochverdächtige (`>= 70`), erkannte Kampagnen und Ø Bot-Score.
-- **Weltkarte (Herkunftsländer):** Interaktive Choropleth-Karte auf Basis öffentlicher YouTube-Kanal-Länder und X-Profil-Standorte (Reddit stellt kein öffentliches Länderfeld bereit) — umschaltbar nach Account-Fokus (`Alle Accounts >= 0`, `Auffällig & Bots >= 40`, `Hochverdächtig >= 70`), Farb-Metrik (`Accounts`, `Verdächtig >= 40`, `Ø Bot-Score`, `Bot-Anteil %`) und Region (`Weltweit`, `Europa`, `Nordamerika`, `Asien`) inkl. Top-Länder-Ranking und **CSV-Export**.
-- **Risiko- & Typ-Verteilung** (mit Option zum Ausblenden von Score 0 und logarithmischer Y-Achse) sowie **Top-5 Handlungsbedarf** mit 1-Klick-Sprung ins Account-Dossier.
+### 1. Lagebild
+- **4 Executive-KPIs:** Analysierte Accounts, Hochverdächtige (`>= 70`) inkl. Trend-Delta, erkannte Kampagnen und Ø Bot-Score inkl. Top-Konfliktfeld.
+- **Above-the-Fold Hero-Split:** Links der umschaltbare Hauptchart (*Aktivitätstrend · Konfliktthemen · Weltkarte*), rechts kompakte Kernbefunde, dominierende Motive und Top-Narrative inkl. PII-freiem Markdown-Briefing-Export.
+- **4 flache Detail-Tabs:** *Herkunft & Zeiten* (Länder-Lift, 24h-UTC-Schlafphasen, Geo-Zeit-Diskrepanz & Weltkarten-CSV), *Ziele & Motive* (5 Motiv-Kategorien, betroffene Ziele, entschärfte Domains), *Risiko & Plattformen* (Typ-Mix & Score-Verteilung) sowie *Top-Auffälligkeiten* mit 1-Klick-Sprung ins Account-Dossier.
 
-### 2. Vergleich (Benchmark)
-- Wähle die **Vergleichsebene**:
-  - `Kanäle, Subreddits & Hashtags` (YouTube-Kanäle vs. Reddit-Subreddits vs. X-Hashtags)
-  - `Videos & Reddit-Posts` (einzelne YouTube-Videos vs. einzelne Reddit-Threads)
-  - `Plattformen` (`YouTube` vs. `X (Twitter)` vs. `Reddit`)
-- Vergleiche beliebig viele Ziele direkt nebeneinander anhand einer **Vergleichsmatrix** (inkl. CSV-Export) und vier synchronisierten Charts:
-  - **Ø Bot-Score & Bot-Rate (%)** im Gruppenvergleich
-  - **Bot-Typ-Zusammensetzung (100%-Balken)**
-  - **Bot-Score-Verteilung (Box-Plot)**
-  - **Top-Herkunftsländer (Heatmap)** oder **normiertes 24h-Aktivitätsprofil (UTC)**
+### 2. Netzwerke & Vergleich
+- **Koordinierte Kampagnen:** Interaktiver **NetworkX-/Plotly-Graph** zielbezogener und zielübergreifender (`cross_target:<plattform>`) Bot-Cluster mit Konfliktthema, extrahierten Narrativ-Keywords (`topic_keywords`), Kanten-Filtern (`Alle`, `Text-Cluster`, `Narrativ-Cluster`, `Ko-Aktivität`, `Copy-Paste`, `Sync-Burst`, Antwortketten) und **★ frühestem Account**.
+- **Quellen-Benchmark:** Direktvergleich auf drei Ebenen (*Kanäle, Subreddits & Hashtags*, *Videos & Reddit-Posts*, *Plattformen*) anhand einer risikocodierten Vergleichsmatrix (inkl. CSV-Export) sowie vier synchronisierter Charts (Ø Bot-Score & Bot-Rate, 100%-Typ-Mix, Box-Plot, Länder-Heatmap / 24h-UTC-Profil).
 
-### 3. Ermittlung (Accounts, Dossier & Kommentare)
-- **Verdächtige Accounts & Dossier:** Kompakt-Tabelle mit Bot-Score-Fortschrittsbalken, Herkunftsland, Gruppierung (Bot-Typ, Quelle / Ziel, Land, Plattform) und CSV-/JSON-Export. Ein Klick auf eine Tabellenzeile lädt direkt darunter das **Explainable-AI-Dossier** (alle ausgelösten Signale mit deutschen Klartext-Labels + Gewichtungen, **ML- & Verhaltens-Telemetrie** mit IsolationForest-Anomalie-Score, Active-Learning-Wahrscheinlichkeit, Stunden-Entropie, 24h-Schlafpause & Ko-Aktivität, plattformspezifische KPIs inkl. Reddit-Karma, festes 24h-Profil `00–23 UTC` mit Burst-Badge, Direktlink zum Profil und alle Posts des Accounts).
-- **Human-in-the-Loop Feedback:** Direkt im Dossier kannst du jeden Account per 1-Klick als **Bot bestätigen**, **Als Mensch markieren** oder das Label wieder entfernen (`account_labels` in Neon). Ab **`6` Bot-** und **`6` Mensch-Labels** aktiviert sich automatisch das erklärbare Active-Learning-Modell.
-- **Verdächtige Kommentare & Posts:** Darstellung als **Evidence Cards** oder kompakte Tabelle mit Volltextsuche, Direktlink zum Original-Kommentar/Post, Signal-Chips (inkl. Narrativ-Cluster, Ko-Aktivität, Bot-Taktung & 24/7-Aktivität) und CSV-Export.
+### 3. Ermittlung
+- **Verdächtige Accounts & Dossier:** Kompakt-Tabelle mit Bot-Score-Fortschrittsbalken, Herkunftsland, Gruppierung und CSV-/JSON-Export. Ein Zeilenklick lädt direkt darunter das **Explainable-AI-Dossier** (alle ausgelösten Signale mit deutschen Klartext-Labels + Gewichtungen, ML-/Entropie-Telemetrie, 24h-Profil `00–23 UTC` und Human-in-the-Loop-Feedback *Bot / Mensch* für Active Learning ab `6/6` Labels).
+- **Verdächtige Kommentare & Posts:** Darstellung als **Evidence Cards** oder kompakte Tabelle mit Volltextsuche, Signal-Chips und CSV-Export.
 
-### 4. Kampagnen & Netzwerk
-- Interaktiver **NetworkX-/Plotly-Graph** koordinierter Bot-Cluster — sowohl **zielbezogen** (einzelnes Video, Subreddit oder Hashtag) als auch **zielübergreifend** (`cross_target:<plattform>`) über mehrere Scans hinweg.
-- Kanten-Filter für `Alle`, `Text-Cluster`, `Narrativ-Cluster` (LLM-Paraphrasen), `Ko-Aktivität` (zielübergreifende Überlappung), `Sync-Burst` sowie `YouTube-Antwortkette` bzw. `Reddit-Antwortkette`.
-- Der früheste Account wird als **★ Patient Zero** hervorgehoben und lässt sich direkt im Dossier öffnen.
-
-### 5. Scans, Watchlist, ML-Rekalibrierung & Datenbank-Reset
-- **YouTube-Kanal & Video-Auswahl:** Kanal-Handle (`@Kanalname`), Kanal-URL, Channel-ID oder Video-URL prüfen, **Shorts (> 3 Min.) optional ausblenden**, gewünschte Videos per Checkbox wählen und mit einem Klick abrufen & analysieren.
-- **X-Hashtag-Auswahl:** Kommagetrennte Hashtags (`#<Hashtag1>, #<Hashtag2>`) sofort analysieren oder speichern, inkl. Status-Hinweis (`X API`, `Playwright-Session aktiv` oder `Demo-Fallback`).
-- **Reddit-Subreddit & Thread:** Subreddits (`r/<Subreddit>`) oder einzelne Thread-URLs scannen, inkl. Status-Hinweis (`Arctic Shift (Live-API)`, `Reddit API (OAuth2)` oder `Demo-Fallback`).
-- **Gespeicherte Watchlist:** Aktiv/Pausiert-Schalter, gezielter Einzel-Scan (`▶`), Löschen oder **alle aktiven Ziele mit einem Klick scannen**.
-- **ML-Kalibrierung & Active Learning:** Zeigt den aktuellen Stand der verifizierten Bot-/Mensch-Labels sowie der IsolationForest-Kalibrierung und startet per 1-Klick eine schnelle **Neon-Bestands-Rekalibrierung** (`python3 main.py recalibrate` — ohne MiniLM/PyTorch neu zu laden).
-- **Danger Zone (eingeklappt):** Nach Aktivieren der Bestätigungs-Checkbox kannst du alle Analysedaten leeren (Watchlist bleibt erhalten), einen kompletten Reset inkl. Watchlist durchführen oder gezielt ein einzelnes Ziel (Video, Post, Subreddit oder Hashtag) entfernen.
+### 4. System & Methodik
+- **Scans & Watchlist:** Live-Scans für YouTube (inkl. Shorts-Filter), X-Hashtags und Reddit-Subreddits/-Threads, persistente Watchlist (aktiv/pausiert, Einzel- oder Komplett-Scan), 1-Klick-**ML-Kalibrierung** (`recalibrate` inkl. optionalem globalem NLP-Clustering) und eingeklappte **Danger Zone** (in öffentlichen Read-Only-Instanzen geschützt).
+- **Hilfe & Methodik:** Transparente Erklärung von Projektarchitektur, allen 4 Arbeitsbereichen, Multi-Signal-Scoring, False-Positive-Deckeln und Rechenbeispielen.
 
 ---
 

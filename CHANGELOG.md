@@ -6,6 +6,30 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 
 ---
 
+## [v0.0.6-alpha] – 2026-12-26
+
+### Geändert & Neu gestaltet
+- **Fokussierte 4-Workspace-Architektur (`app.py`, `ui/dashboard_data.py`, `ui/views/networks.py`, `ui/views/system.py`):**
+  - Konsolidierung von 6 auf 4 klare Arbeitsbereiche: **Lagebild**, **Netzwerke & Vergleich** (Kampagnen-Graph + Quellen-Benchmark per Segmented Control), **Ermittlung** (Accounts/Dossier + Verdächtige Posts) und **System & Methodik** (Scans & Watchlist + Hilfe & Methodik).
+  - Entfernung des blockierenden Erstbesuchs-Welcome-Popups beim Laden des Dashboards (weiterhin optional im Bereich *System & Methodik → Hilfe & Methodik* aufrufbar).
+  - Alle Legacy-View-Konstanten (`VIEW_CAMPAIGNS`, `VIEW_COMPARE`, `VIEW_SOURCES`, `VIEW_HELP`) bleiben als Aliase abwärtskompatibel erhalten.
+- **Schlanke Sidebar & neuer Konfliktfeld-Filter (`ui/sidebar.py`, `ui/cache.py`):**
+  - Kompakte Brand-Zeile statt 16:9-Banner, entfernte Sidebar-Watchlist-Liste, direkte Schnellfilter für Plattform (`Alle · YT · RD · X`) und **Themen-/Konfliktfeld** (*Ukraine / Russland*, *Nahost / Israel-Gaza*, *Iran*, *Taiwan / China* usw.) sowie eingeklappte `Erweiterte Filter`.
+- **Ruhiges 2-Stufen-Lagebild & modernes Dark-Slate-Design (`ui/views/overview.py`, `ui/views/overview_intelligence.py`, `ui/styles.css`, `ui/theme.py`):**
+  - 4 Executive-KPIs (inkl. Trend-Delta & Top-Konfliktfeld), Above-the-Fold Hero-Split mit umschaltbarem Hauptchart (*Aktivitätstrend · Konfliktthemen · Weltkarte*) und kompakten Kernbefunden inkl. Top-Narrativen.
+  - 4 flache Detail-Tabs ohne verschachtelte Tabs (*Herkunft & Zeiten*, *Ziele & Motive*, *Risiko & Plattformen*, *Top-Auffälligkeiten*) sowie ein einziger ruhiger Footer-Disclaimer.
+  - Neuer `segmented_selector`-Helfer (`st.segmented_control` ab Streamlit 1.40 mit Radio-Fallback & Stale-State-Schutz).
+- **Sichtbare `v0.0.5`-Signale im Kampagnen-Graph (`ui/views/campaigns.py`, `ui/network_graph.py`):**
+  - Kampagnen-Karten zeigen jetzt das Konfliktthema und extrahierte PII-freie `topic_keywords` als Chips.
+  - Zielübergreifende Copy-Paste-Kanten (`cross_target_duplicate`) sind als eigener Kanten-Filter (`Copy-Paste`), im Graphen und in den Koordinations-Kennzahlen sichtbar.
+
+### Qualitätssicherung
+- `tests/test_dashboard_performance.py`: Smoke-Test auf die 4 konsolidierten Workspaces (ohne Welcome-Popup-Workaround) umgestellt und Unit-Test für den Konfliktfeld-Filter ergänzt.
+- `ruff check app.py ui/ tests/test_dashboard_performance.py`: **All checks passed** (0 Fehler, alle geänderten Module unter McCabe `C901 <= 15`).
+- 34/34 Stdlib-Unit-Tests (`test_intelligence`, `test_data_quality_v05`, `test_scorer`, `test_behavior_features`) grün.
+
+---
+
 ## [v0.0.5-alpha] – 2026-12-26
 
 ### Hinzugefügt
