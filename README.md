@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>🌐 Live-Dashboard:</strong> <a href="https://botdetec.streamlit.app/"><strong>https://botdetec.streamlit.app/</strong></a><br />
-  <sub>Version <code>v0.0.3-alpha</code> (<a href="CHANGELOG.md">Changelog</a>) · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
+  <sub>Version <code>v0.0.4-alpha</code> (<a href="CHANGELOG.md">Changelog</a>) · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
 </p>
 
 ---
@@ -96,11 +96,12 @@ botdetec/
 │   ├── favicon.png                   # Browser-Tab-Favicon (128x128)
 │   └── logo_banner.png               # Hero-Banner "DETECT • ANALYZE • OSINT" (16:9, README)
 ├── core/
-│   ├── constants.py                  # Domänen-Konstanten, neutralisierte Taxonomie & Schwellenwerte
+│   ├── constants.py                  # Domänen-Konstanten, Signal-Labels, TLDs/Shortener & Schwellenwerte
 │   ├── env.py                        # .env-Loader, Pfad-Konstanten & JSON-Export-Helfer
 │   ├── text.py                       # Zeitstempel-, Hashtag-, Dateinamen- & API-Key-Redaction-Helfer
 │   ├── geo_codes.py                  # ISO-Ländercodes & Standort-Normalisierung
-│   └── console.py                    # UTF-8-sichere Rich-Konsole
+│   ├── console.py                    # UTF-8-sichere Rich-Konsole
+│   └── intelligence/                 # Deterministische OSINT-Datensatz-Analyse (origin, goals, briefing, report)
 ├── collectors/
 │   ├── youtube_collector.py          # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
 │   ├── youtube_source.py             # YouTube-URL-/Handle-/Video-ID-Parser
@@ -140,6 +141,7 @@ botdetec/
 │   ├── pipeline_runner.py            # Live-Scan- & Rekalibrierungs-Ausführung aus dem Dashboard
 │   └── views/
 │       ├── overview.py               # Workspace: Lagebild (KPIs, Weltkarte, Risiko-Verteilung)
+│       ├── overview_intelligence.py  # Automatische Lage-Analyse, Herkunfts-Vertiefung & Motiv-Charts
 │       ├── compare.py                # Workspace: Plattformübergreifender Vergleich & Benchmarking
 │       ├── investigation.py          # Workspace: Ermittlung (Account-Tabelle, Evidence-Feed & Dossier)
 │       ├── campaigns.py              # Workspace: Koordinierte Kampagnen & Netzwerk-Graph
@@ -156,6 +158,7 @@ botdetec/
 │   ├── test_collectors_and_geo.py    # Unit-Tests für Collectoren, Paginierung, DB-Helfer & Geo-Codes
 │   ├── test_comparison.py            # Unit-Tests für plattformübergreifende Vergleichsebenen
 │   ├── test_dashboard_performance.py # Unit- & Streamlit-AppTest-Suite für Caching, Pooling & UI-Performance
+│   ├── test_intelligence.py          # Unit-Tests für OSINT-Datensatz-Analyse, Lift, UTC-Korridor & Motive
 │   ├── test_main_and_app_helpers.py  # Unit-Tests für CLI-, Normalizer- & Dashboard-Helfer
 │   ├── test_network_profiler.py      # Unit-Tests für NetworkX-Kampagnenerkennung & Patient Zero
 │   ├── test_reddit_collector.py      # Unit-Tests für Reddit/Arctic-Shift-Parser & Pipeline

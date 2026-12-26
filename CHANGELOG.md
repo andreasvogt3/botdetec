@@ -6,6 +6,25 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 
 ---
 
+## [v0.0.4-alpha] – 2026-12-26
+
+### Hinzugefügt
+- **Automatische OSINT-Datensatz-Analyse im Lagebild (`core/intelligence/`, `ui/views/overview_intelligence.py`):**
+  - **Executive Lage-Briefing:** Deterministische, filter-reaktive Auswertung mit Gesamtrisiko-Einstufung (`NIEDRIG` / `MODERAT` / `ERHÖHT` / `KRITISCH`), Daten-Konfidenz, Kampagnen-Vernetzungsgrad, Plattform-Hotspots, dominanten Taktiken (TTPs), Account-Infrastrukturprofil (Wegwerf-/Burner-Accounts, Sleeper, 24/7-Automatisierung) sowie PII-freiem Markdown-Export (`.md`).
+  - **Multi-Indikator-Herkunftsanalyse (`core/intelligence/origin.py`):** Länder-Überrepräsentation (**Lift vs. Baseline**), 24h-UTC-Aktivitäts- & Schlafphasen-Analyse mit Zeitzonen-Korridor und **Geo-Zeit-Diskrepanz-Erkennung**, Sprach-/Unicode-Obfuskations-Abgleich, monatliche Account-Erstellungskohorten (inkl. Batch-Registrierungs-Erkennung) sowie Kampagnen-Herkunftsmix (konzentriert vs. international verteilt).
+  - **Ziele- & Motiv-Analyse (`core/intelligence/goals.py`):** Automatische Zuordnung auffälliger Accounts in 5 Motiv-Kategorien (*Finanz-/Krypto-Scam & Phishing*, *Narrativ-Steuerung & Astroturfing*, *Reichweiten-Hijacking & Clickbait*, *Engagement- & Reichweiten-Farming*, *Infrastruktur- & Schläfer-Bestand*), Ranking der meistbetroffenen Ziele, zielübergreifende Accounts, Top-Hashtags sowie automatisch entschärfte Ziel-Domains (Defanging, inkl. schemaloser URLs wie `t.me/…` oder `bit.ly/…`).
+- **Gecachte Intelligence-Briefings & Charts (`ui/cache.py`, `ui/views/overview_intelligence.py`):** Vollständig über `@register_derived_cache` + `@st.cache_resource` auf `(snapshot_version, scope_key)` gecacht, ohne ML-/LLM-Startup-Abhängigkeiten und 100 % kompatibel mit dem `PUBLIC_PRIVACY_MODE`.
+
+### Geändert
+- **Single Source of Truth für Domänen-Konstanten (`core/constants.py`):** `SIGNAL_LABELS`, `SUSPICIOUS_TLDS` und `URL_SHORTENERS` zentralisiert und in `ui/dashboard_data.py`, `analyzers/behavior_features.py` sowie `core/intelligence/` wiederverwendet.
+- **README:** Version auf `v0.0.4-alpha` aktualisiert und Projektstruktur um `core/intelligence/`, `ui/views/overview_intelligence.py` und `tests/test_intelligence.py` ergänzt.
+
+### Qualitätssicherung
+- Neue Unit-Test-Suite `tests/test_intelligence.py`: 9/9 Tests bestanden (inkl. leere/unauffällige Datensätze, Länder-Lift, Reddit ohne Land, Zeitzonen-Korridor & Geo-Zeit-Diskrepanz, 24/7-Muster, Mitternachts-Ruhefenster, schemalose URLs & Filter-Scoping).
+- Alle neuen und geänderten Module unter McCabe-Komplexitätsgrenze (`C901 <= 15`) und fehlerfrei per `py_compile` verifiziert.
+
+---
+
 ## [v0.0.3-alpha] – 2026-12-14
 
 ### Performance & Architektur
@@ -62,6 +81,7 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 - **Interaktives Streamlit-Dashboard:** 5 Arbeitsbereiche (Lagebild mit Weltkarte, Vergleich, Ermittlung mit Explainable-AI-Dossier, Kampagnen-Graph, Quellen & Watchlist) sowie Hilfe-/Methodik-Bereich und Willkommens-Popup.
 - **Gestaffelter Scanplan & CI:** Automatisierter 3-Stunden-GitHub-Actions-Workflow (`watchlist_scan.yml`) mit `--due-only`, `--exclude-platform`, `force_all`-Trigger, Paginierung über bereits bekannte Kommentare sowie Read-Only-/Admin-Zugriffsschutz.
 
+[v0.0.4-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.4-alpha
 [v0.0.3-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.3-alpha
 [v0.0.2-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.2-alpha
 [v0.0.1-alpha]: https://github.com/andreasvogt3/botdetec/tree/release/v.0.0.1-alpha
