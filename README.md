@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>🌐 Live-Dashboard:</strong> <a href="https://botdetec.streamlit.app/"><strong>https://botdetec.streamlit.app/</strong></a><br />
-  <sub>Version <code>v0.0.4-alpha</code> (<a href="CHANGELOG.md">Changelog</a>) · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
+  <sub>Version <code>v0.0.5-alpha</code> (<a href="CHANGELOG.md">Changelog</a>) · Öffentliche Instanz im Read-Only-Modus · Automatisch befüllt über GitHub Actions · Vollständig selbst hostbar für eigene Ziele</sub>
 </p>
 
 ---
@@ -99,9 +99,10 @@ botdetec/
 │   ├── constants.py                  # Domänen-Konstanten, Signal-Labels, TLDs/Shortener & Schwellenwerte
 │   ├── env.py                        # .env-Loader, Pfad-Konstanten & JSON-Export-Helfer
 │   ├── text.py                       # Zeitstempel-, Hashtag-, Dateinamen- & API-Key-Redaction-Helfer
+│   ├── text_signals.py               # Spracherkennung, Hashtag-/URL-Extraktion, Keywords & Konfliktfelder
 │   ├── geo_codes.py                  # ISO-Ländercodes & Standort-Normalisierung
 │   ├── console.py                    # UTF-8-sichere Rich-Konsole
-│   └── intelligence/                 # Deterministische OSINT-Datensatz-Analyse (origin, goals, briefing, report)
+│   └── intelligence/                 # Deterministische OSINT-Analyse (origin, goals, trends, briefing, report)
 ├── collectors/
 │   ├── youtube_collector.py          # YouTube Data API v3, Kanal-/Video-Resolver & Shorts-Filter
 │   ├── youtube_source.py             # YouTube-URL-/Handle-/Video-ID-Parser
@@ -116,15 +117,16 @@ botdetec/
 ├── analyzers/
 │   ├── nlp_features.py               # MiniLM-Embeddings, Hashtag-Hijacking, Spintax- & Narrativ-Cluster
 │   ├── behavior_features.py          # Profilsignale, Entropie/24h-Schlafanalyse, Bursts & Ko-Aktivität
+│   ├── coordination_signals.py       # Zielübergreifendes Copy-Paste & Rapid-Upload-Swarm-Erkennung
 │   ├── ml_calibrator.py              # IsolationForest-Anomalie-Score & Active-Learning-Kalibrierung
 │   ├── scorer.py                     # Gewichteter Bot-Score (0–100), FP-Schutz, ML-Blend & 5 Muster-Typen
 │   └── network_profiler.py           # NetworkX-Kampagnenerkennung (Ziel & Cross-Target) + Patient Zero
 ├── pipeline/
-│   ├── normalizer.py                 # Einheitliche Normalisierung der Roh-JSON-Exporte (YouTube, X, Reddit)
-│   └── runner.py                     # Analyse- & Rekalibrierungs-Pipeline inkl. Rich-Auswertung
+│   ├── normalizer.py                 # Einheitliche Normalisierung & Metadaten-Backfill (YouTube, X, Reddit)
+│   └── runner.py                     # Analyse- & globale Rekalibrierungs-Pipeline inkl. Rich-Auswertung
 ├── database/
 │   ├── schema.sql                    # Neon-PostgreSQL-Schema (accounts, posts, campaigns, watchlist, account_labels)
-│   ├── db_client.py                  # Pooled Neon-Client-Fassade & Analyse-CRUD (Batch-Upserts)
+│   ├── db_client.py                  # Pooled Neon-Client-Fassade, Retry-Logik & Batch-Upserts
 │   ├── watchlist_mixin.py            # Watchlist-CRUD, Kanonisierung & Deduplizierung
 │   └── maintenance_mixin.py          # 30-Tage-TTL-Purge, Reset, Analyst-Labels & Tabellen-Zähler
 ├── ui/
@@ -141,14 +143,14 @@ botdetec/
 │   ├── pipeline_runner.py            # Live-Scan- & Rekalibrierungs-Ausführung aus dem Dashboard
 │   └── views/
 │       ├── overview.py               # Workspace: Lagebild (KPIs, Weltkarte, Risiko-Verteilung)
-│       ├── overview_intelligence.py  # Automatische Lage-Analyse, Herkunfts-Vertiefung & Motiv-Charts
+│       ├── overview_intelligence.py  # Automatische Lage-Analyse, Herkunfts-Vertiefung, Narrative & Trends
 │       ├── compare.py                # Workspace: Plattformübergreifender Vergleich & Benchmarking
 │       ├── investigation.py          # Workspace: Ermittlung (Account-Tabelle, Evidence-Feed & Dossier)
 │       ├── campaigns.py              # Workspace: Koordinierte Kampagnen & Netzwerk-Graph
 │       ├── sources.py                # Workspace: Quellen, Live-Scans, Watchlist, ML & Datenpflege
 │       └── help.py                   # Workspace: Hilfe, Methodik & Erstbesuchs-Hinweise
 ├── .github/workflows/
-│   └── watchlist_scan.yml            # Gestaffelter 3h-Watchlist-Scan (GitHub Actions, ohne X)
+│   └── watchlist_scan.yml            # Gestaffelter 3h-Watchlist-Scan inkl. Purge & Global-Recalibrate
 ├── scripts/
 │   ├── seed_watchlist.py             # Idempotenter Seed für die gestaffelte Konflikt-Watchlist
 │   ├── inspect_data.py               # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
@@ -158,6 +160,7 @@ botdetec/
 │   ├── test_collectors_and_geo.py    # Unit-Tests für Collectoren, Paginierung, DB-Helfer & Geo-Codes
 │   ├── test_comparison.py            # Unit-Tests für plattformübergreifende Vergleichsebenen
 │   ├── test_dashboard_performance.py # Unit- & Streamlit-AppTest-Suite für Caching, Pooling & UI-Performance
+│   ├── test_data_quality_v05.py      # Unit-Tests für Metadaten-Backfill, Copy-Paste, Upload-Swarm & Trends
 │   ├── test_intelligence.py          # Unit-Tests für OSINT-Datensatz-Analyse, Lift, UTC-Korridor & Motive
 │   ├── test_main_and_app_helpers.py  # Unit-Tests für CLI-, Normalizer- & Dashboard-Helfer
 │   ├── test_network_profiler.py      # Unit-Tests für NetworkX-Kampagnenerkennung & Patient Zero

@@ -6,6 +6,32 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 
 ---
 
+## [v0.0.5-alpha] – 2026-12-26
+
+### Hinzugefügt
+- **Metadaten-Extraktion & In-Place-Backfill (`core/text_signals.py`, `pipeline/normalizer.py`):**
+  - Leichtgewichtige, abhängigkeitsfreie Extraktion von `#hashtags`, URLs (inkl. `www.` sowie `t.me`/`bit.ly`), mehrsprachiger Spracherkennung (`de`, `en`, `ru`, `uk`, `ar`, `fa`, `he`, `fr`, `es`, `tr`, `pl`, `zh`, `ja`, `ko`), PII-freien Themen-Schlüsselbegriffen, Konfliktfeld-Klassifikation und Copy-Paste-Fingerprinting.
+  - YouTube- und Reddit-Normalizer befüllen ab sofort `lang`, `hashtags`, `urls` sowie `video_published_at`; `backfill_post_metadata` reichert bestehende Neon-Posts ohne Datenbank-Reset an.
+- **Politische & zielübergreifende Koordinations-Signale (`analyzers/coordination_signals.py`):**
+  - `cross_target_duplicate` (*Zielübergreifendes Copy-Paste*): Erkennt identische substanzielle Texte (`>= 30 Zeichen`) über mehrere Videos/Subreddits hinweg inkl. neuer Kampagnen-Kanten.
+  - `rapid_upload_swarm` (*Schnell-Schwarm nach Upload*): Erkennt koordinierte Kommentar-Schwärme innerhalb von 5 Min. nach YouTube-Upload mit False-Positive-Guard für organische Abonnenten.
+- **PII-freie Narrativ-Keywords, Konfliktfelder & Tagesverlauf (`core/intelligence/trends.py`, `analyzers/nlp_features.py`, `analyzers/network_profiler.py`):**
+  - Text-/Narrativ-Cluster und Kampagnen speichern jetzt PII-freie `topic_keywords` und ein `conflict_topic` (*Ukraine / Russland*, *Nahost / Israel-Gaza*, *Iran*, *Taiwan / China*, *Innenpolitik & Medien*, *Krypto / Finanzen*).
+  - Neue Tabs *Konfliktfelder & aktive Narrative* sowie *Tagesverlauf & Trend* im Lagebild (`ui/views/overview_intelligence.py`) und Abschnitt 4 im Markdown-Briefing.
+- **Automatisches globales Recalibrate in CI (`.github/workflows/watchlist_scan.yml`, `main.py`, `ui/views/sources.py`):**
+  - Jeder 3h-Watchlist-Scan führt am Ende automatisch `python3 main.py recalibrate` aus (inkl. optionalem `--with-nlp` / `recalibrate_with_nlp` für globales MiniLM-Clustering).
+
+### Behoben & Verbessert
+- **Neon-Dashboard-Query (`database/db_client.py`):** Spalte `lang` im `posts`-SELECT von `load_dashboard_core` ergänzt, damit Sprachanalysen im Dashboard greifen.
+- **Neon-Serverless-Stabilität (`database/db_client.py`, `pipeline/runner.py`):** `run_recalibrate` schließt den DB-Pool während langer CPU-NLP-Phasen und öffnet für Schreibvorgänge eine frische Verbindung; `run_write_with_retry` sichert `upsert_accounts`, `upsert_posts` und `replace_campaigns` bei geschlossenen Idle-Sockets ab.
+- **Lazy Imports (`analyzers/__init__.py`, `pipeline/__init__.py`):** Umstellung auf PEP-562-Lazy-Exports für schnelleren Start ohne unnötiges Laden von `numpy`/`rich`.
+
+### Qualitätssicherung
+- Neue Test-Suite `tests/test_data_quality_v05.py` (34/34 Unit-Tests inkl. `test_intelligence.py`, `test_scorer.py`, `test_behavior_features.py` bestanden).
+- Produktiver Backfill- & Global-NLP-Lauf auf Neon (`17.795 Accounts`, `35.660 Posts`, `+32.076 Sprachen`, `12 Kampagnen`, `268 Anomalien`) erfolgreich abgeschlossen.
+
+---
+
 ## [v0.0.4-alpha] – 2026-12-26
 
 ### Hinzugefügt
@@ -81,6 +107,7 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 - **Interaktives Streamlit-Dashboard:** 5 Arbeitsbereiche (Lagebild mit Weltkarte, Vergleich, Ermittlung mit Explainable-AI-Dossier, Kampagnen-Graph, Quellen & Watchlist) sowie Hilfe-/Methodik-Bereich und Willkommens-Popup.
 - **Gestaffelter Scanplan & CI:** Automatisierter 3-Stunden-GitHub-Actions-Workflow (`watchlist_scan.yml`) mit `--due-only`, `--exclude-platform`, `force_all`-Trigger, Paginierung über bereits bekannte Kommentare sowie Read-Only-/Admin-Zugriffsschutz.
 
+[v0.0.5-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.5-alpha
 [v0.0.4-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.4-alpha
 [v0.0.3-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.3-alpha
 [v0.0.2-alpha]: https://github.com/andreasvogt3/botdetec/releases/tag/v0.0.2-alpha
