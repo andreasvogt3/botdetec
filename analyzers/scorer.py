@@ -41,6 +41,8 @@ WEIGHT_CROSS_TARGET_COACTIVITY = 16.0
 WEIGHT_REGULAR_CADENCE = 14.0
 WEIGHT_NO_SLEEP_24H = 16.0
 WEIGHT_ML_ANOMALY_OUTLIER = 10.0
+WEIGHT_CROSS_TARGET_DUPLICATE = 18.0
+WEIGHT_RAPID_UPLOAD_SWARM = 12.0
 
 # Signal activation & false-positive protection thresholds
 HIJACKING_HIGH_THRESHOLD = 0.50
@@ -78,6 +80,10 @@ _BEHAVIOR_SUMMARY_KEYS = (
     "coactivity_peer_count",
     "coactivity_shared_targets",
     "coactivity_sync_targets",
+    "in_cross_target_duplicate",
+    "duplicate_target_count",
+    "duplicate_peer_count",
+    "in_rapid_upload_swarm",
     "regular_posting_cadence",
     "no_sleep_window_24h",
     "hourly_entropy",
@@ -507,6 +513,15 @@ class BotScorer:
                 True,
             )
 
+        BotScorer._collect_temporal_and_ml_signals(account_behavior, anomaly_info, add_signal)
+
+    @staticmethod
+    def _collect_temporal_and_ml_signals(
+        account_behavior: Mapping[str, Any],
+        anomaly_info: Mapping[str, Any],
+        add_signal: _SignalAdder,
+    ) -> None:
+        """Evaluate temporal cadence/24h, cross-target copy-paste, upload swarm, and ML anomaly signals."""
         if account_behavior.get("regular_posting_cadence"):
             cv_val = account_behavior.get("inter_arrival_cv")
             add_signal(
@@ -522,6 +537,25 @@ class BotScorer:
                 "no_sleep_window_24h",
                 WEIGHT_NO_SLEEP_24H,
                 f"Durchgehende 24/7-Aktivität ohne menschliche Schlafpause (längste Inaktivität: {sleep_h}h).",
+                True,
+            )
+
+        if account_behavior.get("in_cross_target_duplicate"):
+            dup_targets = int(account_behavior.get("duplicate_target_count") or 0)
+            dup_peers = int(account_behavior.get("duplicate_peer_count") or 0)
+            peer_note = f" (geteilt mit {dup_peers} weiteren Account(s))" if dup_peers else ""
+            add_signal(
+                "cross_target_duplicate",
+                WEIGHT_CROSS_TARGET_DUPLICATE,
+                f"Identischer substanzieller Text über {dup_targets} verschiedene Ziele hinweg{peer_note}.",
+                True,
+            )
+
+        if account_behavior.get("in_rapid_upload_swarm"):
+            add_signal(
+                "rapid_upload_swarm",
+                WEIGHT_RAPID_UPLOAD_SWARM,
+                "Teilnahme an frühem Kommentar-Schwarm innerhalb weniger Minuten nach Video-Upload.",
                 True,
             )
 
@@ -553,6 +587,8 @@ class BotScorer:
             "suspicious_follow_ratio",
             "in_sync_burst",
             "in_cross_target_coactivity",
+            "in_cross_target_duplicate",
+            "in_rapid_upload_swarm",
             "regular_posting_cadence",
             "no_sleep_window_24h",
         )
@@ -651,7 +687,11 @@ class BotScorer:
         in_burst = bool(behavior.get("in_sync_burst"))
         has_cluster = bool(nlp_summary.get("clusters"))
         has_narrative = bool(nlp_summary.get("narrative_clusters"))
-        in_coactivity = bool(behavior.get("in_cross_target_coactivity"))
+        in_coactivity = bool(
+            behavior.get("in_cross_target_coactivity")
+            or behavior.get("in_cross_target_duplicate")
+            or behavior.get("in_rapid_upload_swarm")
+        )
         susp_follow = bool(behavior.get("suspicious_follow_ratio"))
         in_scam_chain = bool(behavior.get("in_scam_reply_chain"))
         cadence_anom = bool(

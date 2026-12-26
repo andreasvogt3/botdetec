@@ -19,6 +19,10 @@ on:
         description: "Alle aktiven Einträge unabhängig vom Intervall scannen"
         type: boolean
         default: false
+      recalibrate_with_nlp:
+        description: "Globales MiniLM-Narrativ-Clustering über den gesamten Neon-Bestand ausführen"
+        type: boolean
+        default: false
 
 concurrency:
   group: watchlist-scan
@@ -58,3 +62,11 @@ jobs:
 
       - name: Purge expired data (30-day TTL)
         run: python3 main.py purge --days 30
+
+      - name: Recalibrate global signals, metadata backfill & campaigns
+        run: |
+          RECAL_FLAGS=""
+          if [ "${{ inputs.recalibrate_with_nlp }}" = "true" ]; then
+            RECAL_FLAGS="--with-nlp"
+          fi
+          python3 main.py recalibrate $RECAL_FLAGS

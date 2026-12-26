@@ -11,6 +11,7 @@ from typing import Any
 from core.constants import BOT_TYPE_BENIGN
 from core.geo_codes import normalize_country_code
 from core.text import parse_iso_datetime
+from core.text_signals import detect_language, extract_hashtags, extract_urls
 
 
 def discover_json_files(input_path: Path) -> list[Path]:
@@ -97,6 +98,8 @@ def _normalize_reddit_export(
             if permalink.startswith("/")
             else permalink or f"https://www.reddit.com/r/{subreddit_name}"
         )
+        comment_text = str(raw_comment.get("text") or "")
+        merged_urls = list(dict.fromkeys([*(raw_comment.get("urls") or []), *extract_urls(comment_text)]))
         posts.append(
             {
                 "post_id": f"reddit:{comment_id}",
@@ -106,10 +109,10 @@ def _normalize_reddit_export(
                 "target_context": target_context,
                 "parent_post_id": f"reddit:{parent_id}" if parent_id else None,
                 "is_reply": bool(raw_comment.get("is_reply", False)),
-                "text": raw_comment.get("text") or "",
-                "lang": None,
-                "hashtags": [],
-                "urls": list(raw_comment.get("urls") or []),
+                "text": comment_text,
+                "lang": detect_language(comment_text),
+                "hashtags": extract_hashtags(comment_text),
+                "urls": merged_urls,
                 "published_at": raw_comment.get("created_at"),
                 "like_count": int(raw_comment.get("score") or 0),
                 "cluster_id": None,
@@ -185,6 +188,7 @@ def _normalize_youtube_export(
             }
 
         parent_raw = raw_comment.get("parent_id")
+        yt_text = str(raw_comment.get("text_original") or raw_comment.get("text_display") or "")
         posts.append(
             {
                 "post_id": f"youtube:{comment_id}",
@@ -194,10 +198,10 @@ def _normalize_youtube_export(
                 "target_context": target_context,
                 "parent_post_id": f"youtube:{parent_raw}" if parent_raw else None,
                 "is_reply": bool(raw_comment.get("is_reply", False)),
-                "text": raw_comment.get("text_original") or raw_comment.get("text_display") or "",
-                "lang": None,
-                "hashtags": [],
-                "urls": [],
+                "text": yt_text,
+                "lang": detect_language(yt_text),
+                "hashtags": extract_hashtags(yt_text),
+                "urls": extract_urls(yt_text),
                 "published_at": raw_comment.get("published_at"),
                 "like_count": int(raw_comment.get("like_count") or 0),
                 "cluster_id": None,
@@ -206,6 +210,7 @@ def _normalize_youtube_export(
                 "raw_metadata": {
                     "video_id": video_id,
                     "video_title": video_title,
+                    "video_published_at": video_meta.get("video_published_at"),
                     "video_url": video_url,
                     "comment_url": f"https://www.youtube.com/watch?v={video_id}&lc={comment_id}",
                     "source_channel_id": source_ch_id,
@@ -273,6 +278,9 @@ def _normalize_x_export(
         parent_ref = next((r.get("id") for r in refs if r.get("id")), None)
         metrics = raw_tweet.get("public_metrics") or {}
 
+        tweet_text = str(raw_tweet.get("text") or "")
+        raw_lang = str(raw_tweet.get("lang") or "").strip().lower()
+        resolved_lang = raw_lang if raw_lang and raw_lang not in ("und", "unknown", "none") else detect_language(tweet_text)
         posts.append(
             {
                 "post_id": f"x:{tweet_id}",
@@ -282,10 +290,10 @@ def _normalize_x_export(
                 "target_context": target_context,
                 "parent_post_id": f"x:{parent_ref}" if parent_ref else None,
                 "is_reply": is_reply,
-                "text": raw_tweet.get("text") or "",
-                "lang": raw_tweet.get("lang"),
-                "hashtags": list(raw_tweet.get("hashtags") or []),
-                "urls": list(raw_tweet.get("urls") or []),
+                "text": tweet_text,
+                "lang": resolved_lang,
+                "hashtags": list(raw_tweet.get("hashtags") or []) or extract_hashtags(tweet_text),
+                "urls": list(dict.fromkeys([*(raw_tweet.get("urls") or []), *extract_urls(tweet_text)])),
                 "published_at": raw_tweet.get("created_at"),
                 "like_count": int(metrics.get("like_count") or 0),
                 "cluster_id": None,
@@ -300,6 +308,34 @@ def _normalize_x_export(
         )
 
     return target_context
+
+
+def backfill_post_metadata(posts: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """Enrich existing Neon posts in place with missing ``lang``, ``hashtags``, and ``urls``."""
+    updated = {"lang": 0, "hashtags": 0, "urls": 0}
+    for post in posts:
+        text = str(post.get("text") or "")
+        if not text:
+            continue
+        cur_lang = str(post.get("lang") or "").strip().lower()
+        if not cur_lang or cur_lang in ("und", "unknown", "none"):
+            detected = detect_language(text)
+            if detected:
+                post["lang"] = detected
+                updated["lang"] += 1
+        if not post.get("hashtags"):
+            tags = extract_hashtags(text)
+            if tags:
+                post["hashtags"] = tags
+                updated["hashtags"] += 1
+        existing_urls = list(post.get("urls") or [])
+        extracted_urls = extract_urls(text)
+        if extracted_urls:
+            merged = list(dict.fromkeys([*existing_urls, *extracted_urls]))
+            if len(merged) > len(existing_urls):
+                post["urls"] = merged
+                updated["urls"] += 1
+    return updated
 
 
 def load_and_normalize_exports(

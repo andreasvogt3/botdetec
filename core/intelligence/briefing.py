@@ -17,6 +17,7 @@ from .origin import (
     compute_language_signals,
     compute_timezone_profile,
 )
+from .trends import compute_conflict_and_narrative_insights, compute_daily_trends
 
 _PLATFORM_DISPLAY: dict[str, str] = {"youtube": "YouTube", "x": "X", "reddit": "Reddit"}
 
@@ -268,7 +269,27 @@ def build_dataset_intelligence(
     goals = compute_goals_and_targets(
         accounts, suspicious_accounts, posts, campaigns, signal_map, ctx_labels, suspicious_cutoff, high_risk_cutoff
     )
+    trends = compute_daily_trends(posts, accounts_by_id, suspicious_cutoff)
+    narratives = compute_conflict_and_narrative_insights(
+        posts, campaigns, accounts_by_id, ctx_labels, suspicious_cutoff
+    )
     risk_level, risk_severity = _determine_risk_level(suspicious_rate_pct, high_risk_rate_pct, len(campaigns))
+
+    key_findings = _build_key_findings(
+        total_accounts=total_accounts,
+        suspicious_count=suspicious_count,
+        high_risk_count=high_risk_count,
+        suspicious_rate_pct=suspicious_rate_pct,
+        campaigns_count=len(campaigns),
+        campaign_coverage_pct=campaign_coverage_pct,
+        platform_breakdown=platform_breakdown,
+        top_signals=top_signals,
+        infrastructure=infrastructure,
+        origin_summary=origin_summary,
+        goals_summary=goals["goals_summary"],
+    )
+    if suspicious_count > 0:
+        _append_conflict_and_trend_finding(key_findings, narratives, trends)
 
     return {
         "summary": {
@@ -288,19 +309,7 @@ def build_dataset_intelligence(
             "platform_breakdown": platform_breakdown,
             "top_signals": top_signals,
             "infrastructure": infrastructure,
-            "key_findings": _build_key_findings(
-                total_accounts=total_accounts,
-                suspicious_count=suspicious_count,
-                high_risk_count=high_risk_count,
-                suspicious_rate_pct=suspicious_rate_pct,
-                campaigns_count=len(campaigns),
-                campaign_coverage_pct=campaign_coverage_pct,
-                platform_breakdown=platform_breakdown,
-                top_signals=top_signals,
-                infrastructure=infrastructure,
-                origin_summary=origin_summary,
-                goals_summary=goals["goals_summary"],
-            ),
+            "key_findings": key_findings,
         },
         "origin": {
             "geo_coverage": geo_coverage,
@@ -313,4 +322,27 @@ def build_dataset_intelligence(
             "origin_summary": origin_summary,
         },
         "goals": goals,
+        "trends": trends,
+        "narratives": narratives,
     }
+
+
+def _append_conflict_and_trend_finding(
+    findings: list[str],
+    narratives: Mapping[str, Any],
+    trends: Mapping[str, Any],
+) -> None:
+    dom_conflict = narratives.get("dominant_conflict")
+    parts: list[str] = []
+    if dom_conflict and dom_conflict["topic"] != "Sonstiges":
+        parts.append(
+            f"Themen-Hotspot ist **{dom_conflict['topic']}** "
+            f"({dom_conflict['suspicious']} auffällige Accounts, Bot-Anteil {dom_conflict['bot_rate_pct']:.1f} %)."
+        )
+    if trends["direction"] != "Unzureichende Historie":
+        sign = "+" if trends["delta_pp"] > 0 else ""
+        parts.append(
+            f"Aktivitätstrend: **{trends['direction']}** ({sign}{trends['delta_pp']:.1f} Pp. vs. Vorperiode)."
+        )
+    if parts:
+        findings.append("**Themenfokus & Verlauf:** " + " ".join(parts))

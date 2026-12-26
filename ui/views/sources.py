@@ -575,6 +575,12 @@ def _render_ml_calibration_section(data: DashboardData) -> None:
                 index=0,
                 key="ml_recal_platform",
             )
+            recal_with_nlp = st.checkbox(
+                "Inkl. globalem NLP-Clustering",
+                value=False,
+                key="ml_recal_with_nlp",
+                help="Berechnet zusätzlich MiniLM-Narrativ-Cluster & Schlüsselbegriffe über den gesamten Bestand (dauert länger).",
+            )
         with trigger_col:
             st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
             if st.button(
@@ -587,8 +593,10 @@ def _render_ml_calibration_section(data: DashboardData) -> None:
                 cli_args = ["recalibrate"]
                 if recal_plat != "Alle Plattformen":
                     cli_args.extend(["--platform", recal_plat])
+                if recal_with_nlp:
+                    cli_args.append("--with-nlp")
                 with st.spinner(
-                    "Kalibriere Entropie, Ko-Aktivität, IsolationForest & Active Learning in Neon..."
+                    "Kalibriere Metadaten-Backfill, Copy-Paste, Ko-Aktivität, IsolationForest & Active Learning in Neon..."
                 ):
                     ok_rec, log_rec = run_cli(cli_args)
                 clear_all_dashboard_caches()

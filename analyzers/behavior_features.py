@@ -16,6 +16,8 @@ from core.constants import SUSPICIOUS_TLDS as _SUSPICIOUS_TLDS
 from core.constants import URL_SHORTENERS as _URL_SHORTENERS
 from core.text import parse_iso_datetime
 
+from .coordination_signals import detect_cross_target_duplicates, flag_rapid_upload_swarms
+
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _TRAILING_DIGITS_RE = re.compile(r"\d{4,}$")
 _HANDLE_PREFIX_STRIP_RE = re.compile(r"^(?:@|u/)", re.IGNORECASE)
@@ -461,11 +463,13 @@ class BehaviorFeatureExtractor:
             self._flag_sync_bursts(platform, group, nlp_by_post, post_features)
             if platform in ("youtube", "reddit"):
                 self._flag_scam_reply_chains(group, post_features)
+            flag_rapid_upload_swarms(platform, group, account_features, post_features)
 
         coactivity_by_account, _ = self.compute_cross_target_coactivity(
             posts=posts,
             historical_activity=historical_activity,
         )
+        duplicates_by_account, _ = detect_cross_target_duplicates(posts=posts)
         ts_by_account = self._collect_account_timestamps(account_features, posts, historical_activity)
         self._aggregate_post_signals_to_accounts(
             account_features=account_features,
@@ -473,6 +477,7 @@ class BehaviorFeatureExtractor:
             post_features=post_features,
             ts_by_account=ts_by_account,
             coactivity_by_account=coactivity_by_account,
+            duplicates_by_account=duplicates_by_account,
         )
         return account_features, post_features
 
@@ -491,6 +496,8 @@ class BehaviorFeatureExtractor:
                 "burst_peer_count": 0,
                 "burst_window_seconds": None,
                 "in_scam_reply_chain": False,
+                "in_rapid_upload_swarm": False,
+                "upload_lag_seconds": None,
             }
         return post_features
 
@@ -603,17 +610,20 @@ class BehaviorFeatureExtractor:
         post_features: Mapping[str, Mapping[str, Any]],
         ts_by_account: Mapping[str, Mapping[str, Any]],
         coactivity_by_account: Mapping[str, Mapping[str, Any]],
+        duplicates_by_account: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         """Aggregate post-level behavioral flags, temporal stats, and co-activity onto each account."""
         posts_by_account: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for post in posts:
             posts_by_account[str(post["account_id"])].append(post)
+        dup_map = duplicates_by_account or {}
 
         for aid, acc_feat in account_features.items():
             acc_posts = posts_by_account.get(aid, [])
             acc_post_feats = [post_features[str(p["post_id"])] for p in acc_posts]
             temporal_stats = self.extract_temporal_features(list(ts_by_account.get(aid, {}).values()))
             coact = coactivity_by_account.get(aid) or {}
+            dup = dup_map.get(aid) or {}
 
             acc_feat["post_count_in_dataset"] = len(acc_posts)
             acc_feat["temporal_stats"] = temporal_stats
@@ -626,6 +636,9 @@ class BehaviorFeatureExtractor:
             acc_feat["coactivity_peer_count"] = int(coact.get("peer_count") or 0)
             acc_feat["coactivity_shared_targets"] = int(coact.get("max_shared_targets") or 0)
             acc_feat["coactivity_sync_targets"] = int(coact.get("max_sync_targets") or 0)
+            acc_feat["in_cross_target_duplicate"] = bool(dup.get("in_cross_target_duplicate"))
+            acc_feat["duplicate_target_count"] = int(dup.get("duplicate_target_count") or 0)
+            acc_feat["duplicate_peer_count"] = int(dup.get("duplicate_peer_count") or 0)
             acc_feat["has_suspicious_url"] = any(f["has_suspicious_url"] for f in acc_post_feats)
             acc_feat["has_scam_cta"] = any(f["has_scam_cta"] for f in acc_post_feats)
             acc_feat["has_unicode_obfuscation"] = any(
@@ -637,6 +650,9 @@ class BehaviorFeatureExtractor:
             )
             acc_feat["in_scam_reply_chain"] = any(
                 f["in_scam_reply_chain"] for f in acc_post_feats
+            )
+            acc_feat["in_rapid_upload_swarm"] = any(
+                f.get("in_rapid_upload_swarm") for f in acc_post_feats
             )
             acc_feat["avg_like_count"] = round(
                 sum(int(p.get("like_count") or 0) for p in acc_posts) / max(1, len(acc_posts)),

@@ -573,6 +573,7 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
                 parent_post_id,
                 is_reply,
                 {post_text_expr},
+                lang,
                 hashtags,
                 published_at,
                 like_count,

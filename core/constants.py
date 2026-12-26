@@ -98,4 +98,6 @@ SIGNAL_LABELS: dict[str, str] = {
     "regular_posting_cadence": "Maschinelle Posting-Taktung (Entropie)",
     "no_sleep_window_24h": "24/7-Aktivität ohne Schlafpause",
     "ml_anomaly_outlier": "ML-Anomalie-Ausreißer (IsolationForest)",
+    "rapid_upload_swarm": "Schnell-Schwarm nach Upload",
+    "cross_target_duplicate": "Zielübergreifendes Copy-Paste",
 }

@@ -12,8 +12,10 @@ from typing import Any
 import networkx as nx
 
 from core.constants import BOT_TYPE_BENIGN, BOT_TYPE_CAMPAIGN, RISK_CAMPAIGN_THRESHOLD
+from core.text_signals import classify_conflict_topic, extract_topic_keywords
 
 from .behavior_features import BehaviorFeatureExtractor, parse_iso_datetime
+from .coordination_signals import detect_cross_target_duplicates
 
 
 def cross_target_context(platform: str, target_contexts: Iterable[str]) -> str:
@@ -95,6 +97,35 @@ def _find_campaign_time_bounds(
             latest_dt = dt
 
     return earliest_dt, latest_dt, patient_zero_id
+
+
+def _summarize_campaign_topics(
+    comp_posts: Sequence[Mapping[str, Any]],
+    target_context: str,
+) -> tuple[list[str], str]:
+    """Extract PII-free top keywords and conflict topic for a campaign's posts."""
+    texts = [str(p.get("text") or "") for p in comp_posts if p.get("text")]
+    hashtags = [str(h) for p in comp_posts for h in (p.get("hashtags") or [])]
+    context_hints: list[str] = [target_context]
+    stored_keywords: Counter[str] = Counter()
+
+    for post in comp_posts:
+        raw_meta = post.get("raw_metadata") or {}
+        for key in ("video_title", "post_title", "source_channel_title", "subreddit"):
+            if raw_meta.get(key):
+                context_hints.append(str(raw_meta[key]))
+        nlp = post.get("nlp_metrics") or {}
+        for kw in (nlp.get("narrative_keywords") or nlp.get("cluster_keywords") or ()):
+            if kw:
+                stored_keywords[str(kw)] += 1
+
+    keywords = (
+        extract_topic_keywords(texts, top_n=5)
+        if texts
+        else [kw for kw, _ in stored_keywords.most_common(5)]
+    )
+    topic = classify_conflict_topic(" ".join(context_hints[:12]), texts, hashtags)
+    return keywords, topic
 
 
 class NetworkProfiler:
@@ -359,6 +390,7 @@ class NetworkProfiler:
                 if earliest_dt and latest_dt
                 else None
             )
+            topic_keywords, conflict_topic = _summarize_campaign_topics(comp_posts, target_context)
 
             campaigns.append(
                 {
@@ -385,6 +417,8 @@ class NetworkProfiler:
                         "clusters_involved": sorted(cluster_counts.keys()),
                         "shared_suspicious_urls": shared_urls,
                         "top_hashtags": top_hashtags,
+                        "topic_keywords": topic_keywords,
+                        "conflict_topic": conflict_topic,
                     },
                 }
             )
@@ -402,18 +436,22 @@ class NetworkProfiler:
             posts=posts,
             historical_activity=historical_activity,
         )
+        _, dup_edges_by_plat = detect_cross_target_duplicates(posts=posts)
         posts_by_plat: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for post in posts:
             posts_by_plat[str(post["platform"])].append(post)
 
         campaigns: list[dict[str, Any]] = []
-        all_platforms = sorted(set(coact_edges_by_plat.keys()) | set(posts_by_plat.keys()))
+        all_platforms = sorted(
+            set(coact_edges_by_plat.keys()) | set(dup_edges_by_plat.keys()) | set(posts_by_plat.keys())
+        )
         for platform in all_platforms:
             plat_posts = posts_by_plat.get(platform, [])
             ct_graph = self._build_cross_target_graph(
                 accounts=accounts,
                 plat_posts=plat_posts,
                 coact_edges=coact_edges_by_plat.get(platform, []),
+                duplicate_edges=dup_edges_by_plat.get(platform, []),
             )
             acc_plat_posts: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
             for post in plat_posts:
@@ -434,12 +472,17 @@ class NetworkProfiler:
         accounts: Mapping[str, Mapping[str, Any]],
         plat_posts: Sequence[Mapping[str, Any]],
         coact_edges: Sequence[tuple[str, str, dict[str, Any]]],
+        duplicate_edges: Sequence[tuple[str, str, dict[str, Any]]] = (),
     ) -> nx.Graph:
-        """Build a platform-wide graph combining co-activity and cross-target narrative clusters."""
+        """Build a platform-wide graph combining co-activity, duplicates, and cross-target narrative clusters."""
         ct_graph = nx.Graph()
         for u, v, edge_meta in coact_edges:
             _add_cross_target_edge(
                 ct_graph, accounts, u, v, "cross_target_coactivity", edge_meta.get("shared_targets") or ()
+            )
+        for u, v, edge_meta in duplicate_edges:
+            _add_cross_target_edge(
+                ct_graph, accounts, u, v, "cross_target_duplicate", edge_meta.get("shared_targets") or ()
             )
 
         narr_acc_targets: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -514,6 +557,7 @@ class NetworkProfiler:
                 shared_targets_all or plat_targets,
             )
             scope_id = scoped_ctx.rsplit(":", 1)[-1]
+            topic_keywords, conflict_topic = _summarize_campaign_topics(comp_posts, scoped_ctx)
             campaigns.append(
                 {
                     "campaign_id": f"{platform}:cross_target:{scope_id}:camp_{ct_idx}",
@@ -537,6 +581,8 @@ class NetworkProfiler:
                         "graph_density": round(float(nx.density(subgraph)), 4),
                         "burst_span_seconds": burst_span,
                         "shared_targets": sorted(shared_targets_all),
+                        "topic_keywords": topic_keywords,
+                        "conflict_topic": conflict_topic,
                     },
                 }
             )

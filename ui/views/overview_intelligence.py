@@ -401,19 +401,68 @@ def render_origin_deep_dive_section(
         )
 
 
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def _build_trend_figure_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    _daily_rows: Sequence[Mapping[str, Any]],
+) -> go.Figure:
+    """Build and cache the daily suspicious post share & volume trend chart."""
+    del snapshot_version, scope_key
+    dates = [str(r["date"]) for r in _daily_rows]
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="Auffällige Posts",
+            x=dates,
+            y=[int(r["suspicious_posts"]) for r in _daily_rows],
+            marker_color="rgba(239, 68, 68, 0.45)",
+            yaxis="y",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            name="Auffälligkeits-Anteil (%)",
+            x=dates,
+            y=[float(r["suspicious_share_pct"]) for r in _daily_rows],
+            mode="lines+markers",
+            line={"color": PALETTE["warning"], "width": 2.4},
+            yaxis="y2",
+            hovertemplate="<b>%{x}</b><br>Anteil: %{y:.1f}%<extra></extra>",
+        )
+    )
+    apply_plotly_theme(fig, height=280, title="Tagesverlauf: Auffällige Posts & Risiko-Anteil (%)")
+    fig.update_layout(
+        xaxis_title="Datum (UTC)",
+        yaxis={"title": "Auffällige Posts"},
+        yaxis2={
+            "title": "Anteil (%)",
+            "overlaying": "y",
+            "side": "right",
+            "range": [0, 100],
+            "showgrid": False,
+        },
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 1.0, "xanchor": "right"},
+    )
+    return fig
+
+
 def render_goals_and_motives_section(
     snapshot_version: int,
     scoped: ScopedData,
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render suspected botnet goals/motives, top targeted contexts, hashtags, and defanged domains."""
+    """Render suspected botnet goals/motives, conflict topics, active narratives, and daily trends."""
     goals = briefing["goals"]
+    narratives = briefing.get("narratives") or {}
+    trends = briefing.get("trends") or {}
     dom = goals["dominant_motive"]
     badge = f"Hauptmotiv: {dom['label']}" if dom else "Keine auffälligen Ziele"
 
     render_section_header(
-        "Ziele & Motive — Was verfolgen die Botnetzwerke?",
-        subtitle="Automatische Motiv-Zuordnung auf Basis von Bot-Typen, Koordinationssignalen, Ziel-Kontexten, Hashtags und verlinkten Domains.",
+        "Ziele, Narrative & Verlauf — Was verfolgen die Botnetzwerke?",
+        subtitle="Motiv-Zuordnung, Themen-/Konfliktfelder, PII-freie aktive Narrative und zeitliche Entwicklung im aktiven Filter.",
         badge=badge,
     )
     if not dom:
@@ -421,13 +470,92 @@ def render_goals_and_motives_section(
         return
 
     st.info(goals["goals_summary"])
-    motive_col, target_col = st.columns([1.05, 1.15])
-    with motive_col:
-        fig_motives = _build_motives_figure_cached(snapshot_version, scoped.scope_key, goals["motives"])
-        st.plotly_chart(fig_motives, width="stretch", config=PLOTLY_CONFIG)
+    tab_motives, tab_narratives, tab_trends = st.tabs(
+        [
+            "Motive & betroffene Ziele",
+            "Konfliktfelder & aktive Narrative",
+            "Tagesverlauf & Trend",
+        ]
+    )
 
-    with target_col:
-        _render_targets_and_artifacts(goals)
+    with tab_motives:
+        motive_col, target_col = st.columns([1.05, 1.15])
+        with motive_col:
+            fig_motives = _build_motives_figure_cached(snapshot_version, scoped.scope_key, goals["motives"])
+            st.plotly_chart(fig_motives, width="stretch", config=PLOTLY_CONFIG)
+        with target_col:
+            _render_targets_and_artifacts(goals)
+
+    with tab_narratives:
+        _render_conflicts_and_narratives_tab(narratives)
+
+    with tab_trends:
+        _render_trends_tab(snapshot_version, scoped.scope_key, trends)
+
+
+def _render_conflicts_and_narratives_tab(narratives: Mapping[str, Any]) -> None:
+    conf_col, narr_col = st.columns([1.0, 1.15])
+    conflicts = narratives.get("conflict_breakdown") or []
+    active_narrs = narratives.get("active_narratives") or []
+
+    with conf_col:
+        st.markdown("**Belastung nach Themen-/Konfliktfeld**")
+        if conflicts:
+            cdf = pd.DataFrame(
+                [
+                    {
+                        "Themenfeld": c["topic"],
+                        "Accounts": c["accounts"],
+                        "Verd.": c["suspicious"],
+                        "Posts": c["posts"],
+                        "Bot %": c["bot_rate_pct"],
+                    }
+                    for c in conflicts[:8]
+                ]
+            )
+            styled = cdf.style.map(style_risk_cell, subset=["Bot %"]).format({"Bot %": "{:.1f}%"})
+            st.dataframe(styled, width="stretch", height=235, hide_index=True)
+        else:
+            st.caption("Keine Themenzuordnung im aktuellen Filter verfügbar.")
+
+    with narr_col:
+        st.markdown("**Aktive Narrative & Schlüsselbegriffe (PII-frei)**")
+        if active_narrs:
+            ndf = pd.DataFrame(
+                [
+                    {
+                        "Schlüsselbegriffe / Narrativ": n["label"][:46],
+                        "Thema": n["conflict_topic"],
+                        "Plattf.": n["platform"].upper(),
+                        "Acc": n["accounts"],
+                        "Posts": n["posts"],
+                        "Quelle": n["source"],
+                    }
+                    for n in active_narrs[:8]
+                ]
+            )
+            st.dataframe(ndf, width="stretch", height=235, hide_index=True)
+        else:
+            st.caption("Noch keine aktiven Kampagnen- oder Narrativ-Cluster mit Schlüsselbegriffen im aktuellen Filter.")
+
+
+def _render_trends_tab(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    trends: Mapping[str, Any],
+) -> None:
+    rows = trends.get("daily_rows") or []
+    if not rows:
+        st.caption("Keine datierten Posts im aktuellen Filter für einen Tagesverlauf vorhanden.")
+        return
+    fig_trend = _build_trend_figure_cached(snapshot_version, scope_key, rows)
+    st.plotly_chart(fig_trend, width="stretch", config=PLOTLY_CONFIG)
+    delta = float(trends.get("delta_pp") or 0.0)
+    st.caption(
+        f"Trend ({trends.get('days_covered', 0)} Tage): **{trends.get('direction', '-')}** "
+        f"({delta:+.1f} Pp. vs. Vorperiode) · "
+        f"Peak-Tag: `{trends.get('peak_day') or '-'}` ({trends.get('peak_suspicious_posts', 0)} auffällige Posts)."
+    )
 
 
 def _render_targets_and_artifacts(goals: Mapping[str, Any]) -> None:

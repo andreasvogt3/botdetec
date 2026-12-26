@@ -100,6 +100,7 @@ EDGE_TYPE_STYLE: dict[str, tuple[str, str, str]] = {
     "shared_text_cluster": ("#EF4444", "Text-Cluster (DBSCAN)", "solid"),
     "narrative_cluster": ("#C084FC", "Narrativ-Cluster (LLM)", "longdash"),
     "cross_target_coactivity": ("#10B981", "Zielübergreifende Ko-Aktivität", "dashdot"),
+    "cross_target_duplicate": ("#F97316", "Zielübergreifendes Copy-Paste", "solid"),
     "sync_burst": ("#F59E0B", "Sync-Burst (<= 60s)", "dot"),
     "youtube_reply_chain": ("#38BDF8", "YouTube-Antwortkette", "dash"),
     "reddit_reply_chain": ("#F472B6", "Reddit-Antwortkette", "dash"),

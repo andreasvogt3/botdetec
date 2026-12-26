@@ -675,13 +675,18 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
 
     recal_parser = subparsers.add_parser(
         "recalibrate",
-        help="Recalibrate Neon accounts & campaigns (entropy, co-activity, IsolationForest, Active Learning).",
+        help="Recalibrate Neon accounts & campaigns (metadata backfill, entropy, duplicates, co-activity, ML).",
     )
     recal_parser.add_argument(
         "--platform",
         choices=_PLATFORMS,
         default=None,
         help="Optional platform filter for recalibration.",
+    )
+    recal_parser.add_argument(
+        "--with-nlp",
+        action="store_true",
+        help="Also re-run global MiniLM semantic narrative clustering & keyword extraction across Neon.",
     )
 
     purge_parser = subparsers.add_parser(
@@ -775,7 +780,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], Any]] = {
         exclude_platforms=a.exclude_platform,
         due_only=a.due_only,
     ),
-    "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform),
+    "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform, with_nlp=a.with_nlp),
     "purge": lambda a: run_purge(days=a.days, dry_run=a.dry_run),
     "clear-db": lambda a: run_clear_db(
         confirmed=a.yes,

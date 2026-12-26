@@ -59,6 +59,8 @@ _NARRATIVE_SIGNALS = frozenset(
         "narrative_cluster_coordination",
         "text_cluster_coordination",
         "cross_target_coactivity",
+        "cross_target_duplicate",
+        "rapid_upload_swarm",
         "temporal_sync_burst",
         "sync_burst",
     }

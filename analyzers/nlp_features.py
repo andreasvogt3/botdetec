@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from sklearn.cluster import DBSCAN
 
+from core.text_signals import classify_conflict_topic, extract_topic_keywords
+
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
@@ -347,10 +349,19 @@ class NLPFeatureExtractor:
                 if len(distinct_accounts) < 2:
                     continue
                 cluster_id = f"{platform}:{target_context}:c{label}"
+                cluster_texts = [
+                    plat_items[idxs[local_i]][3]
+                    for local_i, lbl in enumerate(labels)
+                    if int(lbl) == label
+                ]
+                keywords = extract_topic_keywords(cluster_texts, top_n=5)
+                topic = classify_conflict_topic(target_context, cluster_texts)
                 for pid, _ in members:
                     results[pid]["cluster_id"] = cluster_id
                     results[pid]["cluster_size"] = len(members)
                     results[pid]["cluster_account_count"] = len(distinct_accounts)
+                    results[pid]["cluster_keywords"] = keywords
+                    results[pid]["conflict_topic"] = topic
 
     def _cluster_platform_narratives(
         self,
@@ -401,8 +412,13 @@ class NLPFeatureExtractor:
                 continue
 
             narr_id = f"{platform}:narrative:n{label}"
+            narr_texts = [plat_items[narr_idxs[li]][3] for li in local_indices]
+            narr_keywords = extract_topic_keywords(narr_texts, top_n=5)
+            narr_topic = classify_conflict_topic("", narr_texts)
             for pid, _ in pids_aids:
                 results[pid]["narrative_cluster_id"] = narr_id
                 results[pid]["narrative_cluster_size"] = len(pids_aids)
                 results[pid]["narrative_account_count"] = len(distinct_accounts)
                 results[pid]["narrative_avg_similarity"] = round(avg_sim, 4)
+                results[pid]["narrative_keywords"] = narr_keywords
+                results[pid]["conflict_topic"] = narr_topic

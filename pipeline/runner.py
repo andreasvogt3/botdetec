@@ -16,8 +16,9 @@ from rich.table import Table
 from core.console import make_safe_console
 from core.constants import BOT_TYPE_BENIGN, RISK_CAMPAIGN_THRESHOLD, RISK_CRITICAL_THRESHOLD
 from core.text import parse_iso_datetime
+from core.text_signals import classify_conflict_topic, extract_topic_keywords
 from database import DatabaseClient
-from pipeline.normalizer import discover_json_files, load_and_normalize_exports
+from pipeline.normalizer import backfill_post_metadata, discover_json_files, load_and_normalize_exports
 
 TOP_SUSPECTS_LIMIT = 12
 FP_CANDIDATES_LIMIT = 8
@@ -465,10 +466,79 @@ def run_analyze_files(
     }
 
 
-def run_recalibrate(platform_filter: str | None = None) -> dict[str, Any]:
-    """Recalibrate all accounts & campaigns directly in Neon (entropy, co-activity, IsolationForest, Active Learning).
+def _backfill_cluster_keywords(
+    posts: Sequence[dict[str, Any]],
+    nlp_by_post: dict[str, dict[str, Any]],
+) -> None:
+    """Populate PII-free keywords and conflict_topic for existing clustered posts without PyTorch."""
+    by_cluster: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_narrative: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for post in posts:
+        pid = str(post["post_id"])
+        metrics = nlp_by_post.get(pid) or {}
+        if post.get("cluster_id"):
+            by_cluster[str(post["cluster_id"])].append(post)
+        if metrics.get("narrative_cluster_id"):
+            by_narrative[str(metrics["narrative_cluster_id"])].append(post)
 
-    Does NOT load PyTorch/MiniLM — reuses persisted ``posts.nlp_metrics`` so recalibration finishes in seconds.
+    for grp in by_cluster.values():
+        texts = [str(p.get("text") or "") for p in grp if p.get("text")]
+        if not texts:
+            continue
+        kws = extract_topic_keywords(texts, top_n=5)
+        topic = classify_conflict_topic(str(grp[0].get("target_context") or ""), texts)
+        for p in grp:
+            m = nlp_by_post.setdefault(str(p["post_id"]), {})
+            m.setdefault("cluster_keywords", kws)
+            m.setdefault("conflict_topic", topic)
+            p["nlp_metrics"] = m
+
+    for grp in by_narrative.values():
+        texts = [str(p.get("text") or "") for p in grp if p.get("text")]
+        if not texts:
+            continue
+        kws = extract_topic_keywords(texts, top_n=5)
+        topic = classify_conflict_topic("", texts)
+        for p in grp:
+            m = nlp_by_post.setdefault(str(p["post_id"]), {})
+            m.setdefault("narrative_keywords", kws)
+            m.setdefault("conflict_topic", topic)
+            p["nlp_metrics"] = m
+
+
+def _prepare_recalibrate_nlp(
+    console: Console,
+    posts: list[dict[str, Any]],
+    *,
+    with_nlp: bool,
+) -> dict[str, dict[str, Any]]:
+    if with_nlp:
+        from analyzers import NLPFeatureExtractor
+
+        console.print("[bold cyan]1b/4[/bold cyan] Berechne globale NLP-Cluster & Narrativ-Keywords (MiniLM)...")
+        nlp_by_post = NLPFeatureExtractor().analyze_posts(posts)
+        for post in posts:
+            metrics = nlp_by_post.get(str(post["post_id"])) or {}
+            post["cluster_id"] = metrics.get("cluster_id")
+            post["nlp_metrics"] = metrics
+        return nlp_by_post
+
+    nlp_by_post = {str(p["post_id"]): dict(p.get("nlp_metrics") or {}) for p in posts}
+    _backfill_cluster_keywords(posts, nlp_by_post)
+    return nlp_by_post
+
+
+def run_recalibrate(
+    platform_filter: str | None = None,
+    *,
+    with_nlp: bool = False,
+) -> dict[str, Any]:
+    """Recalibrate all accounts & campaigns directly in Neon with automatic metadata backfill.
+
+    By default does NOT load PyTorch/MiniLM — backfills missing ``lang``/``hashtags``/``urls``
+    and cluster keywords, recomputes global cross-target duplicates, rapid upload swarms,
+    entropy, co-activity, IsolationForest, and Active Learning in seconds.
+    Pass ``with_nlp=True`` to also re-run global MiniLM narrative clustering across Neon.
     """
     console = make_safe_console(width=120)
     console.print("[bold cyan]1/4[/bold cyan] Lade Bestand (Accounts, Posts & Analyst-Labels) aus Neon...")
@@ -483,10 +553,14 @@ def run_recalibrate(platform_filter: str | None = None) -> dict[str, Any]:
 
         accounts: dict[str, dict[str, Any]] = {str(a["account_id"]): dict(a) for a in raw_accounts}
         posts: list[dict[str, Any]] = [dict(p) for p in raw_posts]
-        nlp_by_post: dict[str, dict[str, Any]] = {
-            str(p["post_id"]): dict(p.get("nlp_metrics") or {}) for p in posts
-        }
+        backfilled = backfill_post_metadata(posts)
+        if any(backfilled.values()):
+            console.print(
+                f"[dim]Metadaten-Backfill: +{backfilled['lang']} Sprachen, "
+                f"+{backfilled['hashtags']} Hashtag-Posts, +{backfilled['urls']} URL-Posts[/dim]"
+            )
 
+        nlp_by_post = _prepare_recalibrate_nlp(console, posts, with_nlp=with_nlp)
         ts_valid = [
             dt
             for p in posts
@@ -502,7 +576,7 @@ def run_recalibrate(platform_filter: str | None = None) -> dict[str, Any]:
             human_labels=human_labels,
             preserve_existing_age=True,
             on_behavior_start=lambda: console.print(
-                f"[bold cyan]2/4[/bold cyan] Berechne Entropie, 24h-Schlafphasen & Ko-Aktivität über "
+                f"[bold cyan]2/4[/bold cyan] Berechne Entropie, 24h-Schlafphasen, Copy-Paste & Ko-Aktivität über "
                 f"{len(accounts)} Accounts / {len(posts)} Posts..."
             ),
             on_scoring_start=lambda: console.print(
@@ -534,6 +608,7 @@ def run_recalibrate(platform_filter: str | None = None) -> dict[str, Any]:
         "accounts": len(accounts),
         "campaigns": len(campaigns),
         "anomalies": anom_cnt,
+        "backfilled": backfilled,
         "active_learning": bool(al_result.get("active")),
     }
 

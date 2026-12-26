@@ -77,5 +77,37 @@ def render_intelligence_markdown(
     ]
     _append_hotspot_table(lines, origin["country_hotspots"])
     _append_goals_section(lines, briefing["goals"])
+    _append_narratives_and_trends_section(lines, briefing.get("narratives") or {}, briefing.get("trends") or {})
     lines.extend(["", "---", f"*{METHODOLOGY_DISCLAIMER}*", ""])
     return "\n".join(lines)
+
+
+def _append_narratives_and_trends_section(
+    lines: list[str],
+    narratives: Mapping[str, Any],
+    trends: Mapping[str, Any],
+) -> None:
+    conflicts = narratives.get("conflict_breakdown") or []
+    active_narrs = narratives.get("active_narratives") or []
+    if not conflicts and not active_narrs and not trends.get("days_covered"):
+        return
+
+    lines.extend(["", "## 4. Themenfelder, aktive Narrative & Verlauf", ""])
+    if trends.get("days_covered"):
+        lines.append(
+            f"- **Aktivitätstrend ({trends['days_covered']} Tage):** {trends['direction']} "
+            f"(Delta: {trends['delta_pp']:+.1f} Pp., Peak-Tag: {trends.get('peak_day') or '-'})"
+        )
+    if conflicts:
+        lines.extend(["", "| Themen-/Konfliktfeld | Accounts | Verdächtig | Bot-Anteil |", "|---|---:|---:|---:|"])
+        for row in conflicts[:6]:
+            lines.append(
+                f"| {row['topic']} | {row['accounts']} | {row['suspicious']} | {row['bot_rate_pct']:.1f} % |"
+            )
+    if active_narrs:
+        lines.extend(["", "### Aktive Narrative (PII-freie Schlüsselbegriffe)", ""])
+        for n in active_narrs[:6]:
+            lines.append(
+                f"- **{n['label']}** ({n['conflict_topic']} · {n['platform'].upper()}): "
+                f"{n['accounts']} Accounts / {n['posts']} Posts"
+            )
