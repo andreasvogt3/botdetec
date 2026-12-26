@@ -37,6 +37,7 @@ from ui.theme import (
     render_kpi_cards,
     render_section_header,
     risk_color,
+    segmented_selector,
     style_risk_cell,
 )
 
@@ -198,11 +199,10 @@ def _render_comparison_charts(
     with dist_col:
         st.plotly_chart(fig_dist, width="stretch", config=PLOTLY_CONFIG)
     with secondary_col:
-        sub_chart_choice = st.radio(
+        sub_chart_choice = segmented_selector(
             "Zusatzvergleich",
             options=["Herkunftsländer (Heatmap)", "24h-Aktivität (UTC)"],
-            horizontal=True,
-            label_visibility="collapsed",
+            default="Herkunftsländer (Heatmap)",
             key="cmp_secondary_chart",
         )
         fig_sec, has_sec_data = _build_secondary_comparison_chart_cached(
@@ -224,18 +224,25 @@ def _render_comparison_charts(
             )
 
 
-def render_compare_workspace(data: DashboardData, scoped: ScopedData) -> None:
-    """Render Workspace 2: Cross-Platform Benchmark & Comparison."""
-    render_header_bar(
-        title="Benchmark & Direktvergleich",
-        subtitle="Vergleiche YouTube-Kanäle, Reddit-Subreddits & X-Hashtags, einzelne Videos & Reddit-Posts oder Plattformen direkt hinsichtlich Bot-Rate, Risiko-Score, Bot-Typen und Herkunft.",
-        context_pills=[f"Datenbasis: {len(data.accounts)} Accounts", f"{len(data.context_labels)} Ziele in Neon"],
-    )
+def render_compare_workspace(
+    data: DashboardData,
+    scoped: ScopedData,
+    *,
+    embedded: bool = False,
+) -> None:
+    """Render Cross-Platform Benchmark & Comparison (standalone or embedded)."""
+    if not embedded:
+        render_header_bar(
+            title="Benchmark & Direktvergleich",
+            subtitle="Vergleiche Kanäle, Subreddits, Hashtags, einzelne Posts oder Plattformen direkt hinsichtlich Bot-Rate, Risiko-Score und Herkunft.",
+            context_pills=[f"Datenbasis: {len(data.accounts)} Accounts", f"{len(data.context_labels)} Ziele in Neon"],
+            show_logo=False,
+        )
 
     if not data.posts:
         render_empty_state(
             title="Noch keine Daten zum Vergleichen vorhanden",
-            subtitle="Scanne mindestens zwei Videos, Reddit-Posts, Kanäle, Subreddits oder Hashtags unter «Scans & Watchlist», um einen direkten Vergleich zu erstellen.",
+            subtitle="Scanne mindestens zwei Ziele unter «System & Methodik → Scans & Watchlist», um einen direkten Vergleich zu erstellen.",
         )
         return
 

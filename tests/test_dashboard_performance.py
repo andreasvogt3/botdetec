@@ -17,13 +17,12 @@ from ui.comparison import build_comparison_distribution_figure, build_comparison
 from ui.dashboard_data import (
     FILTER_ALL_CONTEXTS,
     FILTER_ALL_PLATFORMS,
+    FILTER_ALL_TOPICS,
     FILTER_ALL_YT_CHANNELS,
-    VIEW_CAMPAIGNS,
-    VIEW_COMPARE,
-    VIEW_HELP,
     VIEW_INVESTIGATION,
+    VIEW_NETWORKS,
     VIEW_OVERVIEW,
-    VIEW_SOURCES,
+    VIEW_SYSTEM,
     extract_yt_channel_label,
 )
 from ui.sidebar import DashboardData, FilterState, apply_global_filters
@@ -125,7 +124,12 @@ def _make_sample_core_payload(n_accounts: int = 12) -> dict[str, list[dict[str, 
             "avg_bot_score": 78.0,
             "first_post_at": "2026-05-01T00:15:00Z",
             "last_post_at": "2026-05-01T06:15:00Z",
-            "coordination_signals": {"graph_density": 1.0, "edge_count": 3},
+            "coordination_signals": {
+                "graph_density": 1.0,
+                "edge_count": 3,
+                "conflict_topic": "Ukraine / Russland",
+                "topic_keywords": ["ukraine", "nato"],
+            },
         }
     ]
     return {"accounts": accounts, "posts": posts, "campaigns": campaigns}
@@ -225,12 +229,49 @@ class TestPerformanceOptimizations(unittest.TestCase):
             selected_context=FILTER_ALL_CONTEXTS,
             min_score=0,
             selected_bot_types=[],
+            selected_conflict_topic=FILTER_ALL_TOPICS,
         )
         scoped = apply_global_filters(data, filters, include_accounts_df=False)
         # Unfiltered fast-path returns the exact list references without copying
         self.assertIs(scoped.accounts, data.accounts)
         self.assertIs(scoped.posts, data.posts)
         self.assertTrue(scoped.accounts_df.empty)
+
+    def test_conflict_topic_filter_scopes_posts_accounts_and_campaigns(self) -> None:
+        payload = _make_sample_core_payload(6)
+        data = DashboardData(
+            accounts=payload["accounts"],
+            posts=payload["posts"],
+            campaigns=payload["campaigns"],
+            watchlist_items=[],
+            account_labels={},
+            accounts_by_id={a["account_id"]: a for a in payload["accounts"]},
+            posts_by_account_all={p["account_id"]: [p] for p in payload["posts"]},
+            context_labels={},
+            channel_to_contexts={},
+            yt_channel_options=[],
+            available_bot_types=[],
+            snapshot_version=43,
+            total_high_risk_all=2,
+            context_conflict_topics={
+                "video:vid12345678": "Ukraine / Russland",
+                "hashtag:Ukraine": "Ukraine / Russland",
+                "subreddit:worldnews": "Nahost / Gaza / Iran",
+            },
+            available_conflict_topics=["Ukraine / Russland", "Nahost / Gaza / Iran"],
+        )
+        filters = FilterState(
+            platform_choice=FILTER_ALL_PLATFORMS,
+            selected_yt_channel=FILTER_ALL_YT_CHANNELS,
+            selected_context=FILTER_ALL_CONTEXTS,
+            min_score=0,
+            selected_bot_types=[],
+            selected_conflict_topic="Ukraine / Russland",
+        )
+        scoped = apply_global_filters(data, filters, include_accounts_df=False)
+        self.assertTrue(all(p["target_context"] != "subreddit:worldnews" for p in scoped.posts))
+        self.assertEqual(len(scoped.campaigns), 1)
+        self.assertIn("Thema: Ukraine / Russland", scoped.active_pills)
 
     def test_prebinned_histogram_and_precomputed_boxplot_keep_payloads_small(self) -> None:
         payload = _make_sample_core_payload(300)
@@ -288,18 +329,15 @@ class TestStreamlitAppSmoke(unittest.TestCase):
             clear_all_dashboard_caches()
             app_path = Path(__file__).resolve().parent.parent / "app.py"
             at = AppTest.from_file(app_path, default_timeout=15)
-            at.session_state["_welcome_popup_shown"] = True
             at.run()
             self.assertFalse(at.exception, f"Overview failed: {at.exception}")
             self.assertEqual(at.session_state["active_view"], VIEW_OVERVIEW)
 
-            # Switch through every workspace via the sidebar radio (single-rerun callback)
+            # Switch through all 4 consolidated workspaces via the sidebar radio
             for target_view in (
-                VIEW_COMPARE,
+                VIEW_NETWORKS,
                 VIEW_INVESTIGATION,
-                VIEW_CAMPAIGNS,
-                VIEW_SOURCES,
-                VIEW_HELP,
+                VIEW_SYSTEM,
                 VIEW_OVERVIEW,
             ):
                 at.sidebar.radio[0].set_value(target_view).run()
@@ -313,7 +351,7 @@ class TestStreamlitAppSmoke(unittest.TestCase):
             self.assertFalse(at.exception, f"Dossier jump failed: {at.exception}")
             self.assertEqual(at.session_state["active_view"], VIEW_INVESTIGATION)
 
-            # Only 1 core DB load happened across ALL 8 renders!
+            # Only 1 core DB load happened across ALL renders!
             self.assertEqual(fake_db.load_dashboard_core.call_count, 1)
 
 

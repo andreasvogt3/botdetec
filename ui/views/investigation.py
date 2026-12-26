@@ -24,7 +24,7 @@ from ui.dashboard_data import (
 )
 from ui.dossier import render_account_dossier
 from ui.sidebar import DashboardData, FilterState, ScopedData
-from ui.theme import render_empty_state, render_evidence_card, render_header_bar
+from ui.theme import render_empty_state, render_evidence_card, render_header_bar, segmented_selector
 
 _ACCOUNT_TABLE_COLS: list[str] = [
     "Handle",
@@ -446,25 +446,25 @@ def render_investigation_workspace(
     """Render Workspace 3: Investigation (Accounts/Dossier + Suspicious Posts)."""
     render_header_bar(
         title="Ermittlung",
-        subtitle="Accounts nach Risiko filtern, per Zeilenklick sofort im Explainable-AI-Dossier prüfen oder verdächtige Kommentare durchsuchen.",
+        subtitle="Accounts nach Risiko filtern, per Zeilenklick im Explainable-AI-Dossier prüfen oder verdächtige Kommentare durchsuchen.",
         context_pills=scoped.active_pills,
+        show_logo=False,
     )
 
     if not data.accounts:
         render_empty_state(
             title="Keine Daten für die Ermittlung vorhanden",
-            subtitle="Wechsle zu «Scans & Watchlist», um YouTube-Kanäle, X-Hashtags oder Reddit-Subreddits zu analysieren.",
+            subtitle="Wechsle zu «System & Methodik → Scans & Watchlist», um YouTube-Kanäle, X-Hashtags oder Reddit-Subreddits zu analysieren.",
         )
         return
 
     default_mode = st.session_state.get("investigation_mode", INVESTIGATION_MODE_ACCOUNTS)
     mode_options = [INVESTIGATION_MODE_ACCOUNTS, INVESTIGATION_MODE_POSTS]
-    inv_mode = st.radio(
+    inv_mode = segmented_selector(
         "Ansicht",
         options=mode_options,
-        index=mode_options.index(default_mode) if default_mode in mode_options else 0,
-        horizontal=True,
-        label_visibility="collapsed",
+        default=default_mode if default_mode in mode_options else INVESTIGATION_MODE_ACCOUNTS,
+        key="inv_mode_selector",
     )
     st.session_state["investigation_mode"] = inv_mode
 

@@ -1,8 +1,7 @@
-"""Dashboard state containers, sidebar navigation/filters, and global scoping logic."""
+"""Dashboard state containers, focused 4-workspace sidebar, and global scoping logic."""
 
 from __future__ import annotations
 
-import html
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -12,7 +11,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from core.constants import BOT_TYPE_BENIGN, PLATFORM_SHORT_TAGS, RISK_CRITICAL_THRESHOLD
+from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD
 from ui.access import is_privacy_mode
 from ui.cache import (
     CORE_CACHE_TTL_SECONDS,
@@ -24,19 +23,33 @@ from ui.dashboard_data import (
     ALL_VIEWS,
     FILTER_ALL_CONTEXTS,
     FILTER_ALL_PLATFORMS,
+    FILTER_ALL_TOPICS,
     FILTER_ALL_YT_CHANNELS,
     INVESTIGATION_MODE_ACCOUNTS,
-    VIEW_CAMPAIGNS,
-    VIEW_COMPARE,
-    VIEW_HELP,
     VIEW_INVESTIGATION,
+    VIEW_NETWORKS,
     VIEW_OVERVIEW,
-    VIEW_SOURCES,
+    VIEW_SYSTEM,
     build_accounts_dataframe,
-    clean_watchlist_display,
     extract_yt_channel_label,
 )
-from ui.theme import PALETTE, get_banner_data_uri, get_logo_data_uri, render_html
+from ui.theme import get_logo_data_uri, render_html, segmented_selector
+
+_PLATFORM_PILL_LABELS: dict[str, str] = {
+    FILTER_ALL_PLATFORMS: "Alle",
+    "youtube": "YT",
+    "reddit": "RD",
+    "x": "X",
+}
+
+_FILTER_SESSION_KEYS = (
+    "gf_platform",
+    "gf_topic",
+    "gf_yt_channel",
+    "gf_context",
+    "gf_min_score",
+    "gf_bot_types",
+)
 
 
 @dataclass(frozen=True)
@@ -56,6 +69,8 @@ class DashboardData:
     available_bot_types: list[str]
     snapshot_version: int = 0
     total_high_risk_all: int | None = None
+    context_conflict_topics: dict[str, str] = field(default_factory=dict)
+    available_conflict_topics: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -67,11 +82,13 @@ class FilterState:
     selected_context: str
     min_score: int
     selected_bot_types: list[str]
+    selected_conflict_topic: str = FILTER_ALL_TOPICS
 
     def cache_key(self) -> tuple[Any, ...]:
         """Return a hashable tuple uniquely identifying this filter configuration."""
         return (
             self.platform_choice,
+            self.selected_conflict_topic,
             self.selected_yt_channel,
             self.selected_context,
             self.min_score,
@@ -115,37 +132,6 @@ def handle_dossier_query_param(accounts_by_id: Mapping[str, Mapping[str, Any]]) 
         st.session_state["_last_qp_dossier"] = qp_dossier
 
 
-def _render_sidebar_watchlist(data: DashboardData, active_wl_count: int) -> None:
-    """Render the collapsed Watchlist preview expander inside the sidebar."""
-    with st.expander(f"Watchlist ({active_wl_count} aktiv)", expanded=False):
-        if data.watchlist_items:
-            wl_lines: list[str] = []
-            for item in data.watchlist_items[:8]:
-                dot = "●" if item.get("is_active") else "○"
-                color = PALETTE["safe"] if item.get("is_active") else "#64748B"
-                plat = str(item.get("platform") or "")
-                plat_tag = PLATFORM_SHORT_TAGS.get(plat, plat.upper())
-                clean_lbl, _ = clean_watchlist_display(
-                    plat, str(item.get("target_value") or ""), item.get("display_label")
-                )
-                wl_lines.append(
-                    f'<div class="bd-sb-row">'
-                    f'<span style="color:{color};">{dot}</span> '
-                    f'<span class="mono" style="color:#94A3B8;">[{plat_tag}]</span> {html.escape(clean_lbl)}</div>'
-                )
-            if len(data.watchlist_items) > 8:
-                wl_lines.append(
-                    f'<div style="font-size:0.72rem; color:#64748B; margin-top:0.2rem;">'
-                    f"+ {len(data.watchlist_items) - 8} weitere Ziele</div>"
-                )
-            render_html(f'<div class="bd-sb-card">{"".join(wl_lines)}</div>')
-        else:
-            st.caption("Noch keine Ziele gespeichert.")
-        if st.button("Watchlist verwalten →", key="sb_open_watchlist", width="stretch"):
-            st.session_state["active_view"] = VIEW_SOURCES
-            st.rerun()
-
-
 def _sync_active_view_from_nav() -> None:
     """Sync active_view from the sidebar radio before the rerun body executes."""
     chosen = st.session_state.get("_nav_radio")
@@ -153,60 +139,125 @@ def _sync_active_view_from_nav() -> None:
         st.session_state["active_view"] = chosen
 
 
+def _render_compact_brand(data: DashboardData) -> None:
+    logo_uri = get_logo_data_uri()
+    logo_html = (
+        f'<img src="{logo_uri}" class="bd-brand-logo" style="width:38px; height:38px;" alt="Bot Detector" />'
+        if logo_uri
+        else ""
+    )
+    render_html(
+        f"""
+        <div class="bd-brand" style="padding-bottom:0.65rem; margin-bottom:0.65rem;">
+            <div class="bd-brand-row" style="gap:0.6rem;">
+                {logo_html}
+                <div>
+                    <div class="bd-brand-title" style="font-size:1.0rem;">BOT DETECTOR</div>
+                    <div class="bd-brand-sub" style="margin-top:0.15rem;">
+                        <span class="bd-dot"></span>
+                        {len(data.accounts):,} Acc · {len(data.posts):,} Posts
+                    </div>
+                </div>
+            </div>
+        </div>
+        """.replace(",", ".")
+    )
+
+
+def _available_contexts_for_filters(
+    data: DashboardData,
+    platform_choice: str,
+    selected_topic: str,
+    selected_yt_channel: str,
+) -> list[str]:
+    result: list[str] = []
+    for ctx in sorted(data.context_labels):
+        if platform_choice == "youtube" and not ctx.startswith("video:"):
+            continue
+        if platform_choice == "x" and not ctx.startswith("hashtag:"):
+            continue
+        if platform_choice == "reddit" and not ctx.startswith(("subreddit:", "reddit_post:")):
+            continue
+        if selected_topic != FILTER_ALL_TOPICS and data.context_conflict_topics.get(ctx) != selected_topic:
+            continue
+        if (
+            selected_yt_channel != FILTER_ALL_YT_CHANNELS
+            and ctx not in data.channel_to_contexts.get(selected_yt_channel, set())
+        ):
+            continue
+        result.append(ctx)
+    return result
+
+
+def _render_advanced_filters(
+    data: DashboardData,
+    platform_choice: str,
+    selected_topic: str,
+) -> tuple[str, str, int, list[str]]:
+    """Render secondary filters tucked inside a collapsed expander to keep the sidebar calm."""
+    adv_active = sum(
+        [
+            st.session_state.get("gf_yt_channel", FILTER_ALL_YT_CHANNELS) != FILTER_ALL_YT_CHANNELS,
+            st.session_state.get("gf_context", FILTER_ALL_CONTEXTS) != FILTER_ALL_CONTEXTS,
+            int(st.session_state.get("gf_min_score", 0)) > 0,
+            bool(st.session_state.get("gf_bot_types")),
+        ]
+    )
+    exp_label = f"Erweiterte Filter ({adv_active} aktiv)" if adv_active else "Erweiterte Filter"
+    with st.expander(exp_label, expanded=False):
+        selected_yt_channel = st.selectbox(
+            "YouTube-Kanal",
+            options=[FILTER_ALL_YT_CHANNELS, *data.yt_channel_options],
+            index=0,
+            disabled=(platform_choice in ("x", "reddit") or not data.yt_channel_options),
+            key="gf_yt_channel",
+        )
+        available_contexts = _available_contexts_for_filters(
+            data, platform_choice, selected_topic, selected_yt_channel
+        )
+        selected_context = st.selectbox(
+            "Video / Post / Hashtag",
+            options=[FILTER_ALL_CONTEXTS, *available_contexts],
+            format_func=lambda c: c if c == FILTER_ALL_CONTEXTS else data.context_labels.get(c, c),
+            index=0,
+            key="gf_context",
+        )
+        min_score = st.slider(
+            "Mindest-Bot-Score",
+            min_value=0,
+            max_value=100,
+            value=0,
+            step=1,
+            key="gf_min_score",
+        )
+        selected_bot_types = st.multiselect(
+            "Bot-Typ",
+            options=data.available_bot_types,
+            default=[],
+            placeholder="Alle Bot-Typen",
+            key="gf_bot_types",
+        )
+    return selected_yt_channel, selected_context, int(min_score), list(selected_bot_types)
+
+
 def render_sidebar(data: DashboardData) -> FilterState:
-    """Render the executive sidebar (brand, navigation, watchlist preview, global filters)."""
+    """Render the slim 4-workspace sidebar with platform/topic quick filters and collapsed details."""
     total_high_risk_all = (
         data.total_high_risk_all
         if data.total_high_risk_all is not None
-        else sum(
-            1 for a in data.accounts if float(a.get("bot_score") or 0.0) >= RISK_CRITICAL_THRESHOLD
-        )
+        else sum(1 for a in data.accounts if float(a.get("bot_score") or 0.0) >= RISK_CRITICAL_THRESHOLD)
     )
-    active_wl_count = sum(1 for w in data.watchlist_items if w.get("is_active"))
-    banner_uri = get_banner_data_uri()
-    if banner_uri:
-        sb_brand_header_html = (
-            f'<div class="bd-brand-banner-wrap">'
-            f'<img src="{banner_uri}" class="bd-brand-banner" alt="Bot Detector — Detect • Analyze • OSINT" />'
-            f"</div>"
-        )
-    else:
-        logo_uri = get_logo_data_uri()
-        sb_logo_html = (
-            f'<img src="{logo_uri}" class="bd-brand-logo" alt="Bot Detector Logo" />'
-            if logo_uri
-            else ""
-        )
-        sb_brand_header_html = (
-            f'<div class="bd-brand-row">'
-            f"{sb_logo_html}"
-            f'<div><div class="bd-brand-title">BOT DETECTOR</div>'
-            f'<div class="bd-brand-tagline">DETECT • ANALYZE • OSINT</div></div>'
-            f"</div>"
-        )
+    nav_labels = {
+        VIEW_OVERVIEW: "Lagebild",
+        VIEW_NETWORKS: f"Netzwerke & Vergleich ({len(data.campaigns)})",
+        VIEW_INVESTIGATION: f"Ermittlung ({total_high_risk_all} krit.)",
+        VIEW_SYSTEM: "System & Methodik",
+    }
 
     with st.sidebar:
-        render_html(
-            f"""
-            <div class="bd-brand">
-                {sb_brand_header_html}
-                <div class="bd-brand-sub">
-                    <span class="bd-dot"></span>
-                    Neon live · {len(data.accounts)} Acc · {len(data.posts)} Posts
-                </div>
-            </div>
-            """
-        )
+        _render_compact_brand(data)
 
-        st.caption("ARBEITSBEREICHE")
-        nav_labels = {
-            VIEW_OVERVIEW: "Lagebild & Weltkarte",
-            VIEW_COMPARE: f"Vergleich ({len(data.context_labels)} Ziele)",
-            VIEW_INVESTIGATION: f"Ermittlung ({total_high_risk_all} krit.)",
-            VIEW_CAMPAIGNS: f"Kampagnen ({len(data.campaigns)})",
-            VIEW_SOURCES: f"Scans & Watchlist ({active_wl_count})",
-            VIEW_HELP: "Hilfe & Methodik",
-        }
+        st.caption("NAVIGATION")
         current_view = st.session_state.get("active_view", VIEW_OVERVIEW)
         if current_view not in ALL_VIEWS:
             current_view = VIEW_OVERVIEW
@@ -223,76 +274,40 @@ def render_sidebar(data: DashboardData) -> FilterState:
         )
 
         st.divider()
-        _render_sidebar_watchlist(data, active_wl_count)
-
-        st.caption("GLOBALE FILTER")
-        platform_choice = st.selectbox(
+        st.caption("SCHNELLFILTER")
+        platform_choice = segmented_selector(
             "Plattform",
-            options=[FILTER_ALL_PLATFORMS, "youtube", "x", "reddit"],
-            index=0,
+            options=[FILTER_ALL_PLATFORMS, "youtube", "reddit", "x"],
+            default=FILTER_ALL_PLATFORMS,
+            format_func=lambda p: _PLATFORM_PILL_LABELS.get(p, p.upper()),
             key="gf_platform",
         )
-        selected_yt_channel = st.selectbox(
-            "YouTube-Kanal",
-            options=[FILTER_ALL_YT_CHANNELS, *data.yt_channel_options],
+        topic_options = [FILTER_ALL_TOPICS, *data.available_conflict_topics]
+        selected_conflict_topic = st.selectbox(
+            "Themen-/Konfliktfeld",
+            options=topic_options,
             index=0,
-            disabled=(platform_choice in ("x", "reddit") or not data.yt_channel_options),
-            key="gf_yt_channel",
+            key="gf_topic",
         )
-
-        available_contexts = sorted(
-            ctx
-            for ctx in data.context_labels
-            if (
-                platform_choice == FILTER_ALL_PLATFORMS
-                or (platform_choice == "youtube" and ctx.startswith("video:"))
-                or (platform_choice == "x" and ctx.startswith("hashtag:"))
-                or (platform_choice == "reddit" and ctx.startswith(("subreddit:", "reddit_post:")))
-            )
-            and (
-                selected_yt_channel == FILTER_ALL_YT_CHANNELS
-                or ctx in data.channel_to_contexts.get(selected_yt_channel, set())
-            )
-        )
-        selected_context = st.selectbox(
-            "Video / Post / Hashtag",
-            options=[FILTER_ALL_CONTEXTS, *available_contexts],
-            format_func=lambda c: c if c == FILTER_ALL_CONTEXTS else data.context_labels.get(c, c),
-            index=0,
-            key="gf_context",
-        )
-
-        min_score = st.slider(
-            "Mindest-Bot-Score",
-            min_value=0,
-            max_value=100,
-            value=0,
-            step=1,
-            key="gf_min_score",
-        )
-
-        selected_bot_types = st.multiselect(
-            "Bot-Typ",
-            options=data.available_bot_types,
-            default=[],
-            placeholder="Alle Bot-Typen (zum Filtern wählen)",
-            key="gf_bot_types",
+        selected_yt_channel, selected_context, min_score, selected_bot_types = _render_advanced_filters(
+            data, platform_choice, selected_conflict_topic
         )
 
         filters_modified = (
             platform_choice != FILTER_ALL_PLATFORMS
+            or selected_conflict_topic != FILTER_ALL_TOPICS
             or selected_yt_channel != FILTER_ALL_YT_CHANNELS
             or selected_context != FILTER_ALL_CONTEXTS
             or min_score > 0
             or bool(selected_bot_types)
         )
         if filters_modified and st.button("Filter zurücksetzen", key="sb_reset_filters", width="stretch"):
-            for key in ("gf_platform", "gf_yt_channel", "gf_context", "gf_min_score", "gf_bot_types"):
+            for key in _FILTER_SESSION_KEYS:
                 st.session_state.pop(key, None)
             st.rerun()
 
         st.divider()
-        if st.button("Neon-Daten aktualisieren", width="stretch"):
+        if st.button("Daten aktualisieren", width="stretch"):
             clear_all_dashboard_caches()
             st.rerun()
 
@@ -301,7 +316,8 @@ def render_sidebar(data: DashboardData) -> FilterState:
         selected_yt_channel=selected_yt_channel,
         selected_context=selected_context,
         min_score=min_score,
-        selected_bot_types=list(selected_bot_types),
+        selected_bot_types=selected_bot_types,
+        selected_conflict_topic=selected_conflict_topic,
     )
 
 
@@ -309,16 +325,26 @@ def _campaign_matches_scope(
     camp: Mapping[str, Any],
     filters: FilterState,
     channel_to_contexts: Mapping[str, set[str]],
+    context_conflict_topics: Mapping[str, str],
 ) -> bool:
-    """Return True if a campaign belongs to the active platform/channel/context scope."""
+    """Return True if a campaign belongs to the active platform/topic/channel/context scope."""
     if filters.platform_choice != FILTER_ALL_PLATFORMS and camp.get("platform") != filters.platform_choice:
         return False
     ctx = str(camp.get("target_context") or "")
-    shared = set((camp.get("coordination_signals") or {}).get("shared_targets") or ())
+    coord_sig = camp.get("coordination_signals") or {}
+    shared = set(coord_sig.get("shared_targets") or ())
+
+    if filters.selected_conflict_topic != FILTER_ALL_TOPICS:
+        camp_topic = str(coord_sig.get("conflict_topic") or context_conflict_topics.get(ctx) or "")
+        shared_topics = {context_conflict_topics.get(c, "") for c in shared}
+        if camp_topic != filters.selected_conflict_topic and filters.selected_conflict_topic not in shared_topics:
+            return False
+
     if filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS:
         ch_ctxs = channel_to_contexts.get(filters.selected_yt_channel, set())
         if ctx not in ch_ctxs and not (shared & ch_ctxs):
             return False
+
     return not (
         filters.selected_context != FILTER_ALL_CONTEXTS
         and ctx != filters.selected_context
@@ -326,19 +352,25 @@ def _campaign_matches_scope(
     )
 
 
-def _post_matches_filters(post: Mapping[str, Any], filters: FilterState) -> bool:
-    """Return True if a post satisfies the active platform, YouTube channel, and context filters."""
+def _post_matches_filters(
+    post: Mapping[str, Any],
+    filters: FilterState,
+    context_conflict_topics: Mapping[str, str],
+) -> bool:
+    """Return True if a post satisfies platform, conflict topic, YouTube channel, and context filters."""
     if filters.platform_choice != FILTER_ALL_PLATFORMS and post.get("platform") != filters.platform_choice:
         return False
+    ctx = str(post.get("target_context") or "")
+    if filters.selected_conflict_topic != FILTER_ALL_TOPICS:
+        post_topic = (post.get("nlp_metrics") or {}).get("conflict_topic") or context_conflict_topics.get(ctx)
+        if post_topic != filters.selected_conflict_topic:
+            return False
     if (
         filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS
         and extract_yt_channel_label(post) != filters.selected_yt_channel
     ):
         return False
-    return (
-        filters.selected_context == FILTER_ALL_CONTEXTS
-        or str(post.get("target_context")) == filters.selected_context
-    )
+    return filters.selected_context == FILTER_ALL_CONTEXTS or ctx == filters.selected_context
 
 
 def _account_matches_filters(
@@ -348,7 +380,7 @@ def _account_matches_filters(
     context_filter_active: bool,
     eligible_aids: set[str],
 ) -> bool:
-    """Return True if an account satisfies platform, context, score, and bot-type filters."""
+    """Return True if an account satisfies platform, context/topic, score, and bot-type filters."""
     if filters.platform_choice != FILTER_ALL_PLATFORMS and acc.get("platform") != filters.platform_choice:
         return False
     if context_filter_active and str(acc["account_id"]) not in eligible_aids:
@@ -363,6 +395,8 @@ def _account_matches_filters(
 def _build_active_pills(filters: FilterState, context_labels: Mapping[str, str]) -> list[str]:
     """Format active sidebar filters as compact status pill labels."""
     pills: list[str] = [f"Plattform: {filters.platform_choice}"]
+    if filters.selected_conflict_topic != FILTER_ALL_TOPICS:
+        pills.append(f"Thema: {filters.selected_conflict_topic}")
     if filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS:
         pills.append(f"Kanal: {filters.selected_yt_channel}")
     if filters.selected_context != FILTER_ALL_CONTEXTS:
@@ -378,11 +412,70 @@ def _is_unfiltered(filters: FilterState) -> bool:
     """Return True when no global sidebar filters restrict the dataset."""
     return (
         filters.platform_choice == FILTER_ALL_PLATFORMS
+        and filters.selected_conflict_topic == FILTER_ALL_TOPICS
         and filters.selected_yt_channel == FILTER_ALL_YT_CHANNELS
         and filters.selected_context == FILTER_ALL_CONTEXTS
         and filters.min_score <= 0
         and not filters.selected_bot_types
     )
+
+
+def _filter_scoped_records(
+    data: DashboardData,
+    filters: FilterState,
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    Mapping[str, Sequence[Mapping[str, Any]]],
+]:
+    """Filter accounts, posts, and campaigns when at least one sidebar filter is active."""
+    context_filter_active = (
+        filters.selected_conflict_topic != FILTER_ALL_TOPICS
+        or filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS
+        or filters.selected_context != FILTER_ALL_CONTEXTS
+    )
+    post_filter_active = filters.platform_choice != FILTER_ALL_PLATFORMS or context_filter_active
+    filtered_posts = (
+        [p for p in data.posts if _post_matches_filters(p, filters, data.context_conflict_topics)]
+        if post_filter_active
+        else data.posts
+    )
+
+    posts_by_account: Mapping[str, Sequence[Mapping[str, Any]]]
+    if context_filter_active:
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for post in filtered_posts:
+            grouped[str(post["account_id"])].append(post)
+        eligible_aids = set(grouped.keys())
+        posts_by_account = grouped
+    else:
+        eligible_aids = set()
+        posts_by_account = data.posts_by_account_all
+
+    filtered_accounts = [
+        acc
+        for acc in data.accounts
+        if _account_matches_filters(
+            acc,
+            filters,
+            context_filter_active=context_filter_active,
+            eligible_aids=eligible_aids,
+        )
+    ]
+    if filters.min_score > 0 or filters.selected_bot_types:
+        filtered_account_ids = {str(a["account_id"]) for a in filtered_accounts}
+        posts_by_selected = [p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids]
+    else:
+        posts_by_selected = filtered_posts
+
+    filtered_campaigns = [
+        camp
+        for camp in data.campaigns
+        if _campaign_matches_scope(camp, filters, data.channel_to_contexts, data.context_conflict_topics)
+    ]
+    return filtered_accounts, filtered_posts, posts_by_selected, filtered_campaigns, posts_by_account
 
 
 def apply_global_filters(
@@ -403,53 +496,13 @@ def apply_global_filters(
         filtered_campaigns = data.campaigns
         posts_by_account: Mapping[str, Sequence[Mapping[str, Any]]] = data.posts_by_account_all
     else:
-        context_filter_active = (
-            filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS
-            or filters.selected_context != FILTER_ALL_CONTEXTS
-        )
-        post_filter_active = (
-            filters.platform_choice != FILTER_ALL_PLATFORMS or context_filter_active
-        )
-        filtered_posts = (
-            [p for p in data.posts if _post_matches_filters(p, filters)]
-            if post_filter_active
-            else data.posts
-        )
-
-        if context_filter_active:
-            posts_by_account_filtered: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            for post in filtered_posts:
-                posts_by_account_filtered[str(post["account_id"])].append(post)
-            eligible_aids = set(posts_by_account_filtered.keys())
-            posts_by_account = posts_by_account_filtered
-        else:
-            eligible_aids = set()
-            posts_by_account = data.posts_by_account_all
-
-        filtered_accounts = [
-            acc
-            for acc in data.accounts
-            if _account_matches_filters(
-                acc,
-                filters,
-                context_filter_active=context_filter_active,
-                eligible_aids=eligible_aids,
-            )
-        ]
-        account_filter_active = filters.min_score > 0 or bool(filters.selected_bot_types)
-        if account_filter_active:
-            filtered_account_ids = {str(a["account_id"]) for a in filtered_accounts}
-            filtered_posts_by_selected_accounts = [
-                p for p in filtered_posts if str(p["account_id"]) in filtered_account_ids
-            ]
-        else:
-            filtered_posts_by_selected_accounts = filtered_posts
-
-        filtered_campaigns = [
-            camp
-            for camp in data.campaigns
-            if _campaign_matches_scope(camp, filters, data.channel_to_contexts)
-        ]
+        (
+            filtered_accounts,
+            filtered_posts,
+            filtered_posts_by_selected_accounts,
+            filtered_campaigns,
+            posts_by_account,
+        ) = _filter_scoped_records(data, filters)
 
     filtered_df = (
         build_accounts_dataframe(
@@ -496,4 +549,3 @@ def apply_global_filters_cached(data: DashboardData, filters: FilterState) -> Sc
         data,
         filters,
     )
-

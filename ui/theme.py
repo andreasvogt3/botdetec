@@ -354,3 +354,49 @@ def render_empty_state(
         </div>
         """
     )
+
+
+def segmented_selector(
+    label: str,
+    options: Sequence[str],
+    *,
+    key: str,
+    default: str | None = None,
+    format_func: Any = None,
+) -> str:
+    """Render a sleek segmented control (Streamlit >= 1.40) with horizontal radio fallback."""
+    opts = list(options)
+    chosen_default = default if default in opts else opts[0]
+    if key in st.session_state and st.session_state[key] not in opts:
+        st.session_state.pop(key, None)
+
+    seg_fn = getattr(st, "segmented_control", None)
+    if callable(seg_fn):
+        kwargs: dict[str, Any] = {
+            "options": opts,
+            "default": chosen_default,
+            "selection_mode": "single",
+            "label_visibility": "collapsed",
+            "key": key,
+        }
+        if format_func is not None:
+            kwargs["format_func"] = format_func
+        selected = seg_fn(label, **kwargs)
+        return str(selected) if selected in opts else chosen_default
+
+    idx = opts.index(chosen_default)
+    radio_kwargs: dict[str, Any] = {
+        "options": opts,
+        "index": idx,
+        "horizontal": True,
+        "label_visibility": "collapsed",
+        "key": key,
+    }
+    if format_func is not None:
+        radio_kwargs["format_func"] = format_func
+    return str(st.radio(label, **radio_kwargs))
+
+
+def render_footer_disclaimer(text: str) -> None:
+    """Render a single calm methodology/disclaimer footer line at the bottom of a workspace."""
+    render_html(f'<div class="bd-footer-note">{html.escape(text)}</div>')

@@ -692,17 +692,23 @@ def _render_danger_zone(data: DashboardData) -> None:
                     st.rerun()
 
 
-def render_sources_workspace(data: DashboardData) -> None:
-    """Render Workspace 5: Live Scans, Watchlist, ML Recalibration, and Danger Zone."""
+def render_sources_workspace(
+    data: DashboardData,
+    *,
+    embedded: bool = False,
+) -> None:
+    """Render Live Scans, Watchlist, ML Recalibration, and Danger Zone (standalone or embedded)."""
     active_wl_count = sum(1 for w in data.watchlist_items if w.get("is_active"))
-    render_header_bar(
-        title="Scans & Watchlist",
-        subtitle="YouTube-Kanäle, X-Hashtags oder Reddit-Subreddits scannen, gespeicherte Watchlist steuern und Neon-Datenbank verwalten.",
-        context_pills=[
-            f"Watchlist: {len(data.watchlist_items)} ({active_wl_count} aktiv)",
-            f"Neon: {len(data.accounts)} Acc / {len(data.posts)} Posts",
-        ],
-    )
+    if not embedded:
+        render_header_bar(
+            title="Scans & Watchlist",
+            subtitle="YouTube-Kanäle, X-Hashtags oder Reddit-Subreddits scannen, gespeicherte Watchlist steuern und Neon-Datenbank verwalten.",
+            context_pills=[
+                f"Watchlist: {len(data.watchlist_items)} ({active_wl_count} aktiv)",
+                f"Neon: {len(data.accounts)} Acc / {len(data.posts)} Posts",
+            ],
+            show_logo=False,
+        )
 
     if is_write_locked():
         render_locked_notice()

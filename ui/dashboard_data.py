@@ -30,24 +30,28 @@ from ui.access import format_public_handle, redact_post_text
 from ui.geo import extract_account_country
 
 VIEW_OVERVIEW = "Lagebild"
-VIEW_COMPARE = "Vergleich"
+VIEW_NETWORKS = "Netzwerke & Vergleich"
 VIEW_INVESTIGATION = "Ermittlung"
-VIEW_CAMPAIGNS = "Kampagnen"
-VIEW_SOURCES = "Quellen & System"
-VIEW_HELP = "Hilfe & Methodik"
+VIEW_SYSTEM = "System & Methodik"
+
+# Backward-compatible aliases for legacy imports and deep links
+VIEW_CAMPAIGNS = VIEW_NETWORKS
+VIEW_COMPARE = VIEW_NETWORKS
+VIEW_SOURCES = VIEW_SYSTEM
+VIEW_HELP = VIEW_SYSTEM
+
 ALL_VIEWS = [
     VIEW_OVERVIEW,
-    VIEW_COMPARE,
+    VIEW_NETWORKS,
     VIEW_INVESTIGATION,
-    VIEW_CAMPAIGNS,
-    VIEW_SOURCES,
-    VIEW_HELP,
+    VIEW_SYSTEM,
 ]
 
 INVESTIGATION_MODE_ACCOUNTS = "Verdächtige Accounts & Dossier"
 INVESTIGATION_MODE_POSTS = "Verdächtige Kommentare & Posts"
 
 FILTER_ALL_PLATFORMS = "Alle"
+FILTER_ALL_TOPICS = "Alle Themen"
 FILTER_ALL_YT_CHANNELS = "Alle Kanäle"
 FILTER_ALL_CONTEXTS = "Alle Videos / Posts / Hashtags"
 ACTIVE_LEARNING_MIN_PER_CLASS = 6

@@ -27,8 +27,10 @@ from ui.dashboard_data import (
     VIEW_COMPARE,
     VIEW_HELP,
     VIEW_INVESTIGATION,
+    VIEW_NETWORKS,
     VIEW_OVERVIEW,
     VIEW_SOURCES,
+    VIEW_SYSTEM,
     build_accounts_dataframe,
     build_context_catalog,
     build_export_csv,
@@ -94,13 +96,10 @@ from ui.sidebar import (
 )
 from ui.theme import FAVICON_PATH, inject_global_css
 from ui.views import (
-    maybe_open_welcome_dialog,
-    render_campaigns_workspace,
-    render_compare_workspace,
-    render_help_workspace,
     render_investigation_workspace,
+    render_networks_workspace,
     render_overview_workspace,
-    render_sources_workspace,
+    render_system_workspace,
 )
 
 __all__ = [
@@ -110,8 +109,10 @@ __all__ = [
     "VIEW_COMPARE",
     "VIEW_HELP",
     "VIEW_INVESTIGATION",
+    "VIEW_NETWORKS",
     "VIEW_OVERVIEW",
     "VIEW_SOURCES",
+    "VIEW_SYSTEM",
     "_build_post_suspicion_chips",
     "_clean_watchlist_display",
     "_extract_context_label",
@@ -212,11 +213,13 @@ def _load_dashboard_data() -> DashboardData | None:
         available_bot_types=core.available_bot_types,
         snapshot_version=core.version,
         total_high_risk_all=core.total_high_risk_all,
+        context_conflict_topics=core.context_conflict_topics,
+        available_conflict_topics=core.available_conflict_topics,
     )
 
 
 def main() -> None:
-    """Render the executive 5-workspace botdetec Threat-Intelligence Dashboard."""
+    """Render the focused 4-workspace botdetec Threat-Intelligence Dashboard."""
     st.set_page_config(
         page_title="Bot Detector — DETECT • ANALYZE • OSINT",
         page_icon=str(FAVICON_PATH) if FAVICON_PATH.exists() else "🛡️",
@@ -232,27 +235,21 @@ def main() -> None:
     handle_dossier_query_param(data.accounts_by_id)
     filters = render_sidebar(data)
     render_admin_unlock()
-    maybe_open_welcome_dialog()
 
     active_view = st.session_state["active_view"]
-    if active_view == VIEW_HELP:
-        render_help_workspace(data)
-        return
-    if active_view == VIEW_SOURCES:
-        render_sources_workspace(data)
+    if active_view == VIEW_SYSTEM:
+        render_system_workspace(data)
         return
 
     scoped = apply_global_filters_cached(data, filters)
     if active_view == VIEW_OVERVIEW:
         render_overview_workspace(data, filters, scoped)
-    elif active_view == VIEW_COMPARE:
-        render_compare_workspace(data, scoped)
+    elif active_view == VIEW_NETWORKS:
+        render_networks_workspace(data, scoped)
     elif active_view == VIEW_INVESTIGATION:
         render_investigation_workspace(data, filters, scoped)
-    elif active_view == VIEW_CAMPAIGNS:
-        render_campaigns_workspace(data, scoped)
     else:
-        render_sources_workspace(data)
+        render_system_workspace(data)
 
 
 if __name__ == "__main__":

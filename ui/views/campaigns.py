@@ -17,10 +17,35 @@ from ui.sidebar import DashboardData, ScopedData, open_account_dossier
 from ui.theme import (
     PLOTLY_CONFIG,
     render_empty_state,
+    render_footer_disclaimer,
     render_header_bar,
     render_html,
     risk_color,
+    segmented_selector,
 )
+
+
+def _format_topic_chips_html(
+    coord_sig: Mapping[str, Any],
+    fallback_topic: str,
+) -> str:
+    """Build compact HTML chips for the campaign's conflict topic and narrative keywords."""
+    topic = str(coord_sig.get("conflict_topic") or fallback_topic or "").strip()
+    keywords = [str(k).strip() for k in (coord_sig.get("topic_keywords") or ()) if str(k).strip()][:5]
+    chips: list[str] = []
+    if topic and topic != "Sonstiges":
+        chips.append(
+            f'<span class="bd-chip" style="border-color:rgba(56,189,248,0.35); color:#7DD3FC;">'
+            f'{html.escape(topic)}</span>'
+        )
+    chips.extend(f'<span class="bd-chip">{html.escape(kw)}</span>' for kw in keywords)
+    if not chips:
+        return ""
+    return (
+        '<div style="display:flex; flex-wrap:wrap; gap:0.28rem; margin-top:0.55rem;">'
+        + "".join(chips)
+        + "</div>"
+    )
 
 
 def _render_campaign_summary_card(
@@ -48,6 +73,11 @@ def _render_campaign_summary_card(
         clean_ctx = f"Zielübergreifend ({camp_plat.upper()}) · {len(shared_t_list)} geteilte Ziele"
     else:
         clean_ctx = strip_trailing_video_id(data.context_labels.get(ctx, ctx))
+
+    topic_chips_html = _format_topic_chips_html(
+        coord_sig,
+        data.context_conflict_topics.get(ctx, ""),
+    )
 
     render_html(
         f"""
@@ -82,6 +112,7 @@ def _render_campaign_summary_card(
                 Kontext: <span style="color:#CBD5E1;">{html.escape(clean_ctx)}</span><br>
                 Erster Post: <span style="color:#CBD5E1;">{html.escape(format_dt_short(selected_camp.get('first_post_at'), empty='-'))}</span>
             </div>
+            {topic_chips_html}
         </div>
         """
     )
@@ -100,7 +131,7 @@ def _render_campaign_graph_panel(
     coord_sig: Mapping[str, Any],
     data: DashboardData,
 ) -> dict[str, int]:
-    """Render the edge-filter radio bar and cached interactive Plotly campaign network graph."""
+    """Render the edge-filter control and cached interactive Plotly campaign network graph."""
     camp_ctx = str(selected_camp.get("target_context") or "")
     is_cross_target = camp_ctx.startswith("cross_target:")
 
@@ -110,25 +141,19 @@ def _render_campaign_graph_panel(
         edge_filter_opts.append("Narrativ-Cluster")
     if is_cross_target or stored_edge_types.get("cross_target_coactivity"):
         edge_filter_opts.append("Ko-Aktivität")
+    if is_cross_target or stored_edge_types.get("cross_target_duplicate"):
+        edge_filter_opts.append("Copy-Paste")
     if camp_plat == "youtube":
         edge_filter_opts.append("YouTube-Antwortkette")
     elif camp_plat == "reddit":
         edge_filter_opts.append("Reddit-Antwortkette")
 
-    filter_label_col, filter_radio_col = st.columns([1.2, 3.2])
-    with filter_label_col:
-        st.markdown(
-            "<div style='padding-top: 0.35rem; font-size: 0.78rem; color: #94A3B8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;'>Kanten-Filter</div>",
-            unsafe_allow_html=True,
-        )
-    with filter_radio_col:
-        edge_filter_choice = st.radio(
-            "Kanten-Filter",
-            options=edge_filter_opts,
-            horizontal=True,
-            label_visibility="collapsed",
-            key="camp_edge_filter",
-        )
+    edge_filter_choice = segmented_selector(
+        "Kanten-Filter",
+        options=edge_filter_opts,
+        default="Alle",
+        key="camp_edge_filter",
+    )
 
     readable_graph_title = (
         f"Koordinations-Netzwerk · "
@@ -158,6 +183,7 @@ def _render_coordination_metrics_card(
     cluster_edges = int(edge_breakdown.get("shared_text_cluster", edge_counts.get("shared_text_cluster", 0)))
     narr_edges = int(edge_breakdown.get("narrative_cluster", edge_counts.get("narrative_cluster", 0)))
     coact_edges = int(edge_breakdown.get("cross_target_coactivity", edge_counts.get("cross_target_coactivity", 0)))
+    dup_edges = int(edge_breakdown.get("cross_target_duplicate", edge_counts.get("cross_target_duplicate", 0)))
     burst_edges = int(edge_breakdown.get("sync_burst", edge_counts.get("sync_burst", 0)))
     reply_edges = int(
         edge_breakdown.get("youtube_reply_chain", edge_counts.get("youtube_reply_chain", 0))
@@ -168,6 +194,7 @@ def _render_coordination_metrics_card(
         ("Text-Cluster-Kanten", str(cluster_edges)),
         ("Narrativ-Cluster-Kanten", str(narr_edges)),
         ("Ko-Aktivitäts-Kanten", str(coact_edges)),
+        ("Copy-Paste-Kanten", str(dup_edges)),
         ("Sync-Burst-Kanten", str(burst_edges)),
         ("Antwortketten-Kanten", str(reply_edges)),
     ]
@@ -189,20 +216,28 @@ def _render_coordination_metrics_card(
         st.json(coord_sig)
 
 
-def render_campaigns_workspace(data: DashboardData, scoped: ScopedData) -> None:
-    """Render Workspace 4: Coordinated Campaigns & Network Graph."""
-    render_header_bar(
-        title="Kampagnen & Netzwerk",
-        subtitle="Auffällige Koordinations-Cluster aus NetworkX inkl. zeitlicher Einordnung und interaktivem Beziehungsgraphen.",
-        context_pills=scoped.active_pills,
-    )
-    st.caption(METHODOLOGY_DISCLAIMER)
+def render_campaigns_workspace(
+    data: DashboardData,
+    scoped: ScopedData,
+    *,
+    embedded: bool = False,
+) -> None:
+    """Render Coordinated Campaigns & Interactive Network Graph (standalone or embedded)."""
+    if not embedded:
+        render_header_bar(
+            title="Kampagnen & Netzwerk",
+            subtitle="Koordinations-Cluster inkl. zeitlicher Einordnung, Narrativ-Keywords und interaktivem Graphen.",
+            context_pills=scoped.active_pills,
+            show_logo=False,
+        )
 
     if not scoped.campaigns:
         render_empty_state(
             title="Keine koordinierten Kampagnen erkannt",
             subtitle="Für die aktuell gewählten Filter wurden keine verbundenen Bot-Cluster in Neon gefunden.",
         )
+        if not embedded:
+            render_footer_disclaimer(METHODOLOGY_DISCLAIMER)
         return
 
     camp_by_id = {str(c["campaign_id"]): c for c in scoped.campaigns}
@@ -225,3 +260,6 @@ def render_campaigns_workspace(data: DashboardData, scoped: ScopedData) -> None:
 
     with left_col:
         _render_coordination_metrics_card(coord_sig, edge_counts)
+
+    if not embedded:
+        render_footer_disclaimer(METHODOLOGY_DISCLAIMER)

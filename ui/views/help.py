@@ -19,12 +19,11 @@ from core.constants import (
 )
 from ui.dashboard_data import (
     ACTIVE_LEARNING_MIN_PER_CLASS,
-    VIEW_CAMPAIGNS,
-    VIEW_COMPARE,
     VIEW_HELP,
     VIEW_INVESTIGATION,
+    VIEW_NETWORKS,
     VIEW_OVERVIEW,
-    VIEW_SOURCES,
+    VIEW_SYSTEM,
 )
 from ui.theme import (
     BOT_TYPE_COLORS,
@@ -35,6 +34,7 @@ from ui.theme import (
     render_platform_tag,
     render_section_header,
     render_severity_pill,
+    segmented_selector,
 )
 
 if TYPE_CHECKING:
@@ -56,31 +56,31 @@ _WORKSPACES: tuple[_WorkspaceDoc, ...] = (
     {
         "num": "01",
         "view": VIEW_OVERVIEW,
-        "title": "Lagebild & Weltkarte",
+        "title": "Lagebild",
         "accent": PALETTE["cyan"],
-        "summary": "Zentraler Überblick über die aktuelle Gefährdungslage im gewählten Filter-Scope.",
+        "summary": "Zentraler Executive-Überblick über Trends, Konfliktthemen, Herkunft und Ziele im aktiven Scope.",
         "bullets": (
-            "Executive KPIs: Analysierte Accounts, Hochverdächtige (>= 70), Kampagnen & Ø Bot-Score",
-            "Interaktive Weltkarte der Herkunftsländer (YouTube-Kanal-Länder & X-Standorte) inkl. CSV-Export",
-            "Risiko- & Bot-Typ-Verteilung sowie Top-5-Handlungsbedarf mit 1-Klick-Sprung ins Dossier",
+            "4 Kern-KPIs inkl. Trend-Delta und dominierendem geopolitischem Konfliktfeld",
+            "Hero-Ansicht mit umschaltbarem Hauptchart (Aktivitätstrend, Konfliktthemen, Weltkarte) & Kernbefunden",
+            "4 flache Detail-Tabs (Herkunft & Zeiten, Ziele & Motive, Risiko & Plattformen, Top-Auffälligkeiten)",
         ),
     },
     {
         "num": "02",
-        "view": VIEW_COMPARE,
-        "title": "Vergleich (Benchmark)",
+        "view": VIEW_NETWORKS,
+        "title": "Netzwerke & Vergleich",
         "accent": PALETTE["violet"],
-        "summary": "Direkter Benchmark über Kanäle, Subreddits, Hashtags, einzelne Posts oder ganze Plattformen.",
+        "summary": "Vereint koordinierte Kampagnen-Graphen mit dem plattformübergreifenden Quellen-Benchmark.",
         "bullets": (
-            "Drei Vergleichsebenen: Kanäle/Subreddits/Hashtags, Videos/Reddit-Posts und Plattformen",
-            "Vergleichsmatrix inkl. CSV-Export, Ø Bot-Score, Bot-Rate (%) & 100%-Typ-Verteilung",
-            "Bot-Score-Boxplots sowie Top-Herkunftsländer (Heatmap) oder 24h-Aktivitätsprofil (UTC)",
+            "Interaktiver NetworkX-Graph inkl. Copy-Paste-, Narrativ-, Ko-Aktivitäts-, Sync-Burst- & Antwort-Kanten",
+            "Anzeige von Konfliktthema, extrahierten Narrativ-Schlüsselbegriffen und frühestem Account (★)",
+            "Direktvergleich über Kanäle, Subreddits, Hashtags, einzelne Posts oder ganze Plattformen inkl. CSV-Export",
         ),
     },
     {
         "num": "03",
         "view": VIEW_INVESTIGATION,
-        "title": "Ermittlung (Accounts, Dossier & Kommentare)",
+        "title": "Ermittlung",
         "accent": PALETTE["critical"],
         "summary": "Tiefenanalyse einzelner Accounts mit vollständig erklärbarem AI-Dossier und Evidence Cards.",
         "bullets": (
@@ -91,26 +91,14 @@ _WORKSPACES: tuple[_WorkspaceDoc, ...] = (
     },
     {
         "num": "04",
-        "view": VIEW_CAMPAIGNS,
-        "title": "Kampagnen & Netzwerk",
-        "accent": PALETTE["warning"],
-        "summary": "Visualisiert koordinierte Bot-Cluster und Akteursnetzwerke als interaktiven Graphen.",
-        "bullets": (
-            "Erkennt zielbezogene und zielübergreifende Kampagnen (cross_target) über mehrere Scans hinweg",
-            "Kanten-Filter für Text-Cluster, Narrativ-Cluster (LLM), Ko-Aktivität, Sync-Bursts & Antwortketten",
-            "Hebt den frühesten Account im Netzwerk automatisch mit einem ★-Marker hervor",
-        ),
-    },
-    {
-        "num": "05",
-        "view": VIEW_SOURCES,
-        "title": "Scans & Watchlist",
+        "view": VIEW_SYSTEM,
+        "title": "System & Methodik",
         "accent": PALETTE["safe"],
-        "summary": "Steuerzentrale für Live-Scans, die automatische Watchlist und ML-Rekalibrierung.",
+        "summary": "Steuerzentrale für Live-Scans, Watchlist, ML-Kalibrierung sowie transparente Scoring-Methodik.",
         "bullets": (
             "Live-Scans für YouTube-Kanäle/-Videos, Reddit-Subreddits/-Threads und X-Hashtags",
-            "Persistente Watchlist (aktiv/pausiert, Einzel-Scan, Komplett-Scan) & 1-Klick-ML-Rekalibrierung",
-            "In öffentlichen Read-Only-Instanzen schreibgeschützt (optional per Admin-Passwort entsperrbar)",
+            "Persistente Watchlist (aktiv/pausiert, Einzel- & Komplett-Scan) und 1-Klick-ML-Rekalibrierung",
+            "Vollständige Erklärung von Bot-Score, False-Positive-Deckeln und Datenschutz-/Read-Only-Modus",
         ),
     },
 )
@@ -466,39 +454,47 @@ def maybe_open_welcome_dialog() -> None:
     render_welcome_dialog()
 
 
-def render_help_workspace(data: DashboardData) -> None:
-    """Render the dedicated Help & Methodology workspace reachable via the sidebar."""
-    render_header_bar(
-        "Hilfe & Methodik",
-        "Projektvorstellung, Erklärung aller 5 Arbeitsbereiche und transparente Aufschlüsselung des Bot-Scores.",
-        context_pills=[
-            f"{len(data.accounts)} Accounts in Neon",
-            f"{len(data.posts)} Posts",
-            f"{len(data.campaigns)} Kampagnen",
-        ],
+def render_help_workspace(
+    data: DashboardData,
+    *,
+    embedded: bool = False,
+) -> None:
+    """Render the Help & Methodology documentation (standalone or embedded inside System)."""
+    if not embedded:
+        render_header_bar(
+            "Hilfe & Methodik",
+            "Projektvorstellung, Erklärung aller 4 Arbeitsbereiche und transparente Aufschlüsselung des Bot-Scores.",
+            context_pills=[
+                f"{len(data.accounts)} Accounts in Neon",
+                f"{len(data.posts)} Posts",
+                f"{len(data.campaigns)} Kampagnen",
+            ],
+            show_logo=False,
+        )
+
+    section_opts = ["Projekt & Überblick", "Die 4 Arbeitsbereiche", "Bot-Score & Methodik"]
+    selected_section = segmented_selector(
+        "Dokumentations-Abschnitt",
+        options=section_opts,
+        default=section_opts[0],
+        key="help_section_mode",
     )
 
-    tab_proj, tab_ws, tab_score = st.tabs(
-        ["Projekt & Überblick", "Die 5 Arbeitsbereiche", "Bot-Score & Methodik"]
-    )
-
-    with tab_proj:
+    if selected_section == section_opts[0]:
         render_section_header(
             "Was ist Bot Detector?",
             subtitle="Architektur, Datenquellen und Funktionsweise der Plattform im Überblick.",
         )
         _render_project_section(compact=False)
-        if st.button("Einführungs-Popup erneut anzeigen", key="help_reopen_welcome"):
+        if st.button("Kurz-Einführung im Dialog öffnen", key="help_reopen_welcome"):
             render_welcome_dialog()
-
-    with tab_ws:
+    elif selected_section == section_opts[1]:
         render_section_header(
-            "Die 5 Arbeitsbereiche im Dashboard",
+            "Die 4 Arbeitsbereiche im Dashboard",
             subtitle="Jeder Bereich reagiert dynamisch auf die globalen Filter in der linken Sidebar.",
         )
         _render_workspaces_section(show_jump_buttons=True)
-
-    with tab_score:
+    else:
         render_section_header(
             "Wie entsteht der Bot-Score (0–100)?",
             subtitle="Multi-Signal-Scoring mit False-Positive-Schutz, organischer Dämpfung und optionalem Active Learning.",

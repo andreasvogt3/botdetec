@@ -18,6 +18,7 @@ import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD, normalize_bot_type
 from core.intelligence import build_dataset_intelligence
+from core.text_signals import classify_conflict_topic
 from database import DatabaseClient
 from ui.comparison import build_comparison_entities, build_comparison_summary_df
 from ui.dashboard_data import (
@@ -60,6 +61,55 @@ class CoreSnapshot:
     yt_channel_options: list[str]
     available_bot_types: list[str]
     total_high_risk_all: int
+    context_conflict_topics: dict[str, str]
+    available_conflict_topics: list[str]
+
+
+def _collect_context_topic_signals(
+    posts: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str]]:
+    """Collect metadata hints, hashtags, and stored conflict topics grouped by target_context."""
+    hints_by_ctx: dict[str, list[str]] = defaultdict(list)
+    tags_by_ctx: dict[str, list[str]] = defaultdict(list)
+    stored_by_ctx: dict[str, str] = {}
+
+    for post in posts:
+        ctx = str(post.get("target_context") or "").strip()
+        if not ctx:
+            continue
+        nlp = post.get("nlp_metrics")
+        if ctx not in stored_by_ctx and isinstance(nlp, Mapping) and nlp.get("conflict_topic"):
+            stored_by_ctx[ctx] = str(nlp["conflict_topic"])
+        meta = post.get("raw_metadata")
+        if len(hints_by_ctx[ctx]) < 6 and isinstance(meta, Mapping):
+            hints_by_ctx[ctx].extend(
+                str(meta[k]) for k in ("video_title", "post_title", "source_channel_title", "subreddit") if meta.get(k)
+            )
+        if len(tags_by_ctx[ctx]) < 10:
+            tags_by_ctx[ctx].extend(str(tag) for tag in (post.get("hashtags") or ()) if tag)
+    return hints_by_ctx, tags_by_ctx, stored_by_ctx
+
+
+def _build_context_conflict_catalog(
+    posts: Sequence[Mapping[str, Any]],
+    context_labels: Mapping[str, str],
+) -> tuple[dict[str, str], list[str]]:
+    """Classify each target_context once into a geopolitical/thematic conflict topic."""
+    hints_by_ctx, tags_by_ctx, stored_by_ctx = _collect_context_topic_signals(posts)
+
+    ctx_topics: dict[str, str] = {}
+    for ctx in set(context_labels) | set(hints_by_ctx) | set(stored_by_ctx):
+        stored = stored_by_ctx.get(ctx)
+        if stored and stored != "Sonstiges":
+            ctx_topics[ctx] = stored
+            continue
+        label_blob = " ".join([context_labels.get(ctx, ctx), *hints_by_ctx.get(ctx, ())])
+        ctx_topics[ctx] = classify_conflict_topic(label_blob, (), tags_by_ctx.get(ctx, ()))
+
+    ordered_topics = sorted({t for t in ctx_topics.values() if t != "Sonstiges"})
+    if "Sonstiges" in ctx_topics.values():
+        ordered_topics.append("Sonstiges")
+    return ctx_topics, ordered_topics
 
 
 @st.cache_resource(show_spinner=False)
@@ -92,6 +142,9 @@ def load_core_snapshot(*, omit_post_text: bool = False) -> CoreSnapshot:
         posts_by_account_all[str(post["account_id"])].append(post)
 
     context_labels, channel_to_contexts, yt_channel_options = build_context_catalog(all_posts)
+    context_conflict_topics, available_conflict_topics = _build_context_conflict_catalog(
+        all_posts, context_labels
+    )
     available_bot_types = sorted(
         {str(a.get("bot_type") or BOT_TYPE_BENIGN) for a in all_accounts}
         | set(BOT_TYPE_COLORS.keys())
@@ -112,6 +165,8 @@ def load_core_snapshot(*, omit_post_text: bool = False) -> CoreSnapshot:
         yt_channel_options=yt_channel_options,
         available_bot_types=available_bot_types,
         total_high_risk_all=total_high_risk_all,
+        context_conflict_topics=context_conflict_topics,
+        available_conflict_topics=available_conflict_topics,
     )
 
 

@@ -13,6 +13,7 @@ import plotly.graph_objects as go
 
 from core.constants import normalize_bot_type
 from core.text import parse_iso_datetime
+from core.text_signals import normalize_text_fingerprint
 from ui.access import format_public_handle
 from ui.theme import EDGE_TYPE_STYLE, PALETTE, apply_plotly_theme
 
@@ -21,6 +22,7 @@ _EDGE_FILTER_TO_SIGNAL: dict[str, str | None] = {
     "Text-Cluster": "shared_text_cluster",
     "Narrativ-Cluster": "narrative_cluster",
     "Ko-Aktivität": "cross_target_coactivity",
+    "Copy-Paste": "cross_target_duplicate",
     "Sync-Burst": "sync_burst",
     "YouTube-Antwortkette": "youtube_reply_chain",
     "Reddit-Antwortkette": "reddit_reply_chain",
@@ -31,6 +33,7 @@ _SIGNAL_OFFSET_MAP: dict[str, float] = {
     "shared_text_cluster": -0.018,
     "narrative_cluster": -0.028,
     "cross_target_coactivity": 0.028,
+    "cross_target_duplicate": 0.012,
     "sync_burst": 0.018,
     "youtube_reply_chain": 0.0,
     "reddit_reply_chain": 0.0,
@@ -101,6 +104,29 @@ def _populate_cluster_and_coactivity_edges(
         for u, v in itertools.combinations(sorted(member_ids), 2):
             if len(targets_by_acc.get(u, set()) & targets_by_acc.get(v, set())) >= 2:
                 _add_graph_edge(graph, u, v, "cross_target_coactivity")
+        _populate_cross_target_duplicate_edges(graph, campaign_posts)
+
+
+def _populate_cross_target_duplicate_edges(
+    graph: nx.Graph,
+    campaign_posts: Sequence[Mapping[str, Any]],
+) -> None:
+    """Add cross_target_duplicate edges when >= 2 members share identical text across >= 2 targets."""
+    by_fp: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for post in campaign_posts:
+        fp = normalize_text_fingerprint(str(post.get("text") or ""), min_length=30)
+        if not fp:
+            continue
+        aid = str(post.get("account_id") or "")
+        ctx = str(post.get("target_context") or "")
+        if aid and ctx:
+            by_fp[fp].append((aid, ctx))
+    for entries in by_fp.values():
+        targets = {ctx for _, ctx in entries}
+        accounts = sorted({aid for aid, _ in entries})
+        if len(targets) >= 2 and 2 <= len(accounts) <= 80:
+            for u, v in itertools.combinations(accounts, 2):
+                _add_graph_edge(graph, u, v, "cross_target_duplicate")
 
 
 def _populate_burst_and_reply_edges(
