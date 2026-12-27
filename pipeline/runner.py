@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -387,11 +389,56 @@ def _run_behavior_scoring_and_campaigns(
     return campaigns, anomalies_by_acc, al_result
 
 
+def _post_to_activity_summary(post: Mapping[str, Any]) -> dict[str, Any]:
+    """Build a lightweight activity summary row matching ``DatabaseClient.list_post_activity_summary``."""
+    raw_meta = post.get("raw_metadata") if isinstance(post.get("raw_metadata"), Mapping) else {}
+    return {
+        "post_id": post.get("post_id"),
+        "account_id": post.get("account_id"),
+        "platform": post.get("platform"),
+        "target_context": post.get("target_context"),
+        "published_at": post.get("published_at"),
+        "source_channel_id": raw_meta.get("source_channel_id"),
+        "subreddit": raw_meta.get("subreddit"),
+        "reddit_post_id": raw_meta.get("post_id"),
+    }
+
+
+def _account_recal_signature(acc: Mapping[str, Any]) -> str:
+    """Canonical fingerprint of mutable account fields written by ``run_recalibrate``."""
+    age = acc.get("account_age_days")
+    payload = {
+        "account_age_days": round(float(age), 4) if age is not None else None,
+        "bot_score": round(float(acc.get("bot_score") or 0.0), 2),
+        "bot_type": str(acc.get("bot_type") or BOT_TYPE_BENIGN),
+        "indicators": acc.get("indicators") or {},
+    }
+    return json.dumps(payload, sort_keys=True, default=str)
+
+
+def _post_recal_signature(post: Mapping[str, Any]) -> str:
+    """Canonical fingerprint of mutable post fields written by ``run_recalibrate``."""
+    payload = {
+        "lang": post.get("lang"),
+        "hashtags": list(post.get("hashtags") or []),
+        "urls": list(post.get("urls") or []),
+        "cluster_id": str(post["cluster_id"]) if post.get("cluster_id") else None,
+        "nlp_metrics": post.get("nlp_metrics") or {},
+        "behavior_metrics": post.get("behavior_metrics") or {},
+    }
+    return json.dumps(payload, sort_keys=True, default=str)
+
+
 def run_analyze_files(
     json_files: Sequence[Path],
     platform_filter: str | None = None,
+    *,
+    db: DatabaseClient | None = None,
+    historical_activity: list[dict[str, Any]] | None = None,
+    human_labels: Mapping[str, Mapping[str, Any]] | None = None,
+    existing_accounts_map: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run NLP (incl. narrative clusters), behavior/entropy/co-activity, ML calibration, NetworkX & Neon upsert."""
+    """Run NLP (incl. narrative clusters), behavior/entropy/co-activity, ML calibration, NetworkX & DB upsert."""
     from analyzers import NLPFeatureExtractor
 
     console = make_safe_console(width=130)
@@ -408,14 +455,22 @@ def run_analyze_files(
         console.print("[yellow]Keine Posts zum Analysieren gefunden.[/yellow]")
         return {"accounts": 0, "posts": 0, "campaigns": 0}
 
-    with DatabaseClient() as db:
-        historical_activity = db.list_post_activity_summary(platform=platform_filter)
-        human_labels = db.list_account_labels()
-        neon_accounts_map: dict[str, dict[str, Any]] = (
-            {str(a["account_id"]): a for a in db.list_accounts(platform=platform_filter)}
-            if human_labels
-            else {}
+    db_ctx = nullcontext(db) if db is not None else DatabaseClient()
+    with db_ctx as active_db:
+        activity = (
+            historical_activity
+            if historical_activity is not None
+            else active_db.list_post_activity_summary(platform=platform_filter)
         )
+        labels = human_labels if human_labels is not None else active_db.list_account_labels()
+        if existing_accounts_map is not None:
+            stored_accounts_map: Mapping[str, Mapping[str, Any]] = existing_accounts_map
+        elif labels:
+            stored_accounts_map = {
+                str(a["account_id"]): a for a in active_db.list_accounts(platform=platform_filter)
+            }
+        else:
+            stored_accounts_map = {}
 
         console.print(
             "[bold cyan]2/5[/bold cyan] Berechne lokale NLP-Embeddings (MiniLM), DBSCAN- & Narrativ-Cluster..."
@@ -431,9 +486,9 @@ def run_analyze_files(
             posts=posts,
             nlp_by_post=nlp_by_post,
             ref_time=ref_time,
-            human_labels=human_labels,
-            historical_activity=historical_activity,
-            extra_accounts=neon_accounts_map,
+            human_labels=labels,
+            historical_activity=activity,
+            extra_accounts=stored_accounts_map,
             preserve_existing_age=False,
             on_behavior_start=lambda: console.print(
                 "[bold cyan]3/5[/bold cyan] Berechne Verhalten, Entropie/Schlafphasen & Ko-Aktivität..."
@@ -444,11 +499,19 @@ def run_analyze_files(
         )
         contexts_to_replace = list(dict.fromkeys([*target_contexts, *_collect_cross_target_contexts(posts)]))
 
-        console.print("[bold cyan]5/5[/bold cyan] Speichere Ergebnisse per Batch-Upsert in Neon PostgreSQL...")
-        db.upsert_accounts(list(accounts.values()))
-        db.upsert_posts(posts)
-        db.replace_campaigns(campaigns, target_contexts=contexts_to_replace)
-        db_counts = db.get_table_counts()
+        console.print("[bold cyan]5/5[/bold cyan] Speichere Ergebnisse per Batch-Upsert in PostgreSQL...")
+        active_db.upsert_accounts(list(accounts.values()))
+        active_db.upsert_posts(posts)
+        active_db.replace_campaigns(campaigns, target_contexts=contexts_to_replace)
+        db_counts = active_db.get_table_counts()
+
+    if isinstance(historical_activity, list):
+        existing_ids = {str(row.get("post_id")) for row in historical_activity if row.get("post_id")}
+        for post in posts:
+            pid = str(post.get("post_id") or "")
+            if pid and pid not in existing_ids:
+                historical_activity.append(_post_to_activity_summary(post))
+                existing_ids.add(pid)
 
     console.print()
     render_analysis_report(
@@ -533,26 +596,30 @@ def run_recalibrate(
     *,
     with_nlp: bool = False,
 ) -> dict[str, Any]:
-    """Recalibrate all accounts & campaigns directly in Neon with automatic metadata backfill.
+    """Recalibrate all accounts & campaigns directly in PostgreSQL with automatic metadata backfill.
 
     By default does NOT load PyTorch/MiniLM — backfills missing ``lang``/``hashtags``/``urls``
     and cluster keywords, recomputes global cross-target duplicates, rapid upload swarms,
     entropy, co-activity, IsolationForest, and Active Learning in seconds.
-    Pass ``with_nlp=True`` to also re-run global MiniLM narrative clustering across Neon.
+    Only changed rows are written back (without bumping ``updated_at``) to keep storage/WAL
+    low and preserve 30-day TTL expiration.
     """
     console = make_safe_console(width=120)
-    console.print("[bold cyan]1/4[/bold cyan] Lade Bestand (Accounts, Posts & Analyst-Labels) aus Neon...")
+    console.print("[bold cyan]1/4[/bold cyan] Lade Bestand (Accounts, Posts & Analyst-Labels) aus PostgreSQL...")
     with DatabaseClient() as db:
         raw_accounts = db.list_accounts(platform=platform_filter)
         raw_posts = db.list_posts(platform=platform_filter)
         human_labels = db.list_account_labels()
 
     if not raw_accounts or not raw_posts:
-        console.print("[yellow]Keine Accounts/Posts in Neon zur Rekalibrierung vorhanden.[/yellow]")
+        console.print("[yellow]Keine Accounts/Posts in der Datenbank zur Rekalibrierung vorhanden.[/yellow]")
         return {"accounts": 0, "campaigns": 0, "active_learning": False}
 
     accounts: dict[str, dict[str, Any]] = {str(a["account_id"]): dict(a) for a in raw_accounts}
     posts: list[dict[str, Any]] = [dict(p) for p in raw_posts]
+    orig_account_sigs = {aid: _account_recal_signature(acc) for aid, acc in accounts.items()}
+    orig_post_sigs = {str(p["post_id"]): _post_recal_signature(p) for p in posts}
+
     backfilled = backfill_post_metadata(posts)
     if any(backfilled.values()):
         console.print(
@@ -589,10 +656,22 @@ def run_recalibrate(
         | {f"cross_target:{a['platform']}" for a in accounts.values()}
     )
 
-    console.print("[bold cyan]4/4[/bold cyan] Schreibe kalibrierte Scores & Kampagnen nach Neon...")
+    changed_accounts = [
+        acc for aid, acc in accounts.items() if _account_recal_signature(acc) != orig_account_sigs[aid]
+    ]
+    changed_posts = [
+        post for post in posts if _post_recal_signature(post) != orig_post_sigs[str(post["post_id"])]
+    ]
+
+    console.print(
+        f"[bold cyan]4/4[/bold cyan] Schreibe geänderte Datensätze & Kampagnen nach PostgreSQL "
+        f"({len(changed_accounts)}/{len(accounts)} Accounts, {len(changed_posts)}/{len(posts)} Posts)..."
+    )
     with DatabaseClient() as db:
-        db.upsert_accounts(list(accounts.values()))
-        db.upsert_posts(posts)
+        if changed_accounts:
+            db.upsert_accounts(changed_accounts, touch_updated_at=False)
+        if changed_posts:
+            db.upsert_posts(changed_posts, touch_updated_at=False)
         db.replace_campaigns(campaigns, target_contexts=all_contexts)
 
     anom_cnt = sum(1 for v in anomalies_by_acc.values() if v.get("is_ml_anomaly"))
@@ -602,11 +681,14 @@ def run_recalibrate(
         else f"wartet auf Labels ({al_result['bot_labels']}/{al_result['min_per_class']} Bot, {al_result['human_labels']}/{al_result['min_per_class']} Mensch)"
     )
     console.print(
-        f"[bold green]Rekalibrierung abgeschlossen:[/bold green] {len(accounts)} Accounts, "
+        f"[bold green]Rekalibrierung abgeschlossen:[/bold green] {len(accounts)} Accounts "
+        f"({len(changed_accounts)} aktualisiert), {len(changed_posts)}/{len(posts)} Posts aktualisiert, "
         f"{len(campaigns)} Kampagnen, {anom_cnt} IsolationForest-Ausreißer, Active Learning: {al_state}."
     )
     return {
         "accounts": len(accounts),
+        "updated_accounts": len(changed_accounts),
+        "updated_posts": len(changed_posts),
         "campaigns": len(campaigns),
         "anomalies": anom_cnt,
         "backfilled": backfilled,
