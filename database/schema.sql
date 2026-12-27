@@ -96,6 +96,9 @@ CREATE INDEX IF NOT EXISTS idx_posts_published_at
 CREATE INDEX IF NOT EXISTS idx_posts_updated_created
     ON posts (COALESCE(updated_at, created_at));
 
+CREATE INDEX IF NOT EXISTS idx_posts_created_updated
+    ON posts (COALESCE(created_at, updated_at));
+
 CREATE INDEX IF NOT EXISTS idx_posts_cluster_id
     ON posts (cluster_id)
     WHERE cluster_id IS NOT NULL;

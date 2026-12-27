@@ -179,12 +179,32 @@ def _count_and_track_new_ids(
     return new_count
 
 
+def _analyze_with_scan_context(
+    raw_files: list[Path],
+    scan_context: Mapping[str, Any] | None,
+) -> None:
+    """Invoke ``run_analyze_files`` reusing preloaded DB state when available."""
+    if not raw_files:
+        return
+    if not scan_context:
+        run_analyze_files(raw_files)
+        return
+    run_analyze_files(
+        raw_files,
+        db=scan_context.get("db"),
+        historical_activity=scan_context.get("historical_activity"),
+        human_labels=scan_context.get("human_labels"),
+        existing_accounts_map=scan_context.get("existing_accounts_map"),
+    )
+
+
 def _scan_youtube_watchlist_item(
     target: str,
     config: Mapping[str, Any],
     max_items: int,
     min_new_posts: int,
     known_post_ids: set[str] | None,
+    scan_context: Mapping[str, Any] | None = None,
 ) -> str:
     from collectors.youtube_collector import fetch_youtube_channel_comments
 
@@ -192,11 +212,13 @@ def _scan_youtube_watchlist_item(
         channel_target=target,
         max_videos=int(config.get("max_videos", 3)),
         max_comments_per_video=max_items,
-        run_analysis=True,
+        run_analysis=scan_context is None,
         exclude_shorts=bool(config.get("exclude_shorts", False)),
         min_new_comments=min_new_posts,
         known_comment_ids=known_post_ids,
     )
+    if scan_context is not None and summary.get("fetched_files"):
+        _analyze_with_scan_context([Path(p) for p in summary["fetched_files"]], scan_context)
     if known_post_ids is not None:
         known_post_ids.update(summary.get("new_comment_ids") or ())
     return (
@@ -211,13 +233,14 @@ def _scan_x_watchlist_item(
     max_items: int,
     _min_new_posts: int,
     known_post_ids: set[str] | None,
+    scan_context: Mapping[str, Any] | None = None,
 ) -> str:
     from collectors.x_collector import fetch_x_hashtag_data
 
     clean_tag = _clean_hashtag(target)
     payload = fetch_x_hashtag_data(hashtag=clean_tag, max_tweets=max_items)
     raw_file = RAW_DATA_DIR / f"x_{_safe_filename_tag(clean_tag)}.json"
-    run_analyze_files([raw_file])
+    _analyze_with_scan_context([raw_file], scan_context)
     tweets = payload.get("tweets", [])
     new_count = _count_and_track_new_ids(tweets, "tweet_id", known_post_ids)
     return f"{len(tweets)} Tweets ({new_count} neu, {payload.get('source')})"
@@ -229,6 +252,7 @@ def _scan_reddit_watchlist_item(
     max_items: int,
     min_new_posts: int,
     known_post_ids: set[str] | None,
+    scan_context: Mapping[str, Any] | None = None,
 ) -> str:
     from collectors.reddit_collector import fetch_reddit_data
 
@@ -239,7 +263,7 @@ def _scan_reddit_watchlist_item(
         known_comment_ids=known_post_ids,
         min_new_comments=min_new_posts,
     )
-    run_analyze_files([raw_file])
+    _analyze_with_scan_context([raw_file], scan_context)
     comments = payload.get("comments", [])
     new_count = _count_and_track_new_ids(comments, "comment_id", known_post_ids)
     return f"{len(comments)} Kommentare ({new_count} neu, {payload.get('source')})"
@@ -247,7 +271,7 @@ def _scan_reddit_watchlist_item(
 
 _WATCHLIST_SCANNERS: dict[
     str,
-    Callable[[str, Mapping[str, Any], int, int, set[str] | None], str],
+    Callable[[str, Mapping[str, Any], int, int, set[str] | None, Mapping[str, Any] | None], str],
 ] = {
     "youtube": _scan_youtube_watchlist_item,
     "x": _scan_x_watchlist_item,
@@ -258,6 +282,7 @@ _WATCHLIST_SCANNERS: dict[
 def _scan_single_watchlist_item(
     item: Mapping[str, Any],
     known_post_ids: set[str] | None = None,
+    scan_context: Mapping[str, Any] | None = None,
 ) -> str:
     """Fetch and analyze one watchlist target; return a compact Rich status detail string."""
     platform = str(item["platform"])
@@ -268,7 +293,7 @@ def _scan_single_watchlist_item(
     config = item.get("config") or {}
     max_items = int(config.get("max_items", 100))
     min_new_posts = int(config.get("min_new_posts", max(50, max_items // 2)))
-    return scanner(target, config, max_items, min_new_posts, known_post_ids)
+    return scanner(target, config, max_items, min_new_posts, known_post_ids, scan_context)
 
 
 def _is_watchlist_item_due(item: Mapping[str, Any], slack_minutes: int = 45) -> bool:
@@ -304,12 +329,31 @@ def _deduplicate_watchlist_batch(items: list[dict[str, Any]]) -> list[dict[str, 
     return deduped
 
 
+def _build_watchlist_scan_context(db: DatabaseClient) -> dict[str, Any]:
+    """Preload historical activity & labels once per scan run to avoid repeated full-table reads."""
+    historical_activity = (
+        db.list_post_activity_summary() if hasattr(db, "list_post_activity_summary") else None
+    )
+    human_labels = db.list_account_labels() if hasattr(db, "list_account_labels") else {}
+    existing_accounts_map = (
+        {str(a["account_id"]): a for a in db.list_accounts()}
+        if human_labels and hasattr(db, "list_accounts")
+        else {}
+    )
+    return {
+        "db": db,
+        "historical_activity": historical_activity,
+        "human_labels": human_labels,
+        "existing_accounts_map": existing_accounts_map,
+    }
+
+
 def run_scan_watchlist(
     platform_filter: str | None = None,
     exclude_platforms: list[str] | None = None,
     due_only: bool = False,
 ) -> None:
-    """Scan active targets in Neon's watchlist table and update last_scanned_at.
+    """Scan active targets in the watchlist table and update last_scanned_at.
 
     Re-scanning is incremental by design: posts are upserted by ``post_id``, and each
     target pulls from a candidate buffer until ``config.min_new_posts`` unseen comments
@@ -333,14 +377,15 @@ def run_scan_watchlist(
             items = [it for it in items if _is_watchlist_item_due(it)]
             items.sort(key=lambda it: int((it.get("config") or {}).get("tier", 2)))
         if not items:
-            console.print("[yellow]Keine (fälligen) aktiven Watchlist-Einträge in Neon gefunden.[/yellow]")
+            console.print("[yellow]Keine (fälligen) aktiven Watchlist-Einträge gefunden.[/yellow]")
             return
 
-        # Preload known platform_post_ids once per platform so each scan aims for min_new_posts
+        # Preload known platform_post_ids and historical activity once per run (saves DB egress)
         known_ids_by_platform: dict[str, set[str]] = {}
         if hasattr(db, "get_existing_platform_post_ids"):
             for plat in {str(it["platform"]) for it in items}:
                 known_ids_by_platform[plat] = db.get_existing_platform_post_ids(plat)
+        scan_context = _build_watchlist_scan_context(db)
 
         console.print(f"[bold cyan]Starte Watchlist-Scan für {len(items)} aktive(s) Ziel(e)...[/bold cyan]")
         results_table = Table(title="Watchlist-Scan-Ergebnis", header_style="bold cyan")
@@ -358,6 +403,7 @@ def run_scan_watchlist(
                 detail = _scan_single_watchlist_item(
                     item,
                     known_post_ids=known_ids_by_platform.get(platform),
+                    scan_context=scan_context,
                 )
                 db.update_watchlist_last_scanned(item_id)
                 results_table.add_row(

@@ -186,17 +186,31 @@ def load_account_labels() -> dict[str, dict[str, Any]]:
     return load_account_labels_cached()
 
 
+def _format_db_connection_error(exc: Exception) -> str:
+    """Format a user-facing German database error, separating quota limits from URL misconfiguration."""
+    msg = str(exc)
+    lower = msg.lower()
+    if any(token in lower for token in ("exceeded the quota", "data transfer quota", "size limit")):
+        return (
+            f"Datenbank-Kontingent überschritten: {msg}\n\n"
+            "Das Monats- oder Speicherlimit deines PostgreSQL-Anbieters wurde erreicht "
+            "(z. B. Network Transfer / Storage). Prüfe die Usage-Anzeige beim Anbieter oder "
+            "wechsle `DATABASE_URL` auf eine andere PostgreSQL-Instanz (z. B. Aiven)."
+        )
+    return (
+        f"Verbindung zur PostgreSQL-Datenbank fehlgeschlagen: {msg}\n\n"
+        "Prüfe `DATABASE_URL` in `.env` bzw. den App-Secrets."
+    )
+
+
 def _load_dashboard_data() -> DashboardData | None:
-    """Assemble zero-copy cached Neon snapshot + lightweight watchlist/label metadata."""
+    """Assemble zero-copy cached PostgreSQL snapshot + lightweight watchlist/label metadata."""
     try:
         core = load_core_snapshot(omit_post_text=is_permanent_privacy_mode())
         watchlist_items = load_watchlist_cached()
         account_labels = load_account_labels_cached()
     except Exception as exc:
-        st.error(
-            f"Verbindung zur Neon-Datenbank fehlgeschlagen: {exc}\n\n"
-            "Prüfe `DATABASE_URL` in `.env`."
-        )
+        st.error(_format_db_connection_error(exc))
         return None
 
     return DashboardData(

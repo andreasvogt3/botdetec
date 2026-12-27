@@ -33,8 +33,8 @@ from ui.geo import build_country_stats_dataframe, build_world_map_figure
 from ui.network_graph import build_campaign_network_figure
 from ui.theme import BOT_TYPE_COLORS
 
-CORE_CACHE_TTL_SECONDS = 600
-META_CACHE_TTL_SECONDS = 120
+CORE_CACHE_TTL_SECONDS = 3600
+META_CACHE_TTL_SECONDS = 900
 
 _DERIVED_CACHES: list[Any] = []
 

@@ -150,7 +150,7 @@ class MaintenanceMixin:
             """
             SELECT COUNT(*)
             FROM posts
-            WHERE COALESCE(updated_at, created_at) < NOW() - %s::interval;
+            WHERE COALESCE(created_at, updated_at) < NOW() - %s::interval;
             """,
             (interval_arg,),
         )
@@ -161,14 +161,14 @@ class MaintenanceMixin:
             """
             SELECT COUNT(*)
             FROM campaigns c
-            WHERE COALESCE(c.updated_at, c.created_at) < NOW() - %s::interval
+            WHERE COALESCE(c.created_at, c.updated_at) < NOW() - %s::interval
                OR (
                    c.target_context NOT LIKE 'cross_target:%%'
                    AND NOT EXISTS (
                        SELECT 1
                        FROM posts p
                        WHERE p.target_context = c.target_context
-                         AND COALESCE(p.updated_at, p.created_at) >= NOW() - %s::interval
+                         AND COALESCE(p.created_at, p.updated_at) >= NOW() - %s::interval
                    )
                );
             """,
@@ -185,7 +185,7 @@ class MaintenanceMixin:
                 SELECT 1
                 FROM posts p
                 WHERE p.account_id = a.account_id
-                  AND COALESCE(p.updated_at, p.created_at) >= NOW() - %s::interval
+                  AND COALESCE(p.created_at, p.updated_at) >= NOW() - %s::interval
             );
             """,
             (interval_arg,),
@@ -201,9 +201,9 @@ class MaintenanceMixin:
     ) -> dict[str, int]:
         """Delete posts, stale campaigns, and orphaned accounts older than ``retention_days``.
 
-        Uses ``COALESCE(updated_at, created_at)`` so data not refreshed within the
-        configured TTL (default 30 days, aligned with GDPR storage limitation and
-        YouTube API caching rules) is automatically removed.
+        Uses ``COALESCE(created_at, updated_at)`` so recalibration updates never reset
+        retention timestamps and data older than the configured TTL (default 30 days,
+        aligned with GDPR storage limitation and YouTube API caching rules) is reliably removed.
         """
         days = int(retention_days)
         if days < 1:
@@ -227,7 +227,7 @@ class MaintenanceMixin:
             cur.execute(
                 """
                 DELETE FROM posts
-                WHERE COALESCE(updated_at, created_at) < NOW() - %s::interval;
+                WHERE COALESCE(created_at, updated_at) < NOW() - %s::interval;
                 """,
                 (interval_arg,),
             )
@@ -236,7 +236,7 @@ class MaintenanceMixin:
             cur.execute(
                 """
                 DELETE FROM campaigns c
-                WHERE COALESCE(c.updated_at, c.created_at) < NOW() - %s::interval
+                WHERE COALESCE(c.created_at, c.updated_at) < NOW() - %s::interval
                    OR (
                        c.target_context NOT LIKE 'cross_target:%%'
                        AND NOT EXISTS (
