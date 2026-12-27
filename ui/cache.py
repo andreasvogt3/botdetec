@@ -240,6 +240,28 @@ def get_world_map_figure_cached(
 
 
 @register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=12, show_spinner=False)
+def get_conflict_radar_map_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    height: int,
+    _country_df: pd.DataFrame,
+    _conflict_hotspots: Sequence[Mapping[str, Any]],
+    _origin_hotspots: Sequence[Mapping[str, Any]],
+) -> go.Figure:
+    """Build and cache the Conflict Radar world map with pulsing geopolitical hotspot rings."""
+    del snapshot_version, scope_key
+    return build_world_map_figure(
+        _country_df,
+        metric="Verdächtig (>= 40)",
+        scope="world",
+        height=height,
+        conflict_hotspots=_conflict_hotspots,
+        origin_hotspots=_origin_hotspots,
+    )
+
+
+@register_derived_cache
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
 def get_intelligence_briefing_cached(
     snapshot_version: int,

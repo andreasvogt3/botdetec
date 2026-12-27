@@ -250,8 +250,19 @@ def _render_advanced_filters(
     return selected_yt_channel, selected_context, int(min_score), list(selected_bot_types)
 
 
+def select_conflict_topic(topic: str) -> None:
+    """Queue a conflict-topic selection and rerun so sidebar and top command bar stay synced."""
+    st.session_state["_pending_topic_select"] = topic
+    st.rerun()
+
+
 def render_sidebar(data: DashboardData) -> FilterState:
     """Render the slim 4-workspace sidebar with platform/topic quick filters and collapsed details."""
+    pending_topic = st.session_state.pop("_pending_topic_select", None)
+    if pending_topic is not None:
+        valid_topics = {FILTER_ALL_TOPICS, *data.available_conflict_topics}
+        st.session_state["gf_topic"] = pending_topic if pending_topic in valid_topics else FILTER_ALL_TOPICS
+
     total_high_risk_all = (
         data.total_high_risk_all
         if data.total_high_risk_all is not None

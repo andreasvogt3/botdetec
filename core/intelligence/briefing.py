@@ -271,7 +271,13 @@ def build_dataset_intelligence(
     )
     trends = compute_daily_trends(posts, accounts_by_id, suspicious_cutoff)
     narratives = compute_conflict_and_narrative_insights(
-        posts, campaigns, accounts_by_id, ctx_labels, suspicious_cutoff
+        posts,
+        campaigns,
+        accounts_by_id,
+        ctx_labels,
+        suspicious_cutoff,
+        high_risk_cutoff=high_risk_cutoff,
+        signal_map=signal_map,
     )
     risk_level, risk_severity = _determine_risk_level(suspicious_rate_pct, high_risk_rate_pct, len(campaigns))
 
