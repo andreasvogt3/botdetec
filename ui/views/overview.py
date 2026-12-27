@@ -77,6 +77,7 @@ from ui.views.overview_intelligence import (
 from ui.visuals import (
     build_conflict_card_html,
     build_narrative_pulse_cards_html,
+    build_orientation_strip_html,
     build_theater_hero_banner_html,
 )
 
@@ -286,7 +287,8 @@ def _render_3d_globe_command_hero(
     scoped: ScopedData,
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render the full-bleed 60fps 3D Earth Globe Command Center and slim action bar below it."""
+    """Render the 1-line orientation strip, full-bleed 60fps 3D Globe stage, and slim sync bar."""
+    render_html(build_orientation_strip_html())
     payload = build_globe_stage_payload(
         briefing=briefing,
         total_accounts_all=len(data.accounts),
@@ -317,7 +319,7 @@ def _render_3d_globe_command_hero(
 
 
 def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
-    """Render 4 luminous glassmorphic KPI cards with trend delta and dominant conflict topic."""
+    """Render 4 luminous glassmorphic KPI cards with plain-German explanations."""
     summary = briefing["summary"]
     trends = briefing.get("trends") or {}
     dom_conflict = (briefing.get("narratives") or {}).get("dominant_conflict")
@@ -335,7 +337,7 @@ def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> N
 
     topic_val = str(dom_conflict["topic"]) if dom_conflict else "Kein Hotspot"
     topic_sub = (
-        f"{dom_conflict['suspicious']} auffällig · Bot-Rate {dom_conflict['bot_rate_pct']:.1f} %"
+        f"{dom_conflict['suspicious']} auffällig · Anteil {dom_conflict['bot_rate_pct']:.1f} %"
         if dom_conflict
         else f"{len(scoped.accounts)} Accounts im Filter"
     )
@@ -343,27 +345,31 @@ def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> N
     render_kpi_cards(
         [
             {
-                "label": "Auffällige Accounts (>= 40)",
+                "label": "Auffällige Accounts (Score ≥ 40)",
                 "value": f"{summary['suspicious_count']}",
-                "sub": f"{summary['suspicious_rate_pct']:.1f} % · Hochverd. (>= 70): {summary['high_risk_count']}",
+                "sub": f"{summary['suspicious_rate_pct']:.1f} % aller Accounts · Hochverd. (≥ 70): {summary['high_risk_count']}",
+                "hint": "Heuristik-Schwellenwert: Accounts mit mehreren Bot-Indikatoren (kein Beweis).",
                 "accent": risk_color(float(summary["suspicious_rate_pct"]) * 1.5),
             },
             {
                 "label": "Aktivitätstrend",
                 "value": direction if direction != "Unzureichende Historie" else f"Ø {summary['avg_score']:.1f}",
                 "sub": trend_sub,
+                "hint": "Veränderung des Anteils verdächtiger Posts gegenüber der Vorperiode.",
                 "accent": trend_accent,
             },
             {
                 "label": "Aktive Kampagnen",
                 "value": f"{summary['campaigns_count']}",
                 "sub": f"Vernetzung: {summary['campaign_coverage_pct']:.0f} % · {summary['total_posts']} Posts",
+                "hint": "Account-Gruppen mit zeitlicher (Sync-Burst) oder textlicher Koordination.",
                 "accent": PALETTE["warning"] if summary["campaigns_count"] else PALETTE["safe"],
             },
             {
                 "label": "Top-Konfliktfeld",
                 "value": topic_val,
                 "sub": topic_sub,
+                "hint": "Themenfeld mit den meisten auffälligen Accounts im aktiven Filter.",
                 "accent": PALETTE["critical"] if dom_conflict and float(dom_conflict["bot_rate_pct"]) >= 30.0 else PALETTE["violet"],
             },
         ]
@@ -437,14 +443,14 @@ def _render_conflicts_and_trends_tab(data: DashboardData, scoped: ScopedData, br
 
 
 def _render_narrative_pulse_section(briefing: Mapping[str, Any], *, heading: str = "Aktive Narrative") -> None:
-    """Render the 3-column PII-free Narrative Pulse Cards strip and compact executive findings."""
+    """Render the 3-column PII-free Narrative Pulse Cards strip with Ø Bot-Score & German summaries."""
     narratives = (briefing.get("narratives") or {}).get("active_narratives") or []
     findings = (briefing.get("summary") or {}).get("key_findings") or []
 
     if narratives:
         render_section_header(
             heading,
-            subtitle="PII-freie koordinierte Schlüsselbegriffe & Kampagnen-Cluster im aktuellen Fokus",
+            subtitle="PII-freie Begriffs-Cluster — Ø Score (0–100) zeigt die mittlere Bot-Auffälligkeit der beteiligten Accounts",
             badge=f"{len(narratives)} aktiv",
         )
         render_html(build_narrative_pulse_cards_html(narratives, limit=6))
@@ -648,7 +654,11 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         _render_3d_globe_command_hero(data, filters, scoped, briefing)
         _render_executive_kpis(scoped, briefing)
 
-    st.markdown("<div style='height:0.25rem;'></div>", unsafe_allow_html=True)
+    render_section_header(
+        "Detail-Analyse (optional zum Vertiefen)",
+        subtitle="Wähle einen Bereich für Tagesverlauf, Herkunft & Zeitzonen, Motive oder auffällige Einzel-Accounts",
+        badge="5 Tabs",
+    )
     tab_conflicts, tab_origin, tab_goals, tab_risk, tab_action = st.tabs(
         [
             "Konflikte & Verlauf",

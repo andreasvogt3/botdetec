@@ -170,8 +170,8 @@ def build_globe_stage_payload(
 
     plat_short = {"youtube": "YT", "reddit": "RD", "x": "X"}
     narratives: list[dict[str, Any]] = []
-    for item in list(narr.get("active_narratives") or ())[:4]:
-        pct = float(item.get("threat_pct") or item.get("avg_bot_score") or 40.0)
+    for item in list(narr.get("active_narratives") or ())[:3]:
+        avg_sc = float(item.get("avg_bot_score") or item.get("threat_pct") or 0.0)
         raw_plat = str(item.get("platform") or "x").lower()
         narratives.append(
             {
@@ -180,8 +180,9 @@ def build_globe_stage_payload(
                 "platform": plat_short.get(raw_plat, raw_plat.upper()[:2]),
                 "accounts": int(item.get("accounts") or 0),
                 "posts": int(item.get("posts") or 0),
-                "threatPct": round(pct, 0),
-                "color": severity_accent_color(pct),
+                "avgScore": round(avg_sc, 0),
+                "summary": str(item.get("summary") or "")[:135],
+                "color": severity_accent_color(avg_sc),
             }
         )
 
@@ -376,7 +377,12 @@ def build_globe_command_stage_html(payload: Mapping[str, Any]) -> str:
   .narr-dot {{ width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }}
   .narr-sub {{
     display: flex; justify-content: space-between; margin-top: 3px;
-    font-size: 10px; color: #94A3B8;
+    font-size: 9.8px; color: #94A3B8;
+  }}
+  .narr-desc {{
+    font-size: 9.8px; color: #94A3B8; line-height: 1.32;
+    margin-top: 3px;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }}
 
   /* Right Floating Conflict Brennpunkte Deck */
@@ -506,13 +512,19 @@ def build_globe_command_stage_html(payload: Mapping[str, Any]) -> str:
   </div>
 
   <div class="left-hud">
-    <div class="gauge-wrap" id="gaugeWrap"></div>
-    <div class="hud-kicker"><span>Aktive Narrative</span><span class="mono" style="color:#6EE7B7;">PII-FREI</span></div>
+    <div class="gauge-wrap" id="gaugeWrap" title="Lage-Index (0–100): Heuristik aus Verdachtsrate, Hochrisiko-Anteil (Score >= 70) und aktiven Kampagnen."></div>
+    <div class="hud-kicker">
+      <span>Aktive Narrative</span>
+      <span class="mono" style="color:#94A3B8; font-size:9px;" title="Durchschnittlicher Heuristik-Bot-Score (0–100) der beteiligten Accounts">Ø SCORE (0–100)</span>
+    </div>
     <div class="narr-list" id="narrList"></div>
   </div>
 
   <div class="right-hud">
-    <div class="hud-kicker"><span>Konflikt-Brennpunkte</span><span class="mono" style="color:#94A3B8;">KLICK = FOKUS</span></div>
+    <div class="hud-kicker">
+      <span>Konflikt-Brennpunkte</span>
+      <span class="mono" style="color:#94A3B8; font-size:9px;" title="Prozent = Anteil auffälliger Accounts (Bot-Score >= 40) im Konfliktfeld">% = AUFFÄLLIG</span>
+    </div>
     <div class="conflict-stack" id="conflictStack"></div>
   </div>
 
@@ -630,18 +642,19 @@ def build_globe_command_stage_html(payload: Mapping[str, Any]) -> str:
       </svg>`;
   }})();
 
-  // Active Narratives list
+  // Active Narratives list (with honest Ø Bot-Score and plain-German explanation)
   const narrEl = document.getElementById("narrList");
   if (DATA.narratives && DATA.narratives.length) {{
     narrEl.innerHTML = DATA.narratives.map(n => `
-      <div class="narr-item" data-topic="${{esc(n.topic)}}">
+      <div class="narr-item" data-topic="${{esc(n.topic)}}" title="${{esc(n.summary || n.label)}}">
         <div class="narr-top">
           <div class="narr-lbl">
             <span class="narr-dot" style="background:${{n.color}}; box-shadow:0 0 8px ${{n.color}};"></span>
             <span title="${{esc(n.label)}}">${{esc(n.label)}}</span>
           </div>
-          <span class="mono" style="font-size:10px; color:${{n.color}}; font-weight:700;">${{n.threatPct}}%</span>
+          <span class="mono" style="font-size:10px; color:${{n.color}}; font-weight:700; flex-shrink:0;" title="Durchschnittlicher Bot-Score (0–100) der beteiligten Accounts">Ø ${{n.avgScore}}</span>
         </div>
+        ${{n.summary ? `<div class="narr-desc">${{esc(n.summary)}}</div>` : ""}}
         <div class="narr-sub mono">
           <span>${{esc(n.topic)}}</span>
           <span>${{n.accounts}} Acc · ${{esc(n.platform)}}</span>

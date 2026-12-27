@@ -138,6 +138,7 @@ def build_mini_arc_gauge_svg(
     color: str,
     width: int = 56,
     height: int = 32,
+    suffix: str = "%",
 ) -> str:
     """Build a compact semicircular SVG meter for narrative cards and campaign briefings."""
     clamped = max(0.0, min(100.0, float(pct or 0.0)))
@@ -148,6 +149,7 @@ def build_mini_arc_gauge_svg(
     filled = semi_len * (clamped / 100.0)
     path_d = f"M {cx - r:.1f} {cy:.1f} A {r:.1f} {r:.1f} 0 0 1 {cx + r:.1f} {cy:.1f}"
     safe_col = html.escape(color, quote=True)
+    safe_suf = html.escape(suffix)
 
     return (
         f'<svg width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
@@ -156,7 +158,7 @@ def build_mini_arc_gauge_svg(
         f'<path d="{path_d}" stroke="{safe_col}" stroke-width="5" stroke-linecap="round" '
         f'stroke-dasharray="{filled:.1f} {semi_len:.1f}"/>'
         f'<text x="{cx:.1f}" y="{cy - 1:.1f}" text-anchor="middle" fill="#F8FAFC" '
-        f'font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">{clamped:.0f}%</text>'
+        f'font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">{clamped:.0f}{safe_suf}</text>'
         f"</svg>"
     )
 
@@ -188,6 +190,26 @@ def build_platform_split_bar_html(
     return (
         f'<div class="bd-plat-bar">{"".join(segs)}</div>'
         f'<div class="bd-plat-micro-row">{"".join(tags)}</div>'
+    )
+
+
+def build_orientation_strip_html() -> str:
+    """Build a calm 1-line top orientation strip explaining purpose and recommended starting path."""
+    return (
+        '<div class="bd-intro-strip">'
+        '  <div class="bd-intro-lead">'
+        '    <span class="bd-pulse-dot" style="--dot:#38BDF8;"></span>'
+        '    <span><strong>Bot Detector</strong> erkennt automatisch verdächtige Bot-Muster und '
+        "    koordinierte Kampagnen auf YouTube, X und Reddit — gebündelt nach Konfliktfeldern.</span>"
+        "  </div>"
+        '  <div class="bd-intro-steps mono">'
+        '    <span class="bd-intro-step"><b>①</b> Konflikt am Globus oder rechts wählen</span>'
+        '    <span class="bd-intro-arrow">→</span>'
+        '    <span class="bd-intro-step"><b>②</b> Themen-Dossier prüfen</span>'
+        '    <span class="bd-intro-arrow">→</span>'
+        '    <span class="bd-intro-step"><b>③</b> Details in den Tabs vertiefen</span>'
+        "  </div>"
+        "</div>"
     )
 
 
@@ -230,8 +252,9 @@ def build_conflict_card_html(
         f'  <div class="bd-conflict-top">'
         f'    <div class="bd-conflict-info">'
         f'      <div class="bd-conflict-title">{html.escape(topic)}</div>'
-        f'      <div class="bd-conflict-rate" style="color:{accent};">{bot_rate:.1f}% '
-        f'        <span class="bd-conflict-sub">Bot-Rate · {susp}/{accounts} Acc{camp_txt}</span>'
+        f'      <div class="bd-conflict-rate" style="color:{accent};" '
+        f'           title="Anteil der Accounts mit Bot-Score >= 40 in diesem Themenfeld">{bot_rate:.1f}% '
+        f'        <span class="bd-conflict-sub">auffällig · {susp}/{accounts} Acc{camp_txt}</span>'
         f"      </div>"
         f"    </div>"
         f'    <div class="bd-conflict-spark">{spark_svg}</div>'
@@ -247,7 +270,7 @@ def build_narrative_pulse_cards_html(
     *,
     limit: int = 6,
 ) -> str:
-    """Build a responsive 3-column grid of PII-free Narrative Pulse cards with mini arc gauges."""
+    """Build a responsive 3-column grid of PII-free Narrative Pulse cards with Ø Bot-Score and summary."""
     items = list(narratives)[:limit]
     if not items:
         return ""
@@ -258,11 +281,17 @@ def build_narrative_pulse_cards_html(
         plat = str(item.get("platform") or "").lower()
         accs = int(item.get("accounts") or 0)
         posts = int(item.get("posts") or 0)
-        threat_pct = float(item.get("threat_pct") or item.get("avg_bot_score") or 35.0)
-        accent = severity_accent_color(threat_pct)
-        gauge_svg = build_mini_arc_gauge_svg(threat_pct, color=accent)
+        avg_score = float(item.get("avg_bot_score") or item.get("threat_pct") or 0.0)
+        summary = str(item.get("summary") or "").strip()
+        accent = severity_accent_color(avg_score)
+        gauge_svg = build_mini_arc_gauge_svg(avg_score, color=accent, suffix="")
         plat_cls = "bd-plat-yt" if plat == "youtube" else ("bd-plat-rd" if plat == "reddit" else "bd-plat-x")
         plat_lbl = "YT" if plat == "youtube" else ("RD" if plat == "reddit" else "X")
+        summary_html = (
+            f'<div class="bd-narr-card-desc">{html.escape(summary)}</div>'
+            if summary
+            else ""
+        )
         cards.append(
             f'<div class="bd-narr-card" style="--sev:{accent};">'
             f'  <div class="bd-narr-card-top">'
@@ -270,9 +299,13 @@ def build_narrative_pulse_cards_html(
             f'      <span class="bd-plat {plat_cls}">{plat_lbl}</span>'
             f'      <span class="bd-narr-topic">{html.escape(topic)}</span>'
             f"    </div>"
-            f'    <div class="bd-narr-card-gauge">{gauge_svg}</div>'
+            f'    <div class="bd-narr-card-gauge" title="Durchschnittlicher Heuristik-Bot-Score (0–100) der beteiligten Accounts">'
+            f"      {gauge_svg}"
+            f'      <div class="bd-narr-gauge-lbl">Ø Score</div>'
+            f"    </div>"
             f"  </div>"
             f'  <div class="bd-narr-card-title" title="{html.escape(label)}">{html.escape(label)}</div>'
+            f"  {summary_html}"
             f'  <div class="bd-narr-card-meta">{accs} Acc · {posts} Posts · {html.escape(str(item.get("source") or "Cluster"))}</div>'
             f"</div>"
         )

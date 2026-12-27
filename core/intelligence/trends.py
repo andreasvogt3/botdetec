@@ -414,7 +414,9 @@ def compute_conflict_and_narrative_insights(
     )
     camp_counts, camp_kws = _count_campaigns_per_topic(campaigns, context_labels)
     conflict_breakdown = _assemble_conflict_breakdown(metrics, camp_counts, camp_kws)
-    active_narratives = _extract_active_narratives(posts, campaigns, context_labels)
+    active_narratives = _extract_active_narratives(
+        posts, campaigns, accounts_by_id, context_labels, suspicious_cutoff
+    )
     dominant_conflict = (
         conflict_breakdown[0]
         if (conflict_breakdown and int(conflict_breakdown[0]["suspicious"]) > 0)
@@ -433,45 +435,186 @@ def compute_conflict_and_narrative_insights(
     }
 
 
+def _format_narrative_keywords(keywords: Sequence[str], *, limit: int = 4) -> str:
+    """Normalize and deduplicate extracted narrative keywords into a readable title."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in keywords:
+        tok = str(raw).strip().lstrip("#")
+        low = tok.lower()
+        if not tok or low in seen:
+            continue
+        seen.add(low)
+        cleaned.append(tok if any(ch.isupper() for ch in tok) else tok.capitalize())
+        if len(cleaned) >= limit:
+            break
+    return " · ".join(cleaned)
+
+
+def _humanize_context_label(
+    raw_ctx: str,
+    context_labels: Mapping[str, str],
+    raw_meta: Mapping[str, Any] | None = None,
+) -> str:
+    """Resolve a human-readable context label without exposing raw technical prefixes."""
+    ctx = str(raw_ctx or "").strip()
+    mapped = str(context_labels.get(ctx) or "").strip()
+    if mapped and mapped != ctx:
+        return strip_trailing_video_id(mapped)[:44]
+
+    if isinstance(raw_meta, Mapping):
+        for key in ("video_title", "post_title", "subreddit", "hashtag"):
+            val = str(raw_meta.get(key) or "").strip()
+            if val:
+                if key == "subreddit" and not val.startswith("r/"):
+                    val = f"r/{val}"
+                elif key == "hashtag" and not val.startswith("#"):
+                    val = f"#{val}"
+                return strip_trailing_video_id(val)[:44]
+
+    if ctx.startswith("cross_target:"):
+        return "mehreren Quellen"
+    if ctx.startswith("subreddit:"):
+        name = ctx.split(":", 1)[1].strip()
+        return name if name.startswith("r/") else f"r/{name}"
+    if ctx.startswith("hashtag:"):
+        tag = ctx.split(":", 1)[1].strip()
+        return tag if tag.startswith("#") else f"#{tag}"
+    if ctx.startswith("video:"):
+        return "einem YouTube-Video"
+    if ctx.startswith("post:"):
+        return "einem Reddit-Thread"
+    return strip_trailing_video_id(ctx)[:44]
+
+
+def _summarize_cluster_context(
+    grp: Sequence[Mapping[str, Any]],
+    context_labels: Mapping[str, str],
+) -> str:
+    """Resolve the most frequent readable context title for a narrative cluster."""
+    ctx_counts = Counter(str(p.get("target_context") or "").strip() for p in grp if p.get("target_context"))
+    if not ctx_counts:
+        return ""
+    top_ctx = ctx_counts.most_common(1)[0][0]
+    sample_meta = next(
+        (p.get("raw_metadata") for p in grp if str(p.get("target_context") or "").strip() == top_ctx),
+        None,
+    )
+    return _humanize_context_label(top_ctx, context_labels, sample_meta if isinstance(sample_meta, Mapping) else None)
+
+
+def _platform_display_name(platform: str) -> str:
+    """Return user-facing platform name for plain-German narrative explanations."""
+    return (_PLAT_META.get(platform.lower()) or (platform.upper() or "Plattform", "", ""))[0]
+
+
+def _build_campaign_narrative_item(
+    camp: Mapping[str, Any],
+    context_labels: Mapping[str, str],
+) -> dict[str, Any]:
+    """Build one PII-free narrative entry with a plain-German summary from a detected campaign."""
+    sig = camp.get("coordination_signals") or {}
+    keywords = list(sig.get("topic_keywords") or [])
+    topic = str(sig.get("conflict_topic") or "Sonstiges")
+    ctx = str(camp.get("target_context") or "")
+    plat = str(camp.get("platform") or "")
+    plat_lbl = _platform_display_name(plat)
+    ctx_clean = _humanize_context_label(ctx, context_labels)
+    label = _format_narrative_keywords(keywords) if keywords else (ctx_clean or topic)
+    avg_sc = round(float(camp.get("avg_bot_score") or 0.0), 1)
+    accs = int(camp.get("account_count") or 0)
+    posts_cnt = int(camp.get("post_count") or 0)
+    where_txt = (
+        f" über {ctx_clean}"
+        if ctx.startswith("cross_target:")
+        else (f" bei «{ctx_clean}»" if ctx_clean and not ctx_clean.startswith("einem ") else (f" unter {ctx_clean}" if ctx_clean else ""))
+    )
+    summary = (
+        f"Koordinierte {plat_lbl}-Kampagne ({accs} Accounts, {posts_cnt} Posts){where_txt} — "
+        "zeitliche oder textliche Häufung rund um diese Begriffe."
+    )
+    return {
+        "label": label,
+        "conflict_topic": topic,
+        "platform": plat,
+        "accounts": accs,
+        "posts": posts_cnt,
+        "avg_bot_score": avg_sc,
+        "threat_pct": avg_sc,
+        "context_hint": ctx_clean or topic,
+        "summary": summary,
+        "source": "Kampagne",
+    }
+
+
+def _build_cluster_narrative_item(
+    grp: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    context_labels: Mapping[str, str],
+    suspicious_cutoff: float,
+) -> dict[str, Any] | None:
+    """Build one PII-free narrative entry with real average Bot-Score from a semantic cluster."""
+    sample_nlp = grp[0].get("nlp_metrics") or {}
+    kws = list(sample_nlp.get("narrative_keywords") or [])
+    if not kws:
+        kws = extract_topic_keywords([str(p.get("text") or "") for p in grp if p.get("text")], top_n=4)
+    label = _format_narrative_keywords(kws)
+    if not label:
+        return None
+
+    acc_ids = {str(p.get("account_id") or "") for p in grp if p.get("account_id")}
+    scores = [float((accounts_by_id.get(aid) or {}).get("bot_score") or 0.0) for aid in acc_ids]
+    avg_sc = round(sum(scores) / len(scores), 1) if scores else 0.0
+    susp_cnt = sum(1 for sc in scores if sc >= suspicious_cutoff)
+    plat = str(grp[0].get("platform") or "")
+    plat_lbl = _platform_display_name(plat)
+    ctx_short = _summarize_cluster_context(grp, context_labels)
+    topic = str(sample_nlp.get("conflict_topic") or "Sonstiges")
+    if ctx_short.startswith(("r/", "#")):
+        where_txt = f" in {ctx_short}"
+    elif ctx_short.startswith("einem "):
+        where_txt = f" unter {ctx_short}"
+    elif ctx_short:
+        where_txt = f" bei «{ctx_short}»"
+    else:
+        where_txt = ""
+    summary = (
+        f"{len(acc_ids)} Accounts ({susp_cnt} auffällig) nutzen auf {plat_lbl}{where_txt} "
+        f"auffällig ähnliche Formulierungen ({len(grp)} Posts)."
+    )
+    return {
+        "label": label,
+        "conflict_topic": topic,
+        "platform": plat,
+        "accounts": len(acc_ids),
+        "posts": len(grp),
+        "avg_bot_score": avg_sc,
+        "threat_pct": avg_sc,
+        "context_hint": ctx_short,
+        "summary": summary,
+        "source": "Narrativ-Cluster",
+    }
+
+
 def _extract_active_narratives(
     posts: Sequence[Mapping[str, Any]],
     campaigns: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
     context_labels: Mapping[str, str],
+    suspicious_cutoff: float,
 ) -> list[dict[str, Any]]:
-    """Build PII-free narrative cards from campaigns and clustered posts."""
+    """Build PII-free narrative cards with honest Bot-Scores and German explanations."""
     narratives: list[dict[str, Any]] = []
     seen_labels: set[str] = set()
 
     for camp in campaigns:
-        sig = camp.get("coordination_signals") or {}
-        keywords = list(sig.get("topic_keywords") or [])
-        topic = str(sig.get("conflict_topic") or "Sonstiges")
-        ctx = str(camp.get("target_context") or "")
-        ctx_clean = (
-            f"Zielübergreifend ({str(camp.get('platform') or '').upper()})"
-            if ctx.startswith("cross_target:")
-            else strip_trailing_video_id(context_labels.get(ctx, ctx))
-        )
-        label = " · ".join(keywords[:4]) if keywords else ctx_clean
-        key = label.lower()
+        item = _build_campaign_narrative_item(camp, context_labels)
+        key = str(item["label"]).lower()
         if key in seen_labels:
             continue
         seen_labels.add(key)
-        avg_sc = round(float(camp.get("avg_bot_score") or 0.0), 1)
-        narratives.append(
-            {
-                "label": label,
-                "conflict_topic": topic,
-                "platform": str(camp.get("platform") or ""),
-                "accounts": int(camp.get("account_count") or 0),
-                "posts": int(camp.get("post_count") or 0),
-                "avg_bot_score": avg_sc,
-                "threat_pct": min(100.0, max(15.0, avg_sc)),
-                "source": "Kampagne",
-            }
-        )
+        narratives.append(item)
 
-    # Supplement with narrative clusters not yet represented by a campaign
     by_narr_id: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for post in posts:
         nid = (post.get("nlp_metrics") or {}).get("narrative_cluster_id")
@@ -479,29 +622,14 @@ def _extract_active_narratives(
             by_narr_id[str(nid)].append(post)
 
     for grp in by_narr_id.values():
-        sample_nlp = grp[0].get("nlp_metrics") or {}
-        kws = list(sample_nlp.get("narrative_keywords") or [])
-        if not kws:
-            kws = extract_topic_keywords([str(p.get("text") or "") for p in grp if p.get("text")], top_n=4)
-        if not kws:
+        cluster_item = _build_cluster_narrative_item(grp, accounts_by_id, context_labels, suspicious_cutoff)
+        if cluster_item is None:
             continue
-        label = " · ".join(kws[:4])
-        if label.lower() in seen_labels:
+        key = str(cluster_item["label"]).lower()
+        if key in seen_labels:
             continue
-        seen_labels.add(label.lower())
-        acc_cnt = len({str(p.get("account_id") or "") for p in grp})
-        narratives.append(
-            {
-                "label": label,
-                "conflict_topic": str(sample_nlp.get("conflict_topic") or "Sonstiges"),
-                "platform": str(grp[0].get("platform") or ""),
-                "accounts": acc_cnt,
-                "posts": len(grp),
-                "avg_bot_score": 0.0,
-                "threat_pct": min(85.0, round(30.0 + acc_cnt * 4.5, 1)),
-                "source": "Narrativ-Cluster",
-            }
-        )
+        seen_labels.add(key)
+        narratives.append(cluster_item)
 
-    narratives.sort(key=lambda n: (-int(n["accounts"]), -float(n["avg_bot_score"]), str(n["label"])))
+    narratives.sort(key=lambda n: (-float(n["avg_bot_score"]), -int(n["accounts"]), str(n["label"])))
     return narratives

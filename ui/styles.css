@@ -1151,4 +1151,95 @@ div[data-testid="stButtonGroup"] button[aria-pressed="true"] {
     box-shadow: 0 0 14px rgba(56, 189, 248, 0.18) !important;
 }
 
+/* Compact 1-row Orientation Strip above the 3D Globe */
+.bd-intro-strip {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.55rem 1rem;
+    background: linear-gradient(135deg, rgba(11, 20, 38, 0.86) 0%, rgba(7, 13, 26, 0.84) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.18);
+    border-radius: 12px;
+    padding: 0.58rem 1rem;
+    margin-bottom: 0.72rem;
+    box-shadow: 0 6px 20px rgba(2, 6, 23, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.bd-intro-lead {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    font-size: 0.82rem;
+    color: #CBD5E1;
+    line-height: 1.4;
+}
+.bd-intro-lead strong {
+    color: #F8FAFC;
+    font-weight: 700;
+}
+.bd-intro-steps {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    font-size: 0.71rem;
+    color: #94A3B8;
+}
+.bd-intro-step {
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(56, 189, 248, 0.20);
+    border-radius: 999px;
+    padding: 0.14rem 0.55rem;
+    color: #CBD5E1;
+}
+.bd-intro-step b {
+    color: #7DD3FC;
+    margin-right: 0.18rem;
+}
+.bd-intro-arrow {
+    color: rgba(148, 163, 184, 0.45);
+}
+
+/* KPI metric explanations & info tooltip */
+.bd-kpi-label-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.35rem;
+}
+.bd-kpi-info {
+    font-size: 0.74rem;
+    color: #64748B;
+    cursor: help;
+    transition: color 0.14s ease;
+}
+.bd-kpi-info:hover {
+    color: #7DD3FC;
+}
+.bd-kpi-hint {
+    font-size: 0.70rem;
+    color: #64748B;
+    margin-top: 0.34rem;
+    padding-top: 0.30rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.09);
+    line-height: 1.38;
+}
+
+/* Narrative card explanation & score micro-label */
+.bd-narr-card-desc {
+    font-size: 0.76rem;
+    color: #94A3B8;
+    line-height: 1.42;
+    margin-top: 0.28rem;
+}
+.bd-narr-gauge-lbl {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.62rem;
+    color: #64748B;
+    text-align: center;
+    margin-top: -2px;
+    letter-spacing: 0.04em;
+}
+
+
 

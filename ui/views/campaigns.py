@@ -84,7 +84,7 @@ def _render_campaign_summary_card(
         data.context_conflict_topics.get(ctx, ""),
     )
     score_col = risk_color(avg_camp_score)
-    gauge_svg = build_mini_arc_gauge_svg(avg_camp_score, color=score_col, width=70, height=38)
+    gauge_svg = build_mini_arc_gauge_svg(avg_camp_score, color=score_col, width=70, height=38, suffix="")
 
     render_html(
         f"""
@@ -97,7 +97,10 @@ def _render_campaign_summary_card(
                     </div>
                     {render_severity_pill(avg_camp_score)}
                 </div>
-                <div style="flex-shrink:0;">{gauge_svg}</div>
+                <div style="flex-shrink:0;" title="Durchschnittlicher Bot-Score (0–100) der Kampagne">
+                    {gauge_svg}
+                    <div class="bd-narr-gauge-lbl">Ø Score</div>
+                </div>
             </div>
             <div class="bd-kpi-label" style="margin-top:0.45rem;">Frühester Account (Patient Zero)</div>
             <div class="mono" style="font-size:0.94rem; font-weight:600; color:#FACC15; margin:0.18rem 0 0.6rem 0;">

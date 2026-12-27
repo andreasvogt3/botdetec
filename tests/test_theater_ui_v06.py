@@ -10,6 +10,7 @@ from ui.visuals import (
     build_conflict_card_html,
     build_mini_arc_gauge_svg,
     build_narrative_pulse_cards_html,
+    build_orientation_strip_html,
     build_platform_split_bar_html,
     build_radial_gauge_svg,
     build_sparkline_svg,
@@ -131,6 +132,14 @@ class TestTheaterCommandIntelligence(unittest.TestCase):
         self.assertEqual(ua_row["daily_sparkline"], [1, 1])
         self.assertIn("taurus", ua_row["top_keywords"])
 
+        active_narratives = narr["active_narratives"]
+        self.assertGreaterEqual(len(active_narratives), 1)
+        first_narr = active_narratives[0]
+        self.assertEqual(first_narr["avg_bot_score"], 82.0)
+        self.assertTrue(first_narr["summary"])
+        self.assertIn("YouTube", first_narr["summary"])
+        self.assertNotIn("@bot_ua", first_narr["summary"])
+
         matrix = narr["conflict_platform_matrix"]
         self.assertIn("Ukraine / Russland", matrix["topics"])
         self.assertEqual(matrix["platforms"], ["youtube", "x", "reddit"])
@@ -142,6 +151,52 @@ class TestTheaterCommandIntelligence(unittest.TestCase):
         self.assertEqual(node_groups, {"platform", "narrative", "motive"})
         plat_labels = {n["label"] for n in sankey["nodes"] if n["group"] == "platform"}
         self.assertEqual(plat_labels, {"YouTube", "X"})
+
+    def test_narrative_cluster_uses_real_avg_score_and_plain_summary(self) -> None:
+        accounts = [
+            {"account_id": "reddit:a1", "platform": "reddit", "handle": "u/s1", "bot_score": 60.0},
+            {"account_id": "reddit:a2", "platform": "reddit", "handle": "u/s2", "bot_score": 20.0},
+        ]
+        posts = [
+            {
+                "post_id": "reddit:p1",
+                "platform": "reddit",
+                "account_id": "reddit:a1",
+                "target_context": "subreddit:worldnews",
+                "text": "Industry garment factory report",
+                "published_at": "2026-05-01T12:00:00Z",
+                "nlp_metrics": {
+                    "conflict_topic": "Allgemein / Sonstiges",
+                    "narrative_cluster_id": "nc_garment",
+                    "narrative_keywords": ["industry", "garment", "destroyed", "yunus"],
+                },
+                "raw_metadata": {"subreddit": "r/worldnews"},
+            },
+            {
+                "post_id": "reddit:p2",
+                "platform": "reddit",
+                "account_id": "reddit:a2",
+                "target_context": "subreddit:worldnews",
+                "text": "Garment industry destroyed",
+                "published_at": "2026-05-01T12:05:00Z",
+                "nlp_metrics": {
+                    "conflict_topic": "Allgemein / Sonstiges",
+                    "narrative_cluster_id": "nc_garment",
+                    "narrative_keywords": ["industry", "garment", "destroyed", "yunus"],
+                },
+                "raw_metadata": {"subreddit": "r/worldnews"},
+            },
+        ]
+        briefing = build_dataset_intelligence(accounts, posts, campaigns=[])
+        active = briefing["narratives"]["active_narratives"]
+        self.assertEqual(len(active), 1)
+        cluster_item = active[0]
+        self.assertEqual(cluster_item["source"], "Narrativ-Cluster")
+        self.assertEqual(cluster_item["avg_bot_score"], 40.0)
+        self.assertIn("2 Accounts", cluster_item["summary"])
+        self.assertIn("Reddit", cluster_item["summary"])
+        self.assertIn("r/worldnews", cluster_item["summary"])
+        self.assertNotIn("u/s1", cluster_item["summary"])
 
 
 class TestTheaterCommandVisuals(unittest.TestCase):
@@ -160,7 +215,15 @@ class TestTheaterCommandVisuals(unittest.TestCase):
         mini = build_mini_arc_gauge_svg(-10.0, color="#14B8A6")
         self.assertIn(">0%</text>", mini)
 
+        mini_score = build_mini_arc_gauge_svg(64.2, color="#F59E0B", suffix="")
+        self.assertIn(">64</text>", mini_score)
+
     def test_html_card_builders_escape_untrusted_text(self) -> None:
+        intro_html = build_orientation_strip_html()
+        self.assertIn("bd-intro-strip", intro_html)
+        self.assertIn("Bot Detector", intro_html)
+        self.assertIn("Konflikt am Globus", intro_html)
+
         plat_bar = build_platform_split_bar_html({"youtube": 4, "x": 2, "reddit": 1})
         self.assertIn("YT 4", plat_bar)
         self.assertIn("X 2", plat_bar)
@@ -180,24 +243,30 @@ class TestTheaterCommandVisuals(unittest.TestCase):
             card_idx=0,
         )
         self.assertIn("bd-conflict-card-active", card_html)
+        self.assertIn("auffällig", card_html)
         self.assertNotIn("<script>", card_html)
         self.assertIn("&lt;script&gt;", card_html)
 
         narr_html = build_narrative_pulse_cards_html(
             [
                 {
-                    "label": "taurus · nato",
+                    "label": "Taurus · NATO",
                     "conflict_topic": "Ukraine / Russland",
                     "platform": "youtube",
                     "accounts": 14,
                     "posts": 29,
-                    "threat_pct": 78.0,
+                    "avg_bot_score": 78.0,
                     "source": "Kampagne",
+                    "summary": "Koordinierte Kampagne <script>x</script> auf YouTube.",
                 }
             ]
         )
         self.assertIn("bd-narr-card-grid", narr_html)
-        self.assertIn("78%", narr_html)
+        self.assertIn(">78</text>", narr_html)
+        self.assertIn("Ø Score", narr_html)
+        self.assertIn("bd-narr-card-desc", narr_html)
+        self.assertNotIn("<script>x</script>", narr_html)
+        self.assertIn("&lt;script&gt;x&lt;/script&gt;", narr_html)
 
         hero_html = build_theater_hero_banner_html(
             "Ukraine / Russland",
@@ -243,10 +312,16 @@ class TestGlobeAndConstellationStages(unittest.TestCase):
         self.assertGreaterEqual(len(payload["conflicts"]), 2)
         self.assertGreaterEqual(len(payload["arcs"]), 1)
         self.assertEqual(payload["conflicts"][0]["topic"], "Ukraine / Russland")
+        self.assertGreaterEqual(len(payload["narratives"]), 1)
+        self.assertEqual(payload["narratives"][0]["avgScore"], 82)
+        self.assertTrue(payload["narratives"][0]["summary"])
 
         stage_html = build_globe_command_stage_html(payload)
         self.assertIn("globeCanvas", stage_html)
         self.assertIn("KONFLIKT-BRENNPUNKTE", stage_html.upper())
+        self.assertIn("Ø SCORE (0–100)", stage_html)
+        self.assertIn("% = AUFFÄLLIG", stage_html)
+        self.assertIn("narr-desc", stage_html)
         # Verify closing-script XSS protection
         payload["riskLevel"] = "</script><script>alert(1)</script>"
         safe_html = build_globe_command_stage_html(payload)
