@@ -218,5 +218,58 @@ class TestTheaterCommandVisuals(unittest.TestCase):
         self.assertIn("+12.4 Pp.", hero_html)
 
 
+class TestGlobeAndConstellationStages(unittest.TestCase):
+    def test_earth_dot_matrix_decodes_cleanly(self) -> None:
+        import base64
+
+        from ui.globe_data import EARTH_DOTS_B64, EARTH_DOTS_COUNT, NIGHT_CITY_HUBS
+
+        raw = base64.b64decode(EARTH_DOTS_B64)
+        self.assertEqual(len(raw), EARTH_DOTS_COUNT * 3)
+        self.assertGreater(EARTH_DOTS_COUNT, 1500)
+        self.assertGreater(len(NIGHT_CITY_HUBS), 20)
+
+    def test_3d_globe_stage_payload_and_xss_safe_html(self) -> None:
+        from ui.globe_stage import build_globe_command_stage_html, build_globe_stage_payload
+
+        accounts, posts, campaigns = _sample_conflict_dataset()
+        briefing = build_dataset_intelligence(accounts, posts, campaigns)
+        payload = build_globe_stage_payload(
+            briefing=briefing,
+            total_accounts_all=len(accounts),
+            total_posts_all=len(posts),
+            available_topics=["Ukraine / Russland", "Nahost / Israel-Gaza"],
+        )
+        self.assertGreaterEqual(len(payload["conflicts"]), 2)
+        self.assertGreaterEqual(len(payload["arcs"]), 1)
+        self.assertEqual(payload["conflicts"][0]["topic"], "Ukraine / Russland")
+
+        stage_html = build_globe_command_stage_html(payload)
+        self.assertIn("globeCanvas", stage_html)
+        self.assertIn("KONFLIKT-BRENNPUNKTE", stage_html.upper())
+        # Verify closing-script XSS protection
+        payload["riskLevel"] = "</script><script>alert(1)</script>"
+        safe_html = build_globe_command_stage_html(payload)
+        self.assertNotIn("</script><script>alert(1)", safe_html)
+
+    def test_live_physics_constellation_payload_and_html(self) -> None:
+        from ui.constellation_stage import build_constellation_payload, build_constellation_stage_html
+
+        accounts, posts, campaigns = _sample_conflict_dataset()
+        accounts_by_id = {a["account_id"]: a for a in accounts}
+        payload, _ = build_constellation_payload(
+            campaigns[0],
+            accounts_by_id,
+            posts,
+            title="Test Konstellation",
+            privacy_mode=True,
+        )
+        self.assertEqual(len(payload["nodes"]), 1)
+        self.assertTrue(payload["nodes"][0]["isPz"])
+        html_out = build_constellation_stage_html(payload)
+        self.assertIn("stepPhysics", html_out)
+        self.assertIn("Test Konstellation", html_out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

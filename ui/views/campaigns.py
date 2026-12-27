@@ -7,11 +7,13 @@ from collections.abc import Mapping
 from typing import Any
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from core.constants import METHODOLOGY_DISCLAIMER
 from core.text import strip_trailing_video_id
 from ui.access import format_public_handle, is_privacy_mode
 from ui.cache import get_campaign_network_cached, get_intelligence_briefing_cached
+from ui.constellation_stage import build_constellation_payload, build_constellation_stage_html
 from ui.dashboard_data import format_campaign_label, format_dt_short
 from ui.sidebar import DashboardData, ScopedData, open_account_dossier
 from ui.theme import (
@@ -142,9 +144,38 @@ def _render_campaign_graph_panel(
     coord_sig: Mapping[str, Any],
     data: DashboardData,
 ) -> dict[str, int]:
-    """Render the edge-filter control and cached interactive luminous constellation graph."""
+    """Render the 60fps Live Physics Constellation (default) or Plotly coordination graph."""
     camp_ctx = str(selected_camp.get("target_context") or "")
     is_cross_target = camp_ctx.startswith("cross_target:")
+    readable_graph_title = (
+        f"Kampagnen-Konstellation · "
+        f"{format_campaign_label(selected_camp, data.context_labels, include_count=False)}"
+    )
+
+    render_mode = segmented_selector(
+        "Graph-Modus",
+        options=["Live-Konstellation (Physik)", "Plotly-Graph"],
+        default="Live-Konstellation (Physik)",
+        key="camp_graph_engine",
+    )
+
+    if render_mode == "Live-Konstellation (Physik)":
+        member_ids = list(selected_camp.get("account_ids") or ())
+        camp_posts = [
+            p
+            for aid in member_ids
+            for p in data.posts_by_account_all.get(str(aid), ())
+            if is_cross_target or str(p.get("target_context") or "") == camp_ctx
+        ]
+        payload, edge_counts = build_constellation_payload(
+            selected_camp,
+            data.accounts_by_id,
+            camp_posts,
+            title=readable_graph_title,
+            privacy_mode=is_privacy_mode(),
+        )
+        components.html(build_constellation_stage_html(payload), height=520, scrolling=False)
+        return edge_counts
 
     stored_edge_types = coord_sig.get("edge_type_counts") or coord_sig.get("edge_counts") or {}
     edge_filter_opts = ["Alle", "Text-Cluster", "Sync-Burst"]
@@ -166,10 +197,6 @@ def _render_campaign_graph_panel(
         key="camp_edge_filter",
     )
 
-    readable_graph_title = (
-        f"Kampagnen-Konstellation · "
-        f"{format_campaign_label(selected_camp, data.context_labels, include_count=False)}"
-    )
     fig_net, edge_counts = get_campaign_network_cached(
         data.snapshot_version,
         str(selected_camp.get("campaign_id") or ""),

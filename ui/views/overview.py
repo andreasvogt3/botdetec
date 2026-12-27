@@ -12,6 +12,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 from core.constants import (
     BOT_TYPE_BENIGN,
@@ -22,7 +23,6 @@ from core.constants import (
 from ui.access import format_public_handle, is_privacy_mode
 from ui.cache import (
     CORE_CACHE_TTL_SECONDS,
-    get_conflict_radar_map_cached,
     get_country_stats_cached,
     get_export_csv_cached,
     get_intelligence_briefing_cached,
@@ -32,11 +32,13 @@ from ui.cache import (
 from ui.dashboard_data import (
     FILTER_ALL_TOPICS,
     VIEW_NETWORKS,
+    VIEW_OVERVIEW,
     VIEW_SYSTEM,
     build_accounts_dataframe,
     format_campaign_label,
     sort_accounts_dataframe,
 )
+from ui.globe_stage import build_globe_command_stage_html, build_globe_stage_payload
 from ui.sidebar import (
     DashboardData,
     FilterState,
@@ -278,6 +280,42 @@ def _render_topic_command_strip(data: DashboardData, filters: FilterState) -> No
         select_conflict_topic(chosen)
 
 
+def _render_3d_globe_command_hero(
+    data: DashboardData,
+    filters: FilterState,
+    scoped: ScopedData,
+    briefing: Mapping[str, Any],
+) -> None:
+    """Render the full-bleed 60fps 3D Earth Globe Command Center and slim action bar below it."""
+    payload = build_globe_stage_payload(
+        briefing=briefing,
+        total_accounts_all=len(data.accounts),
+        total_posts_all=len(data.posts),
+        available_topics=data.available_conflict_topics,
+        active_topic=filters.selected_conflict_topic,
+        active_view=VIEW_OVERVIEW,
+        logo_uri=get_logo_data_uri(),
+    )
+    components.html(build_globe_command_stage_html(payload), height=640, scrolling=False)
+
+    # Compact Streamlit-native sync strip + Briefing export directly below the 3D Cinema Stage
+    strip_col, btn_col = st.columns([4.8, 1.2])
+    with strip_col:
+        _render_topic_command_strip(data, filters)
+    with btn_col:
+        md_bytes = build_briefing_markdown_cached(
+            data.snapshot_version, scoped.scope_key, tuple(scoped.active_pills), briefing
+        )
+        st.download_button(
+            label="Briefing (.md)",
+            data=md_bytes,
+            file_name=f"botdetec_lagebriefing_{scoped.timestamp_tag}.md",
+            mime="text/markdown",
+            width="stretch",
+            key="ov_download_briefing_md",
+        )
+
+
 def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
     """Render 4 luminous glassmorphic KPI cards with trend delta and dominant conflict topic."""
     summary = briefing["summary"]
@@ -337,7 +375,7 @@ def _render_conflict_brennpunkt_deck(
     available_topics: Sequence[str],
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render the right-hand Conflict Brennpunkt glass card stack with 1-click Dossier focus."""
+    """Render the Conflict Brennpunkt glass card stack with 1-click Dossier focus."""
     top_conflicts = [c for c in conflicts if str(c.get("topic") or "") != "Sonstiges"][:4]
     if not top_conflicts:
         top_conflicts = list(conflicts)[:4]
@@ -345,13 +383,6 @@ def _render_conflict_brennpunkt_deck(
         render_hero_insights_column(briefing)
         return
 
-    render_html(
-        '<div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:0.45rem;">'
-        '<span style="font-size:0.86rem; font-weight:700; letter-spacing:0.04em; text-transform:uppercase; color:#F8FAFC;">'
-        "Konflikt-Brennpunkte</span>"
-        '<span class="mono" style="font-size:0.70rem; color:#94A3B8;">1-Klick Themen-Dossier</span>'
-        "</div>"
-    )
     avail_set = set(available_topics)
     for idx, row in enumerate(top_conflicts):
         topic = str(row.get("topic") or "")
@@ -364,47 +395,35 @@ def _render_conflict_brennpunkt_deck(
                 select_conflict_topic(topic)
 
 
-def _render_hero_section(data: DashboardData, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
-    """Render the Global Conflict Command Center Hero: Radar Map/Trends (left) + Brennpunkt Deck (right)."""
+def _render_conflicts_and_trends_tab(data: DashboardData, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
+    """Render Tab 1: Trends, Conflict Ranking, Conflict x Platform Matrix, and Brennpunkt Deck."""
     narr = briefing.get("narratives") or {}
     conflicts = narr.get("conflict_breakdown") or []
-    origin_hotspots = (briefing.get("origin") or {}).get("country_hotspots") or []
 
-    left_col, right_col = st.columns([1.48, 1.0])
+    left_col, right_col = st.columns([1.38, 1.0])
     with left_col:
-        hero_mode = segmented_selector(
-            "Hero-Ansicht",
-            options=["Konflikt-Radar", "Tagesverlauf", "Konflikt-Ranking", "Matrix"],
-            default="Konflikt-Radar",
+        chart_mode = segmented_selector(
+            "Konflikt-Ansicht",
+            options=["Tagesverlauf", "Konflikt-Ranking", "Matrix"],
+            default="Tagesverlauf",
             key="ov_hero_mode",
         )
-        if hero_mode == "Konflikt-Radar":
-            country_df, _ = get_country_stats_cached(data.snapshot_version, scoped.scope_key, 0.0, scoped.accounts)
-            fig_radar = get_conflict_radar_map_cached(
-                data.snapshot_version,
-                scoped.scope_key,
-                380,
-                country_df,
-                conflicts,
-                origin_hotspots,
-            )
-            st.plotly_chart(fig_radar, width="stretch", config=PLOTLY_CONFIG)
-        elif hero_mode == "Tagesverlauf":
+        if chart_mode == "Tagesverlauf":
             rows = (briefing.get("trends") or {}).get("daily_rows") or []
             if rows:
-                fig = build_trend_figure_cached(data.snapshot_version, scoped.scope_key, rows, height=380)
+                fig = build_trend_figure_cached(data.snapshot_version, scoped.scope_key, rows, height=345)
                 st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
             else:
                 st.caption("Keine datierten Posts für einen Tagesverlauf vorhanden.")
-        elif hero_mode == "Konflikt-Ranking":
+        elif chart_mode == "Konflikt-Ranking":
             if conflicts:
-                fig = build_conflicts_figure_cached(data.snapshot_version, scoped.scope_key, conflicts, height=380)
+                fig = build_conflicts_figure_cached(data.snapshot_version, scoped.scope_key, conflicts, height=345)
                 st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
             else:
                 st.caption("Keine Themenzuordnung im aktuellen Filter verfügbar.")
         else:
             fig_mat = build_conflict_platform_heatmap_cached(
-                data.snapshot_version, scoped.scope_key, narr.get("conflict_platform_matrix") or {}, height=380
+                data.snapshot_version, scoped.scope_key, narr.get("conflict_platform_matrix") or {}, height=345
             )
             if fig_mat is not None:
                 st.plotly_chart(fig_mat, width="stretch", config=PLOTLY_CONFIG)
@@ -413,6 +432,8 @@ def _render_hero_section(data: DashboardData, scoped: ScopedData, briefing: Mapp
 
     with right_col:
         _render_conflict_brennpunkt_deck(conflicts, data.available_conflict_topics, briefing)
+
+    _render_narrative_pulse_section(briefing)
 
 
 def _render_narrative_pulse_section(briefing: Mapping[str, Any], *, heading: str = "Aktive Narrative") -> None:
@@ -463,7 +484,7 @@ def _render_conflict_theater_dossier(
 
 
 def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
-    """Render Tab 1: Interactive choropleth world map + lift + 24h UTC polar radar."""
+    """Render Tab 2: Interactive choropleth world map + lift + 24h UTC polar radar."""
     c1, c2, c3, c4 = st.columns([1.9, 1.8, 1.3, 1.2])
     with c1:
         geo_focus = st.selectbox("Fokus", options=_GEO_FOCUS_OPTIONS, index=0, key="geo_map_focus")
@@ -505,7 +526,7 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
 
 
 def _render_risk_and_cohorts_tab(data: DashboardData, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
-    """Render Tab 3: Bot-type bar chart, platform score histogram, and creation cohorts."""
+    """Render Tab 4: Bot-type bar chart, platform score histogram, and creation cohorts."""
     t1, t2, _ = st.columns([2.2, 1.8, 3.0])
     with t1:
         hide_zero = st.toggle("Score 0 ausblenden", value=False, key="ov_hide_zero_score")
@@ -528,7 +549,7 @@ def _render_risk_and_cohorts_tab(data: DashboardData, scoped: ScopedData, briefi
 
 
 def _render_top_suspects_tab(data: DashboardData, scoped: ScopedData) -> None:
-    """Render Tab 4: Top-5 highest-risk suspects with 1-click Dossier jump + top campaign banner."""
+    """Render Tab 5: Top-5 highest-risk suspects with 1-click Dossier jump + top campaign banner."""
     posts_by_acc = scoped.posts_by_account or data.posts_by_account_all
     top5 = _build_top5_suspects_df_cached(
         data.snapshot_version,
@@ -591,7 +612,7 @@ def _render_top_suspects_tab(data: DashboardData, scoped: ScopedData) -> None:
 
 
 def render_overview_workspace(data: DashboardData, filters: FilterState, scoped: ScopedData) -> None:
-    """Render Workspace 1: Theater Command Konflikt-Lagebild + integrated Konflikt-Dossier."""
+    """Render Workspace 1: 3D Globe Command Center + integrated Konflikt-Dossier & Detail Tabs."""
     if not data.accounts:
         render_empty_state(
             title="Noch keine Analysedaten in Neon vorhanden",
@@ -619,25 +640,26 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         data.context_labels,
     )
 
-    _render_compact_top_bar(data, filters, scoped, briefing)
-    _render_topic_command_strip(data, filters)
-
     if filters.selected_conflict_topic != FILTER_ALL_TOPICS:
+        _render_compact_top_bar(data, filters, scoped, briefing)
+        _render_topic_command_strip(data, filters)
         _render_conflict_theater_dossier(data, filters, scoped, briefing)
     else:
+        _render_3d_globe_command_hero(data, filters, scoped, briefing)
         _render_executive_kpis(scoped, briefing)
-        _render_hero_section(data, scoped, briefing)
-        _render_narrative_pulse_section(briefing)
 
-    st.markdown("<div style='height:0.35rem;'></div>", unsafe_allow_html=True)
-    tab_origin, tab_goals, tab_risk, tab_action = st.tabs(
+    st.markdown("<div style='height:0.25rem;'></div>", unsafe_allow_html=True)
+    tab_conflicts, tab_origin, tab_goals, tab_risk, tab_action = st.tabs(
         [
+            "Konflikte & Verlauf",
             "Herkunft & Zeitzonen",
             "Ziele & Motive",
             "Risiko & Kohorten",
             "Top-Auffälligkeiten",
         ]
     )
+    with tab_conflicts:
+        _render_conflicts_and_trends_tab(data, scoped, briefing)
     with tab_origin:
         _render_world_map_tab(data, filters, scoped, briefing)
     with tab_goals:

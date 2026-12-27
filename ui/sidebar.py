@@ -120,9 +120,20 @@ def open_account_dossier(account_id: str) -> None:
 
 
 def handle_dossier_query_param(accounts_by_id: Mapping[str, Mapping[str, Any]]) -> None:
-    """Initialize default active view and honor ``?dossier=<account_id>`` deep links."""
+    """Initialize default active view and honor ``?dossier=``, ``?view=``, and ``?topic=`` deep links."""
     if "active_view" not in st.session_state:
         st.session_state["active_view"] = VIEW_OVERVIEW
+
+    qp_view = st.query_params.get("view")
+    if qp_view and qp_view in ALL_VIEWS and st.session_state.get("_last_qp_view") != qp_view:
+        st.session_state["active_view"] = qp_view
+        st.session_state["_last_qp_view"] = qp_view
+
+    qp_topic = st.query_params.get("topic")
+    if qp_topic and st.session_state.get("_last_qp_topic") != qp_topic:
+        st.session_state["_pending_topic_select"] = qp_topic
+        st.session_state["active_view"] = VIEW_OVERVIEW
+        st.session_state["_last_qp_topic"] = qp_topic
 
     qp_dossier = st.query_params.get("dossier")
     if qp_dossier and qp_dossier in accounts_by_id and st.session_state.get("_last_qp_dossier") != qp_dossier:
