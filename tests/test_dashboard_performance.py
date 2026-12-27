@@ -354,6 +354,38 @@ class TestStreamlitAppSmoke(unittest.TestCase):
             # Only 1 core DB load happened across ALL renders!
             self.assertEqual(fake_db.load_dashboard_core.call_count, 1)
 
+    def test_conflict_brennpunkt_focus_and_dossier_roundtrip(self) -> None:
+        payload = _make_sample_core_payload(12)
+        fake_db = MagicMock()
+        fake_db.load_dashboard_core.return_value = payload
+        fake_db.list_watchlist_items.return_value = []
+        fake_db.list_account_labels.return_value = {}
+        fake_db.run_read_with_retry.side_effect = lambda fn: fn()
+
+        with patch("ui.cache.get_db_client", return_value=fake_db):
+            from ui.cache import clear_all_dashboard_caches
+
+            clear_all_dashboard_caches()
+            app_path = Path(__file__).resolve().parent.parent / "app.py"
+            at = AppTest.from_file(app_path, default_timeout=15)
+            at.run()
+            self.assertFalse(at.exception, f"Initial Konflikt-Lagebild failed: {at.exception}")
+
+            # 1-click Fokus -> on a Conflict Brennpunkt card enters Konflikt-Dossier cleanly
+            focus_buttons = [b for b in at.button if b.label == "Fokus →"]
+            self.assertTrue(focus_buttons, "Expected at least one Conflict Brennpunkt Fokus button")
+            focus_buttons[0].click().run()
+            self.assertFalse(at.exception, f"Konflikt-Dossier failed: {at.exception}")
+            self.assertNotEqual(at.session_state["gf_topic"], FILTER_ALL_TOPICS)
+
+            # Clicking ← Alle Konflikte returns cleanly to global Konflikt-Lagebild
+            back_buttons = [b for b in at.button if b.label == "← Alle Konflikte"]
+            self.assertTrue(back_buttons, "Expected ← Alle Konflikte button in Konflikt-Dossier")
+            back_buttons[0].click().run()
+            self.assertFalse(at.exception, f"Return to Alle Konflikte failed: {at.exception}")
+            self.assertEqual(at.session_state["gf_topic"], FILTER_ALL_TOPICS)
+            self.assertEqual(fake_db.load_dashboard_core.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

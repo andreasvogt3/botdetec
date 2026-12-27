@@ -11,7 +11,7 @@ import streamlit as st
 from core.constants import METHODOLOGY_DISCLAIMER
 from core.text import strip_trailing_video_id
 from ui.access import format_public_handle, is_privacy_mode
-from ui.cache import get_campaign_network_cached
+from ui.cache import get_campaign_network_cached, get_intelligence_briefing_cached
 from ui.dashboard_data import format_campaign_label, format_dt_short
 from ui.sidebar import DashboardData, ScopedData, open_account_dossier
 from ui.theme import (
@@ -20,9 +20,12 @@ from ui.theme import (
     render_footer_disclaimer,
     render_header_bar,
     render_html,
+    render_severity_pill,
     risk_color,
     segmented_selector,
 )
+from ui.views.overview_intelligence import build_conflict_platform_heatmap_cached
+from ui.visuals import build_mini_arc_gauge_svg
 
 
 def _format_topic_chips_html(
@@ -35,10 +38,10 @@ def _format_topic_chips_html(
     chips: list[str] = []
     if topic and topic != "Sonstiges":
         chips.append(
-            f'<span class="bd-chip" style="border-color:rgba(56,189,248,0.35); color:#7DD3FC;">'
-            f'{html.escape(topic)}</span>'
+            f'<span class="bd-chip" style="border-color:rgba(56,189,248,0.42); color:#7DD3FC; '
+            f'background:rgba(56,189,248,0.12);">{html.escape(topic)}</span>'
         )
-    chips.extend(f'<span class="bd-chip">{html.escape(kw)}</span>' for kw in keywords)
+    chips.extend(f'<span class="bd-chip">#{html.escape(kw)}</span>' for kw in keywords)
     if not chips:
         return ""
     return (
@@ -52,7 +55,7 @@ def _render_campaign_summary_card(
     selected_camp: Mapping[str, Any],
     data: DashboardData,
 ) -> tuple[str, Mapping[str, Any]]:
-    """Render the left-column campaign KPI card and earliest-account dossier button."""
+    """Render the glassmorphic Campaign Briefing card with Risk Semi-Gauge and Dossier jump."""
     pz_id = str(selected_camp.get("patient_zero_account_id") or "")
     pz_acc = data.accounts_by_id.get(pz_id) or {}
     coord_sig = selected_camp.get("coordination_signals") or {}
@@ -78,16 +81,24 @@ def _render_campaign_summary_card(
         coord_sig,
         data.context_conflict_topics.get(ctx, ""),
     )
+    score_col = risk_color(avg_camp_score)
+    gauge_svg = build_mini_arc_gauge_svg(avg_camp_score, color=score_col, width=70, height=38)
 
     render_html(
         f"""
-        <div class="bd-panel">
-            <div class="bd-kpi-label">Kampagnentyp</div>
-            <div style="font-size:1.05rem; font-weight:700; color:#F8FAFC; margin:0.22rem 0 0.65rem 0;">
-                {html.escape(str(selected_camp.get('campaign_type') or '-'))}
+        <div class="bd-panel" style="border-top:2.5px solid {score_col};">
+            <div class="bd-camp-brief-head">
+                <div style="min-width:0; flex:1;">
+                    <div class="bd-kpi-label">Kampagnen-Briefing</div>
+                    <div style="font-size:1.0rem; font-weight:700; color:#F8FAFC; margin:0.2rem 0 0.35rem 0;">
+                        {html.escape(str(selected_camp.get('campaign_type') or '-'))}
+                    </div>
+                    {render_severity_pill(avg_camp_score)}
+                </div>
+                <div style="flex-shrink:0;">{gauge_svg}</div>
             </div>
-            <div class="bd-kpi-label">Frühester Account im Cluster</div>
-            <div class="mono" style="font-size:0.96rem; font-weight:600; color:#FACC15; margin:0.18rem 0 0.65rem 0;">
+            <div class="bd-kpi-label" style="margin-top:0.45rem;">Frühester Account (Patient Zero)</div>
+            <div class="mono" style="font-size:0.94rem; font-weight:600; color:#FACC15; margin:0.18rem 0 0.6rem 0;">
                 ★ {html.escape(pz_display)}
             </div>
             <div class="bd-mini-grid">
@@ -97,7 +108,7 @@ def _render_campaign_summary_card(
                 </div>
                 <div class="bd-mini-cell">
                     <div class="bd-mini-k">Ø Bot-Score</div>
-                    <div class="bd-mini-v" style="color:{risk_color(avg_camp_score)};">{avg_camp_score:.1f}</div>
+                    <div class="bd-mini-v" style="color:{score_col};">{avg_camp_score:.1f}</div>
                 </div>
                 <div class="bd-mini-cell">
                     <div class="bd-mini-k">Graph-Dichte</div>
@@ -131,7 +142,7 @@ def _render_campaign_graph_panel(
     coord_sig: Mapping[str, Any],
     data: DashboardData,
 ) -> dict[str, int]:
-    """Render the edge-filter control and cached interactive Plotly campaign network graph."""
+    """Render the edge-filter control and cached interactive luminous constellation graph."""
     camp_ctx = str(selected_camp.get("target_context") or "")
     is_cross_target = camp_ctx.startswith("cross_target:")
 
@@ -156,7 +167,7 @@ def _render_campaign_graph_panel(
     )
 
     readable_graph_title = (
-        f"Koordinations-Netzwerk · "
+        f"Kampagnen-Konstellation · "
         f"{format_campaign_label(selected_camp, data.context_labels, include_count=False)}"
     )
     fig_net, edge_counts = get_campaign_network_cached(
@@ -222,11 +233,11 @@ def render_campaigns_workspace(
     *,
     embedded: bool = False,
 ) -> None:
-    """Render Coordinated Campaigns & Interactive Network Graph (standalone or embedded)."""
+    """Render Kampagnen-Konstellation, Konflikt x Plattform Matrix, and Campaign Briefing."""
     if not embedded:
         render_header_bar(
-            title="Kampagnen & Netzwerk",
-            subtitle="Koordinations-Cluster inkl. zeitlicher Einordnung, Narrativ-Keywords und interaktivem Graphen.",
+            title="Kampagnen & Konstellation",
+            subtitle="Koordinations-Cluster inkl. Konflikt × Plattform Matrix, Narrativ-Keywords und leuchtendem Graphen.",
             context_pills=scoped.active_pills,
             show_logo=False,
         )
@@ -241,25 +252,40 @@ def render_campaigns_workspace(
         return
 
     camp_by_id = {str(c["campaign_id"]): c for c in scoped.campaigns}
-    left_col, right_col = st.columns([1.25, 2.35])
+    campaign_ids = list(camp_by_id.keys())
+    selected_cid = st.selectbox(
+        "Kampagne auswählen",
+        options=campaign_ids,
+        format_func=lambda cid: format_campaign_label(
+            camp_by_id[cid], data.context_labels, include_count=True
+        ),
+    )
+    selected_camp = camp_by_id[selected_cid]
+    camp_plat = str(selected_camp.get("platform") or "")
+    coord_sig = selected_camp.get("coordination_signals") or {}
 
-    with left_col:
-        campaign_ids = list(camp_by_id.keys())
-        selected_cid = st.selectbox(
-            "Kampagne auswählen",
-            options=campaign_ids,
-            format_func=lambda cid: format_campaign_label(
-                camp_by_id[cid], data.context_labels, include_count=True
-            ),
-        )
-        selected_camp = camp_by_id[selected_cid]
-        camp_plat, coord_sig = _render_campaign_summary_card(selected_camp, data)
+    briefing = get_intelligence_briefing_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        scoped.accounts,
+        scoped.posts_by_selected_accounts,
+        scoped.campaigns,
+        data.context_labels,
+    )
+    matrix_data = (briefing.get("narratives") or {}).get("conflict_platform_matrix") or {}
 
-    with right_col:
+    graph_col, intel_col = st.columns([1.85, 1.15])
+    with graph_col:
         edge_counts = _render_campaign_graph_panel(selected_camp, camp_plat, coord_sig, data)
-
-    with left_col:
         _render_coordination_metrics_card(coord_sig, edge_counts)
+
+    with intel_col:
+        fig_mat = build_conflict_platform_heatmap_cached(
+            data.snapshot_version, scoped.scope_key, matrix_data, height=255
+        )
+        if fig_mat is not None:
+            st.plotly_chart(fig_mat, width="stretch", config=PLOTLY_CONFIG)
+        _render_campaign_summary_card(selected_camp, data)
 
     if not embedded:
         render_footer_disclaimer(METHODOLOGY_DISCLAIMER)

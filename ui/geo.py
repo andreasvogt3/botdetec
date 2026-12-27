@@ -21,7 +21,7 @@ from core.geo_codes import (
     normalize_country_code,
 )
 
-from .theme import PALETTE
+from .visuals import topic_rate_accent
 
 __all__ = [
     "ISO2_TO_COUNTRY",
@@ -191,14 +191,157 @@ WORLD_MAP_METRIC_CONFIG: dict[str, tuple[str, list[list[Any]], float | None, flo
 }
 
 
+_CONFLICT_GEO_ANCHORS: dict[str, tuple[float, float]] = {
+    "Ukraine / Russland": (49.4, 31.4),
+    "Nahost / Israel-Gaza": (31.5, 34.8),
+    "Iran": (33.2, 52.8),
+    "Taiwan / China": (23.7, 121.0),
+    "Innenpolitik & Medien": (51.2, 10.4),
+    "Krypto / Finanzen": (40.7, -74.0),
+}
+
+_ORIGIN_CENTROIDS: dict[str, tuple[float, float]] = {
+    "DE": (51.2, 10.4),
+    "US": (39.5, -98.4),
+    "RU": (56.5, 42.0),
+    "GB": (54.0, -2.5),
+    "FR": (46.6, 2.2),
+    "UA": (49.0, 31.2),
+    "IL": (31.5, 34.8),
+    "IR": (32.8, 53.5),
+    "CN": (35.0, 104.0),
+    "TR": (39.0, 35.2),
+    "PL": (52.1, 19.1),
+    "NL": (52.2, 5.3),
+    "CA": (56.1, -106.3),
+    "BR": (-14.2, -51.9),
+    "IN": (21.1, 78.9),
+    "AU": (-25.3, 133.8),
+    "AT": (47.6, 14.5),
+    "CH": (46.8, 8.2),
+}
+
+
+def _build_origin_telemetry_arc_trace(
+    origin_hotspots: Sequence[Mapping[str, Any]],
+    target_coords: tuple[float, float],
+) -> go.Scattergeo | None:
+    """Build subtle geodesic telemetry arcs from top origin countries to the primary conflict anchor."""
+    tgt_lat, tgt_lon = target_coords
+    arc_lats: list[float | None] = []
+    arc_lons: list[float | None] = []
+    for orig in list(origin_hotspots)[:4]:
+        orig_pos = _ORIGIN_CENTROIDS.get(str(orig.get("iso2") or "").upper())
+        if not orig_pos or abs(orig_pos[0] - tgt_lat) + abs(orig_pos[1] - tgt_lon) < 4.0:
+            continue
+        arc_lats.extend([orig_pos[0], tgt_lat, None])
+        arc_lons.extend([orig_pos[1], tgt_lon, None])
+    if not arc_lats:
+        return None
+    return go.Scattergeo(
+        lat=arc_lats,
+        lon=arc_lons,
+        mode="lines",
+        line={"width": 1.35, "color": "rgba(56, 189, 248, 0.36)"},
+        hoverinfo="skip",
+        showlegend=False,
+    )
+
+
+def _build_conflict_radar_traces(
+    conflict_hotspots: Sequence[Mapping[str, Any]],
+    origin_hotspots: Sequence[Mapping[str, Any]] | None = None,
+) -> list[go.Scattergeo]:
+    """Build layered glowing radar hotspot rings and subtle geodesic arcs for active conflicts."""
+    lats: list[float] = []
+    lons: list[float] = []
+    sizes: list[float] = []
+    colors: list[str] = []
+    hovers: list[str] = []
+    labels: list[str] = []
+
+    for row in conflict_hotspots:
+        topic = str(row.get("topic") or "")
+        coords = _CONFLICT_GEO_ANCHORS.get(topic)
+        susp = int(row.get("suspicious") or 0)
+        if not coords or susp <= 0:
+            continue
+        lat, lon = coords
+        rate = float(row.get("bot_rate_pct") or 0.0)
+        camps = int(row.get("campaigns") or 0)
+        kws = [str(k) for k in (row.get("top_keywords") or ())[:3]]
+        kw_line = f"<br>Keywords: #{' · #'.join(kws)}" if kws else ""
+        lats.append(lat)
+        lons.append(lon)
+        sizes.append(min(22.0, 9.0 + (susp**0.5) * 1.45))
+        colors.append(topic_rate_accent(rate))
+        labels.append(topic.split("/")[0].strip())
+        hovers.append(
+            f"<b>Konfliktfeld: {topic}</b><br>"
+            f"Auffällige Accounts: <b>{susp}</b> / {int(row.get('accounts') or 0)}<br>"
+            f"Bot-Rate: <b>{rate:.1f}%</b> · Kampagnen: <b>{camps}</b>"
+            f"{kw_line}"
+        )
+
+    if not lats:
+        return []
+
+    traces: list[go.Scattergeo] = []
+    if origin_hotspots:
+        arc_trace = _build_origin_telemetry_arc_trace(origin_hotspots, (lats[0], lons[0]))
+        if arc_trace is not None:
+            traces.append(arc_trace)
+
+    traces.extend(
+        [
+            go.Scattergeo(
+                lat=lats,
+                lon=lons,
+                mode="markers",
+                marker={"size": [s * 2.55 for s in sizes], "color": colors, "opacity": 0.17, "line": {"width": 0}},
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            go.Scattergeo(
+                lat=lats,
+                lon=lons,
+                mode="markers",
+                marker={
+                    "size": [s * 1.65 for s in sizes],
+                    "color": colors,
+                    "opacity": 0.34,
+                    "line": {"width": 1.0, "color": colors},
+                },
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            go.Scattergeo(
+                lat=lats,
+                lon=lons,
+                mode="markers+text",
+                text=labels,
+                textposition="top center",
+                textfont={"size": 10.5, "color": "#F8FAFC", "family": "JetBrains Mono, monospace"},
+                marker={"size": sizes, "color": colors, "opacity": 0.96, "line": {"width": 1.6, "color": "#F8FAFC"}},
+                hovertext=hovers,
+                hoverinfo="text",
+                showlegend=False,
+            ),
+        ]
+    )
+    return traces
+
+
 def build_world_map_figure(
     country_df: pd.DataFrame,
     *,
     metric: str = "Accounts",
     scope: str = "world",
     height: int = 440,
+    conflict_hotspots: Sequence[Mapping[str, Any]] | None = None,
+    origin_hotspots: Sequence[Mapping[str, Any]] | None = None,
 ) -> go.Figure:
-    """Build a dark-slate Threat-Intelligence Choropleth world map via Plotly."""
+    """Build an obsidian Threat-Intelligence world map with optional pulsing conflict hotspots."""
     bar_title, colorscale, zmin, zmax, is_int_metric = WORLD_MAP_METRIC_CONFIG.get(
         metric, WORLD_MAP_METRIC_CONFIG["Accounts"]
     )
@@ -233,8 +376,8 @@ def build_world_map_figure(
         colorbar_cfg: dict[str, Any] = {
             "title": {"text": bar_title, "font": {"size": 11, "color": "#CBD5E1"}},
             "tickfont": {"size": 10, "color": "#94A3B8"},
-            "thickness": 11,
-            "len": 0.72,
+            "thickness": 10,
+            "len": 0.68,
             "outlinewidth": 0,
             "bgcolor": "rgba(0,0,0,0)",
         }
@@ -257,7 +400,7 @@ def build_world_map_figure(
             "text": hover_texts,
             "hoverinfo": "text",
             "colorscale": colorscale,
-            "marker_line_color": "#090E1A",
+            "marker_line_color": "#060B16",
             "marker_line_width": 0.7,
             "colorbar": colorbar_cfg,
         }
@@ -268,20 +411,26 @@ def build_world_map_figure(
 
         fig = go.Figure(data=[go.Choropleth(**choropleth_kwargs)])
 
+    if conflict_hotspots:
+        for trace in _build_conflict_radar_traces(conflict_hotspots, origin_hotspots):
+            fig.add_trace(trace)
+
     geo_cfg: dict[str, Any] = {
         "scope": scope,
         "showframe": False,
         "showcoastlines": True,
-        "coastlinecolor": "#334155",
+        "coastlinecolor": "#283A56",
         "showcountries": True,
-        "countrycolor": "#1E293B",
+        "countrycolor": "#19263D",
         "showland": True,
-        "landcolor": "#131C2E",
+        "landcolor": "#101B2E",
         "showocean": True,
-        "oceancolor": "#090E1A",
+        "oceancolor": "#060B16",
         "showlakes": True,
-        "lakecolor": "#090E1A",
+        "lakecolor": "#060B16",
         "bgcolor": "rgba(0,0,0,0)",
+        "lonaxis": {"showgrid": True, "gridcolor": "rgba(56, 189, 248, 0.05)", "gridwidth": 0.6},
+        "lataxis": {"showgrid": True, "gridcolor": "rgba(56, 189, 248, 0.05)", "gridwidth": 0.6},
     }
     if scope == "world":
         geo_cfg["projection_type"] = "natural earth"
@@ -292,10 +441,10 @@ def build_world_map_figure(
         plot_bgcolor="rgba(0,0,0,0)",
         font={"family": "Inter, sans-serif", "color": "#CBD5E1", "size": 12},
         height=height,
-        margin={"t": 8, "b": 8, "l": 0, "r": 0},
+        margin={"t": 6, "b": 6, "l": 0, "r": 0},
         hoverlabel={
-            "bgcolor": "#0F172A",
-            "bordercolor": PALETTE["border_strong"],
+            "bgcolor": "#0B1325",
+            "bordercolor": "rgba(56, 189, 248, 0.42)",
             "font": {"family": "Inter, sans-serif", "size": 12, "color": "#F8FAFC"},
         },
     )

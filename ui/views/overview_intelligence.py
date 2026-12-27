@@ -19,6 +19,7 @@ from ui.theme import (
     render_html,
     style_risk_cell,
 )
+from ui.visuals import topic_rate_accent
 
 _UTC_TICK_VALS: list[int] = list(range(0, 24, 2))
 _UTC_TICK_TEXT: list[str] = [f"{h:02d}:00" for h in _UTC_TICK_VALS]
@@ -255,12 +256,7 @@ def build_conflicts_figure_cached(
                 y=[str(r["topic"]) for r in top_rows],
                 x=[int(r["suspicious"]) for r in top_rows],
                 orientation="h",
-                marker_color=[
-                    PALETTE["critical"]
-                    if float(r["bot_rate_pct"]) >= 30.0
-                    else (PALETTE["warning"] if float(r["bot_rate_pct"]) >= 12.0 else PALETTE["cyan"])
-                    for r in top_rows
-                ],
+                marker_color=[topic_rate_accent(float(r["bot_rate_pct"])) for r in top_rows],
                 text=[f"{r['suspicious']} ({r['bot_rate_pct']:.1f}%)" for r in top_rows],
                 textposition="auto",
                 hovertemplate="<b>%{y}</b><br>Auffällig: %{x}<extra></extra>",
@@ -277,8 +273,237 @@ def build_conflicts_figure_cached(
     return fig
 
 
+_PLAT_DISPLAY: dict[str, str] = {"youtube": "YouTube", "x": "X", "reddit": "Reddit"}
+
+
+def _quiet_window_hours(q_start: int, q_end: int) -> list[int]:
+    """Expand a 6h UTC quiet window (possibly wrapping midnight) into discrete hour indices."""
+    start = int(q_start) % 24
+    end = int(q_end) % 24
+    if start == end:
+        return []
+    if start < end:
+        return list(range(start, end))
+    return [*range(start, 24), *range(end)]
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def build_utc_polar_radar_figure_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    _tz_profile: Mapping[str, Any],
+    height: int = 330,
+) -> go.Figure:
+    """Build a futuristic 24h-UTC circular polar radar clock highlighting the quiet window."""
+    del snapshot_version, scope_key
+    susp_tot = max(1, int(_tz_profile["suspicious_post_count"]))
+    base_tot = max(1, int(_tz_profile["baseline_post_count"]))
+    susp_pct = [round(v / susp_tot * 100.0, 2) for v in _tz_profile["suspicious_hourly_utc"]]
+    base_pct = [round(v / base_tot * 100.0, 2) for v in _tz_profile["baseline_hourly_utc"]]
+
+    angles = [h * 15.0 for h in range(24)]
+    closed_angles = [*angles, 0.0]
+    hour_labels = [f"{h:02d}:00 UTC" for h in range(24)] + ["00:00 UTC"]
+    peak_val = max([*susp_pct, *base_pct, 8.0])
+
+    fig = go.Figure()
+    if not _tz_profile["is_24_7_pattern"] and _tz_profile["suspicious_post_count"] >= 10:
+        q_start, q_end = _tz_profile["quiet_window_utc"]
+        q_hours = _quiet_window_hours(int(q_start), int(q_end))
+        if q_hours:
+            fig.add_trace(
+                go.Barpolar(
+                    r=[peak_val * 1.08] * len(q_hours),
+                    theta=[h * 15.0 + 7.5 for h in q_hours],
+                    width=[15.0] * len(q_hours),
+                    name=f"Ruhefenster ({int(q_start):02d}–{int(q_end):02d} UTC)",
+                    marker_color="rgba(56, 189, 248, 0.16)",
+                    marker_line_color="rgba(56, 189, 248, 0.32)",
+                    marker_line_width=0.6,
+                    hoverinfo="skip",
+                )
+            )
+
+    if _tz_profile["baseline_post_count"] > 0:
+        fig.add_trace(
+            go.Scatterpolar(
+                r=[*base_pct, base_pct[0]],
+                theta=closed_angles,
+                mode="lines",
+                name="Baseline (< 40)",
+                line={"color": PALETTE["safe"], "width": 1.8, "dash": "dot"},
+                customdata=hour_labels,
+                hovertemplate="<b>%{customdata}</b><br>Baseline: %{r:.1f}%<extra></extra>",
+            )
+        )
+
+    fig.add_trace(
+        go.Scatterpolar(
+            r=[*susp_pct, susp_pct[0]],
+            theta=closed_angles,
+            mode="lines+markers",
+            name="Auffällig (>= 40)",
+            line={"color": PALETTE["critical"], "width": 2.4},
+            marker={"size": 4.5, "color": "#FCA5A5"},
+            fill="toself",
+            fillcolor="rgba(239, 68, 68, 0.22)",
+            customdata=hour_labels,
+            hovertemplate="<b>%{customdata}</b><br>Auffällig: <b>%{r:.1f}%</b><extra></extra>",
+        )
+    )
+
+    apply_plotly_theme(fig, height=height, title="24h-UTC Aktivitäts-Radar")
+    fig.update_layout(
+        polar={
+            "bgcolor": "rgba(6, 11, 22, 0.55)",
+            "angularaxis": {
+                "rotation": 90,
+                "direction": "clockwise",
+                "tickmode": "array",
+                "tickvals": [h * 15 for h in range(0, 24, 2)],
+                "ticktext": [f"{h:02d}h" for h in range(0, 24, 2)],
+                "tickfont": {"size": 10.5, "color": "#94A3B8", "family": "JetBrains Mono, monospace"},
+                "gridcolor": "rgba(148, 163, 184, 0.12)",
+                "linecolor": "rgba(56, 189, 248, 0.22)",
+            },
+            "radialaxis": {
+                "visible": True,
+                "showticklabels": False,
+                "gridcolor": "rgba(148, 163, 184, 0.11)",
+                "linecolor": "rgba(148, 163, 184, 0.08)",
+                "range": [0, peak_val * 1.12],
+            },
+        },
+        legend={"orientation": "h", "yanchor": "bottom", "y": -0.14, "x": 0.5, "xanchor": "center"},
+        margin={"t": 44, "b": 42, "l": 24, "r": 24},
+    )
+    return fig
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def build_narrative_sankey_figure_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    _sankey_flows: Mapping[str, Any],
+    height: int = 330,
+) -> go.Figure | None:
+    """Build a luminous Platform -> Narrative/Topic -> Motive Sankey alluvial flow chart."""
+    del snapshot_version, scope_key
+    nodes = _sankey_flows.get("nodes") or []
+    links = _sankey_flows.get("links") or []
+    if len(nodes) < 2 or not links:
+        return None
+
+    fig = go.Figure(
+        data=[
+            go.Sankey(
+                arrangement="snap",
+                node={
+                    "pad": 16,
+                    "thickness": 16,
+                    "line": {"color": "rgba(6, 11, 22, 0.85)", "width": 1},
+                    "label": [str(n["label"]) for n in nodes],
+                    "color": [str(n["color"]) for n in nodes],
+                    "hovertemplate": "<b>%{label}</b><br>Verbindungen: %{value}<extra></extra>",
+                },
+                link={
+                    "source": [int(lk["source"]) for lk in links],
+                    "target": [int(lk["target"]) for lk in links],
+                    "value": [int(lk["value"]) for lk in links],
+                    "color": [str(lk["color"]) for lk in links],
+                    "hovertemplate": "%{source.label} → %{target.label}<br><b>%{value}</b> Accounts<extra></extra>",
+                },
+            )
+        ]
+    )
+    apply_plotly_theme(fig, height=height, title="Narrativ- & Motiv-Fluss (Plattform → Fokus → Motiv)")
+    fig.update_layout(
+        font={"family": "Inter, sans-serif", "color": "#F1F5F9", "size": 12},
+        margin={"t": 46, "b": 14, "l": 10, "r": 10},
+    )
+    return fig
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
+def build_conflict_platform_heatmap_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    _matrix: Mapping[str, Any],
+    height: int = 300,
+) -> go.Figure | None:
+    """Build a glowing Conflict x Platform Bot-Rate heatmap matrix."""
+    del snapshot_version, scope_key
+    topics = list(_matrix.get("topics") or ())
+    platforms = list(_matrix.get("platforms") or ())
+    rates = _matrix.get("rates") or []
+    susp_grid = _matrix.get("suspicious") or []
+    acc_grid = _matrix.get("accounts") or []
+    if not topics or not platforms:
+        return None
+
+    x_labels = [_PLAT_DISPLAY.get(p, p.upper()) for p in platforms]
+    text_grid: list[list[str]] = []
+    hover_grid: list[list[str]] = []
+    for r_idx, topic in enumerate(topics):
+        t_row: list[str] = []
+        h_row: list[str] = []
+        for c_idx, plat_lbl in enumerate(x_labels):
+            rate_val = rates[r_idx][c_idx]
+            s_val = int(susp_grid[r_idx][c_idx])
+            a_val = int(acc_grid[r_idx][c_idx])
+            if rate_val is None or a_val == 0:
+                t_row.append("–")
+                h_row.append(f"<b>{topic} · {plat_lbl}</b><br>Keine Daten")
+            else:
+                t_row.append(f"{float(rate_val):.0f}%")
+                h_row.append(
+                    f"<b>{topic} · {plat_lbl}</b><br>"
+                    f"Bot-Rate: <b>{float(rate_val):.1f}%</b><br>"
+                    f"Auffällig: {s_val} / {a_val} Accounts"
+                )
+        text_grid.append(t_row)
+        hover_grid.append(h_row)
+
+    fig = go.Figure(
+        data=[
+            go.Heatmap(
+                z=rates,
+                x=x_labels,
+                y=topics,
+                text=text_grid,
+                texttemplate="%{text}",
+                textfont={"family": "JetBrains Mono, monospace", "size": 12, "color": "#F8FAFC"},
+                customdata=hover_grid,
+                hovertemplate="%{customdata}<extra></extra>",
+                colorscale=[
+                    [0.0, "#0F2933"],
+                    [0.25, "#115E59"],
+                    [0.50, "#B45309"],
+                    [0.78, "#DC2626"],
+                    [1.0, "#EF4444"],
+                ],
+                zmin=0.0,
+                zmax=60.0,
+                xgap=4,
+                ygap=4,
+                showscale=False,
+            )
+        ]
+    )
+    apply_plotly_theme(fig, height=height, title="Konflikt × Plattform Matrix (Bot-Rate)")
+    fig.update_layout(
+        xaxis={"side": "top", "showgrid": False, "tickfont": {"size": 11.5, "color": "#CBD5E1"}},
+        yaxis={"autorange": "reversed", "showgrid": False, "tickfont": {"size": 11.5, "color": "#E2E8F0"}},
+        margin={"t": 54, "b": 10, "l": 10, "r": 10},
+    )
+    return fig
+
+
 def render_hero_insights_column(briefing: Mapping[str, Any]) -> None:
-    """Render concise key findings and top-3 active PII-free narratives in the right Hero column."""
+    """Render concise key findings and top active PII-free narratives in a compact panel."""
     summary = briefing["summary"]
     narratives = (briefing.get("narratives") or {}).get("active_narratives") or []
 
@@ -299,12 +524,47 @@ def render_hero_insights_column(briefing: Mapping[str, Any]) -> None:
         render_html(rows_html)
 
 
+def render_conflict_dossier_body(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    briefing: Mapping[str, Any],
+) -> None:
+    """Render the signature Conflict Theater Deep-Dive: Sankey flow + 24h UTC Polar Radar."""
+    narr = briefing.get("narratives") or {}
+    tz = (briefing.get("origin") or {}).get("timezone_profile") or {}
+    goals = briefing.get("goals") or {}
+
+    flow_col, radar_col = st.columns([1.32, 1.0])
+    with flow_col:
+        fig_sankey = build_narrative_sankey_figure_cached(
+            snapshot_version, scope_key, narr.get("sankey_flows") or {}, height=335
+        )
+        if fig_sankey is not None:
+            st.plotly_chart(fig_sankey, width="stretch", config=PLOTLY_CONFIG)
+        elif goals.get("dominant_motive"):
+            fig_mot = build_motives_figure_cached(snapshot_version, scope_key, goals["motives"])
+            st.plotly_chart(fig_mot, width="stretch", config=PLOTLY_CONFIG)
+        else:
+            st.caption("Keine auffälligen Narrativ-Flüsse im ausgewählten Themenfeld vorhanden.")
+
+    with radar_col:
+        if int(tz.get("suspicious_post_count") or 0) > 0:
+            fig_radar = build_utc_polar_radar_figure_cached(snapshot_version, scope_key, tz, height=335)
+            st.plotly_chart(fig_radar, width="stretch", config=PLOTLY_CONFIG)
+            q_start, q_end = tz["quiet_window_utc"]
+            st.caption(
+                f"Korridor: **{tz['plausible_corridor']}** · Ruhefenster: {int(q_start):02d}:00–{int(q_end):02d}:00 UTC."
+            )
+        else:
+            st.caption("Zu wenige datierte Posts auffälliger Accounts für das 24h-UTC-Radar.")
+
+
 def render_origin_detail_panel(
     snapshot_version: int,
     scope_key: tuple[Any, ...],
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render country lift table, language signals, and 24h UTC timezone chart inside Tab 1."""
+    """Render country lift table, language signals, and 24h UTC polar radar inside Tab 1."""
     origin = briefing["origin"]
     tz = origin["timezone_profile"]
     lang = origin["language_signals"]
@@ -342,7 +602,7 @@ def render_origin_detail_panel(
 
     with tz_col:
         if tz["suspicious_post_count"] > 0:
-            fig_tz = build_utc_activity_figure_cached(snapshot_version, scope_key, tz)
+            fig_tz = build_utc_polar_radar_figure_cached(snapshot_version, scope_key, tz, height=300)
             st.plotly_chart(fig_tz, width="stretch", config=PLOTLY_CONFIG)
             q_start, q_end = tz["quiet_window_utc"]
             st.caption(
@@ -357,11 +617,16 @@ def render_goals_detail_panel(
     scope_key: tuple[Any, ...],
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render motives chart, top targeted contexts, hashtags, and defanged domains inside Tab 2."""
+    """Render Sankey narrative flow, motives chart, top targeted contexts, hashtags, and defanged domains."""
     goals = briefing["goals"]
     if not goals["dominant_motive"]:
         st.caption(goals["goals_summary"])
         return
+
+    sankey_flows = (briefing.get("narratives") or {}).get("sankey_flows") or {}
+    fig_sankey = build_narrative_sankey_figure_cached(snapshot_version, scope_key, sankey_flows, height=285)
+    if fig_sankey is not None:
+        st.plotly_chart(fig_sankey, width="stretch", config=PLOTLY_CONFIG)
 
     motive_col, target_col = st.columns([1.0, 1.15])
     with motive_col:

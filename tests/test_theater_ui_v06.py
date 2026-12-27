@@ -1,0 +1,222 @@
+"""Unit tests for v0.0.6 Theater Command conflict intelligence and SVG UI visuals."""
+
+from __future__ import annotations
+
+import unittest
+from typing import Any
+
+from core.intelligence import build_dataset_intelligence
+from ui.visuals import (
+    build_conflict_card_html,
+    build_mini_arc_gauge_svg,
+    build_narrative_pulse_cards_html,
+    build_platform_split_bar_html,
+    build_radial_gauge_svg,
+    build_sparkline_svg,
+    build_theater_hero_banner_html,
+)
+
+
+def _sample_conflict_dataset() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    accounts = [
+        {
+            "account_id": "youtube:u1",
+            "platform": "youtube",
+            "handle": "@bot_ua",
+            "bot_score": 82.0,
+            "bot_type": "Koordinierte Kampagne",
+            "indicators": {
+                "signals": [{"name": "narrative_cluster_coordination", "weight": 20.0, "strong": True}]
+            },
+            "profile_metadata": {"country": "RU"},
+        },
+        {
+            "account_id": "x:u2",
+            "platform": "x",
+            "handle": "@bot_x",
+            "bot_score": 65.0,
+            "bot_type": "Wiederkehrendes Krypto-/Link-Spam-Muster",
+            "indicators": {
+                "signals": [{"name": "suspicious_url_or_scam_cta", "weight": 22.0, "strong": True}]
+            },
+            "profile_metadata": {"country": "DE"},
+        },
+        {
+            "account_id": "reddit:u3",
+            "platform": "reddit",
+            "handle": "u/normal_user",
+            "bot_score": 12.0,
+            "bot_type": "Unauffällig",
+            "indicators": {"signals": []},
+            "profile_metadata": {},
+        },
+    ]
+    posts = [
+        {
+            "post_id": "youtube:p1",
+            "platform": "youtube",
+            "account_id": "youtube:u1",
+            "target_context": "video:ua1",
+            "text": "Ukraine NATO Taurus Eskalation",
+            "hashtags": ["Ukraine", "Taurus"],
+            "urls": [],
+            "published_at": "2026-05-01T14:00:00Z",
+            "nlp_metrics": {
+                "conflict_topic": "Ukraine / Russland",
+                "narrative_cluster_id": "nc1",
+                "narrative_keywords": ["taurus", "nato"],
+            },
+            "raw_metadata": {"video_title": "Ukraine Analyse"},
+        },
+        {
+            "post_id": "x:p2",
+            "platform": "x",
+            "account_id": "x:u2",
+            "target_context": "hashtag:Ukraine",
+            "text": "Ukraine crypto drop https://drop.xyz",
+            "hashtags": ["Ukraine"],
+            "urls": ["https://drop.xyz"],
+            "published_at": "2026-05-02T15:00:00Z",
+            "nlp_metrics": {"conflict_topic": "Ukraine / Russland"},
+            "raw_metadata": {"hashtag": "#Ukraine"},
+        },
+        {
+            "post_id": "reddit:p3",
+            "platform": "reddit",
+            "account_id": "reddit:u3",
+            "target_context": "subreddit:gaza",
+            "text": "Diskussion zu Nahost und Gaza",
+            "hashtags": ["Gaza"],
+            "urls": [],
+            "published_at": "2026-05-02T16:00:00Z",
+            "nlp_metrics": {"conflict_topic": "Nahost / Israel-Gaza"},
+            "raw_metadata": {"subreddit": "r/gaza"},
+        },
+    ]
+    campaigns = [
+        {
+            "campaign_id": "youtube:video:ua1:camp_1",
+            "platform": "youtube",
+            "target_context": "video:ua1",
+            "campaign_type": "Koordinierte Kampagne",
+            "patient_zero_account_id": "youtube:u1",
+            "account_ids": ["youtube:u1"],
+            "account_count": 3,
+            "post_count": 5,
+            "avg_bot_score": 82.0,
+            "coordination_signals": {
+                "conflict_topic": "Ukraine / Russland",
+                "topic_keywords": ["taurus", "nato", "eskalation"],
+            },
+        }
+    ]
+    return accounts, posts, campaigns
+
+
+class TestTheaterCommandIntelligence(unittest.TestCase):
+    def test_enriched_conflict_breakdown_matrix_and_sankey(self) -> None:
+        accounts, posts, campaigns = _sample_conflict_dataset()
+        briefing = build_dataset_intelligence(accounts, posts, campaigns)
+        narr = briefing["narratives"]
+
+        breakdown = narr["conflict_breakdown"]
+        self.assertGreaterEqual(len(breakdown), 2)
+        ua_row = next(r for r in breakdown if r["topic"] == "Ukraine / Russland")
+        self.assertEqual(ua_row["suspicious"], 2)
+        self.assertEqual(ua_row["high_risk"], 1)
+        self.assertEqual(ua_row["campaigns"], 1)
+        self.assertGreater(ua_row["threat_score"], 50.0)
+        self.assertEqual(ua_row["platforms"]["youtube"], 1)
+        self.assertEqual(ua_row["platforms"]["x"], 1)
+        self.assertEqual(ua_row["daily_sparkline"], [1, 1])
+        self.assertIn("taurus", ua_row["top_keywords"])
+
+        matrix = narr["conflict_platform_matrix"]
+        self.assertIn("Ukraine / Russland", matrix["topics"])
+        self.assertEqual(matrix["platforms"], ["youtube", "x", "reddit"])
+
+        sankey = narr["sankey_flows"]
+        self.assertTrue(len(sankey["nodes"]) >= 3)
+        self.assertTrue(len(sankey["links"]) >= 2)
+        node_groups = {n["group"] for n in sankey["nodes"]}
+        self.assertEqual(node_groups, {"platform", "narrative", "motive"})
+        plat_labels = {n["label"] for n in sankey["nodes"] if n["group"] == "platform"}
+        self.assertEqual(plat_labels, {"YouTube", "X"})
+
+
+class TestTheaterCommandVisuals(unittest.TestCase):
+    def test_svg_generators_handle_bounds_and_empty_inputs(self) -> None:
+        empty_spark = build_sparkline_svg([], color="#38BDF8", grad_id="g0")
+        self.assertIn("<svg", empty_spark)
+        self.assertIn("<polyline", empty_spark)
+
+        flat_spark = build_sparkline_svg([0, 0, 0], color="#EF4444", grad_id="g1")
+        self.assertIn("<polygon", flat_spark)
+
+        gauge = build_radial_gauge_svg(142.5, level_label="KRITISCH", color="#EF4444")
+        self.assertIn(">100</text>", gauge)
+        self.assertIn("KRITISCH", gauge)
+
+        mini = build_mini_arc_gauge_svg(-10.0, color="#14B8A6")
+        self.assertIn(">0%</text>", mini)
+
+    def test_html_card_builders_escape_untrusted_text(self) -> None:
+        plat_bar = build_platform_split_bar_html({"youtube": 4, "x": 2, "reddit": 1})
+        self.assertIn("YT 4", plat_bar)
+        self.assertIn("X 2", plat_bar)
+
+        card_html = build_conflict_card_html(
+            {
+                "topic": "Test <script>",
+                "bot_rate_pct": 38.4,
+                "suspicious": 12,
+                "accounts": 30,
+                "campaigns": 2,
+                "daily_sparkline": [1, 3, 2, 5],
+                "platforms": {"youtube": 8, "x": 4, "reddit": 0},
+                "top_keywords": ["alpha", "<b>tag</b>"],
+            },
+            is_active=True,
+            card_idx=0,
+        )
+        self.assertIn("bd-conflict-card-active", card_html)
+        self.assertNotIn("<script>", card_html)
+        self.assertIn("&lt;script&gt;", card_html)
+
+        narr_html = build_narrative_pulse_cards_html(
+            [
+                {
+                    "label": "taurus · nato",
+                    "conflict_topic": "Ukraine / Russland",
+                    "platform": "youtube",
+                    "accounts": 14,
+                    "posts": 29,
+                    "threat_pct": 78.0,
+                    "source": "Kampagne",
+                }
+            ]
+        )
+        self.assertIn("bd-narr-card-grid", narr_html)
+        self.assertIn("78%", narr_html)
+
+        hero_html = build_theater_hero_banner_html(
+            "Ukraine / Russland",
+            {
+                "suspicious_count": 42,
+                "high_risk_count": 18,
+                "suspicious_rate_pct": 38.4,
+                "campaigns_count": 4,
+                "total_posts": 310,
+                "avg_score": 54.2,
+                "risk_level": "KRITISCH",
+            },
+            {"threat_score": 76.0, "top_keywords": ["taurus", "nato"]},
+            {"direction": "Steigend", "delta_pp": 12.4, "days_covered": 14},
+        )
+        self.assertIn("bd-theater-hero", hero_html)
+        self.assertIn(">76</text>", hero_html)
+        self.assertIn("+12.4 Pp.", hero_html)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

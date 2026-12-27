@@ -29,23 +29,32 @@ header[data-testid="stHeader"] a,
     pointer-events: auto;
 }
 
+/* Deep obsidian command-center canvas with subtle atmospheric cyan/crimson ambient glow */
+.stApp,
+div[data-testid="stAppViewContainer"] {
+    background:
+        radial-gradient(ellipse 68% 42% at 14% -6%, rgba(56, 189, 248, 0.09) 0%, rgba(6, 11, 22, 0) 68%),
+        radial-gradient(ellipse 52% 38% at 92% 4%, rgba(239, 68, 68, 0.07) 0%, rgba(6, 11, 22, 0) 64%),
+        #060B16 !important;
+}
+
 /* Wide-screen executive canvas (clears fixed 3.75rem Streamlit top header bar across all versions) */
 .block-container,
 section.main .block-container,
 section[data-testid="stMain"] .block-container,
 div[data-testid="stAppViewBlockContainer"],
 div[data-testid="stMainBlockContainer"] {
-    padding-top: 4rem !important;
+    padding-top: 3.6rem !important;
     padding-bottom: 3rem !important;
     padding-left: 2rem !important;
     padding-right: 2rem !important;
-    max-width: 1560px;
+    max-width: 1580px;
 }
 
 /* Sidebar surface & spacing */
 section[data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #0C1324 0%, #090E1A 100%);
-    border-right: 1px solid rgba(148, 163, 184, 0.12);
+    background: linear-gradient(180deg, #091020 0%, #060B16 100%);
+    border-right: 1px solid rgba(56, 189, 248, 0.12);
 }
 section[data-testid="stSidebar"] .block-container,
 section[data-testid="stSidebar"] div[data-testid="stSidebarUserContent"] {
@@ -56,23 +65,25 @@ section[data-testid="stSidebar"] div[data-testid="stSidebarUserContent"] {
 
 /* Sleek SaaS sidebar navigation (styled radio group) */
 section[data-testid="stSidebar"] div[role="radiogroup"] {
-    gap: 0.25rem !important;
+    gap: 0.28rem !important;
 }
 section[data-testid="stSidebar"] div[role="radiogroup"] > label {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 9px;
-    padding: 0.48rem 0.72rem !important;
+    border-radius: 10px;
+    padding: 0.50rem 0.75rem !important;
     margin: 0 !important;
-    transition: background 0.14s ease, border-color 0.14s ease;
+    transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 section[data-testid="stSidebar"] div[role="radiogroup"] > label:hover {
-    background: rgba(148, 163, 184, 0.08);
+    background: rgba(56, 189, 248, 0.07);
+    border-color: rgba(56, 189, 248, 0.18);
 }
 section[data-testid="stSidebar"] div[role="radiogroup"] > label[data-checked="true"],
 section[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) {
-    background: rgba(59, 130, 246, 0.14);
-    border-color: rgba(59, 130, 246, 0.36);
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.16) 0%, rgba(59, 130, 246, 0.07) 100%);
+    border-color: rgba(56, 189, 248, 0.42);
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 section[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) p {
     color: #F8FAFC !important;
@@ -116,12 +127,12 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     height: 52px;
     flex-shrink: 0;
     border-radius: 50%;
-    filter: drop-shadow(0 2px 10px rgba(56, 189, 248, 0.22));
+    filter: drop-shadow(0 2px 12px rgba(56, 189, 248, 0.34));
 }
 .bd-brand-title {
     font-size: 1.08rem;
     font-weight: 700;
-    letter-spacing: 0.01em;
+    letter-spacing: 0.03em;
     color: #F8FAFC;
     line-height: 1.15;
 }
@@ -148,24 +159,30 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     gap: 0.85rem;
 }
 .bd-header-logo {
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
     flex-shrink: 0;
     border-radius: 50%;
-    filter: drop-shadow(0 2px 8px rgba(56, 189, 248, 0.20));
+    filter: drop-shadow(0 2px 10px rgba(56, 189, 248, 0.30));
 }
-.bd-dot {
+.bd-dot,
+.bd-pulse-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #10B981;
+    background: var(--dot, #10B981);
     display: inline-block;
-    box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+    box-shadow: 0 0 9px var(--dot, rgba(16, 185, 129, 0.8));
+    animation: bdPulse 2.4s ease-in-out infinite;
+}
+@keyframes bdPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(1.22); }
 }
 
 /* Sidebar watchlist mini card */
 .bd-sb-card {
-    background: rgba(17, 24, 39, 0.72);
+    background: rgba(15, 23, 42, 0.72);
     border: 1px solid rgba(148, 163, 184, 0.12);
     border-radius: 10px;
     padding: 0.6rem 0.72rem;
@@ -180,21 +197,24 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     text-overflow: ellipsis;
 }
 
-/* Top workspace header bar (slim, calm, hairline-framed) */
+/* Top workspace command header bar (glassmorphic obsidian frame) */
 .bd-header {
-    background: rgba(15, 23, 42, 0.62);
-    border: 1px solid rgba(148, 163, 184, 0.10);
-    border-radius: 12px;
-    padding: 0.82rem 1.2rem;
-    margin-bottom: 1.05rem;
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.78) 0%, rgba(11, 18, 34, 0.72) 100%);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(56, 189, 248, 0.16);
+    border-radius: 14px;
+    padding: 0.82rem 1.25rem;
+    margin-bottom: 0.95rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
     gap: 0.65rem;
+    box-shadow: 0 8px 28px rgba(2, 6, 23, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 .bd-header-title {
-    font-size: 1.28rem;
+    font-size: 1.32rem;
     font-weight: 700;
     letter-spacing: -0.025em;
     color: #F8FAFC;
@@ -217,9 +237,9 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     font-weight: 500;
     color: #CBD5E1;
     background: rgba(148, 163, 184, 0.09);
-    border: 1px solid rgba(148, 163, 184, 0.18);
+    border: 1px solid rgba(148, 163, 184, 0.20);
     border-radius: 999px;
-    padding: 0.18rem 0.62rem;
+    padding: 0.20rem 0.65rem;
     font-family: 'JetBrains Mono', monospace;
 }
 
@@ -232,7 +252,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     gap: 0.45rem;
     margin: 1.15rem 0 0.65rem 0;
     padding-bottom: 0.42rem;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.10);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
 }
 .bd-sec-title {
     font-size: 0.98rem;
@@ -256,7 +276,7 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     padding: 0.16rem 0.56rem;
 }
 
-/* KPI cards grid */
+/* KPI cards grid (glassmorphic obsidian tiles with top glow) */
 .bd-kpi-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -270,24 +290,29 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     .bd-kpi-grid, .bd-kpi-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .bd-kpi-card {
-    background: rgba(17, 24, 39, 0.78);
-    border: 1px solid rgba(148, 163, 184, 0.10);
-    border-radius: 11px;
-    padding: 0.92rem 1.08rem;
+    background: linear-gradient(160deg, rgba(17, 25, 44, 0.84) 0%, rgba(11, 17, 32, 0.82) 100%);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(148, 163, 184, 0.13);
+    border-radius: 13px;
+    padding: 0.95rem 1.12rem;
     position: relative;
     overflow: hidden;
-    transition: border-color 0.15s ease;
+    box-shadow: 0 6px 22px rgba(2, 6, 23, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 .bd-kpi-card:hover {
-    border-color: rgba(148, 163, 184, 0.22);
+    border-color: rgba(56, 189, 248, 0.30);
+    transform: translateY(-1px);
+    box-shadow: 0 10px 28px rgba(2, 6, 23, 0.50);
 }
 .bd-kpi-card::before {
     content: "";
     position: absolute;
     top: 0; left: 0; right: 0;
-    height: 2px;
-    background: var(--accent, #3B82F6);
-    opacity: 0.88;
+    height: 2.5px;
+    background: linear-gradient(90deg, var(--accent, #38BDF8), transparent 95%);
+    opacity: 0.92;
 }
 .bd-kpi-label {
     font-size: 0.70rem;
@@ -804,4 +829,317 @@ button[kind="secondary"] {
     color: #94A3B8;
     line-height: 1.48;
 }
+
+/* ==========================================================================
+   Theater Command UI (v0.0.6): Conflict Brennpunkte, Narrative Pulse & Dossier
+   ========================================================================== */
+
+/* Elevated glass surface for existing panels */
+.bd-panel {
+    background: linear-gradient(160deg, rgba(16, 24, 42, 0.84) 0%, rgba(10, 16, 30, 0.82) 100%);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    box-shadow: 0 6px 22px rgba(2, 6, 23, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.bd-sev-crit { box-shadow: 0 0 14px rgba(239, 68, 68, 0.22); }
+.bd-sev-warn { box-shadow: 0 0 14px rgba(245, 158, 11, 0.18); }
+
+/* Conflict Brennpunkt Card (Hero Right Deck) */
+.bd-conflict-card {
+    background: linear-gradient(145deg, rgba(16, 25, 44, 0.88) 0%, rgba(9, 15, 29, 0.86) 100%);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-left: 3.5px solid var(--sev, #38BDF8);
+    border-radius: 13px;
+    padding: 0.78rem 0.95rem 0.72rem 0.95rem;
+    margin-bottom: 0.52rem;
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 6px 20px rgba(2, 6, 23, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+.bd-conflict-card::after {
+    content: "";
+    position: absolute;
+    top: 0; left: 0; bottom: 0;
+    width: 48px;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--sev, #38BDF8) 14%, transparent), transparent);
+    pointer-events: none;
+}
+.bd-conflict-card:hover {
+    border-color: rgba(56, 189, 248, 0.34);
+    transform: translateY(-1px);
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.55);
+}
+.bd-conflict-card-active {
+    border-color: var(--sev, #38BDF8);
+    box-shadow: 0 0 22px color-mix(in srgb, var(--sev, #38BDF8) 22%, transparent);
+}
+.bd-conflict-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.65rem;
+    position: relative;
+    z-index: 1;
+}
+.bd-conflict-info {
+    min-width: 0;
+    flex: 1;
+}
+.bd-conflict-title {
+    font-size: 0.94rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.bd-conflict-rate {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.98rem;
+    font-weight: 700;
+    margin-top: 0.14rem;
+    line-height: 1.25;
+}
+.bd-conflict-sub {
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: #94A3B8;
+}
+.bd-conflict-spark {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+}
+.bd-sparkline {
+    display: block;
+}
+.bd-conflict-tags {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.71rem;
+    color: #94A3B8;
+    margin-top: 0.36rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    position: relative;
+    z-index: 1;
+}
+
+/* Proportional platform split micro-bar (YT / X / RD) */
+.bd-plat-bar {
+    display: flex;
+    height: 4px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: rgba(148, 163, 184, 0.12);
+    margin-top: 0.44rem;
+    gap: 1.5px;
+    position: relative;
+    z-index: 1;
+}
+.bd-plat-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+}
+.bd-plat-micro-row {
+    display: flex;
+    gap: 0.55rem;
+    margin-top: 0.24rem;
+    position: relative;
+    z-index: 1;
+}
+.bd-plat-micro {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.67rem;
+    font-weight: 600;
+    opacity: 0.92;
+}
+
+/* Narrative Pulse Cards Grid */
+.bd-narr-card-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 0.45rem 0 0.95rem 0;
+}
+@media (max-width: 1020px) {
+    .bd-narr-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+    .bd-narr-card-grid { grid-template-columns: 1fr; }
+}
+.bd-narr-card {
+    background: linear-gradient(155deg, rgba(15, 23, 42, 0.84) 0%, rgba(9, 14, 27, 0.84) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.13);
+    border-top: 2px solid var(--sev, #38BDF8);
+    border-radius: 12px;
+    padding: 0.76rem 0.92rem;
+    box-shadow: 0 5px 18px rgba(2, 6, 23, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    transition: border-color 0.16s ease, transform 0.16s ease;
+}
+.bd-narr-card:hover {
+    border-color: rgba(56, 189, 248, 0.32);
+    transform: translateY(-1px);
+}
+.bd-narr-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.45rem;
+}
+.bd-narr-card-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+}
+.bd-narr-topic {
+    font-size: 0.71rem;
+    font-weight: 600;
+    color: #7DD3FC;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.bd-narr-card-gauge {
+    flex-shrink: 0;
+}
+.bd-narr-card-title {
+    font-size: 0.88rem;
+    font-weight: 650;
+    color: #F8FAFC;
+    margin-top: 0.34rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.bd-narr-card-meta {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.71rem;
+    color: #94A3B8;
+    margin-top: 0.24rem;
+}
+
+/* Conflict Theater Hero Banner (Topic Deep-Dive) */
+.bd-theater-hero {
+    background:
+        radial-gradient(ellipse 55% 95% at 50% 50%, color-mix(in srgb, var(--sev, #EF4444) 14%, transparent) 0%, transparent 72%),
+        linear-gradient(135deg, rgba(15, 23, 42, 0.92) 0%, rgba(7, 12, 24, 0.92) 100%);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid color-mix(in srgb, var(--sev, #38BDF8) 32%, rgba(148, 163, 184, 0.18));
+    border-radius: 16px;
+    padding: 1.15rem 1.45rem;
+    margin-bottom: 1.05rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) auto minmax(0, 1.45fr);
+    align-items: center;
+    gap: 1.25rem;
+    box-shadow: 0 12px 36px rgba(2, 6, 23, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+@media (max-width: 1020px) {
+    .bd-theater-hero {
+        grid-template-columns: 1fr;
+        text-align: left;
+    }
+    .bd-theater-gauge { justify-self: start; }
+}
+.bd-theater-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.70rem;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    color: #7DD3FC;
+    margin-bottom: 0.32rem;
+}
+.bd-theater-title {
+    font-size: 1.56rem;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    color: #F8FAFC;
+    line-height: 1.15;
+}
+.bd-theater-sub {
+    font-size: 0.82rem;
+    color: #94A3B8;
+    margin-top: 0.28rem;
+    line-height: 1.45;
+}
+.bd-theater-gauge {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.bd-theater-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.62rem;
+}
+.bd-theater-stat {
+    background: rgba(6, 11, 22, 0.64);
+    border: 1px solid rgba(148, 163, 184, 0.15);
+    border-radius: 11px;
+    padding: 0.62rem 0.82rem;
+}
+.bd-theater-stat-v {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 1.22rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    margin-top: 0.16rem;
+    line-height: 1.15;
+}
+.bd-theater-stat-s {
+    font-size: 0.71rem;
+    color: #94A3B8;
+    margin-top: 0.14rem;
+}
+
+/* Campaign Briefing Hero Header */
+.bd-camp-brief-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 0.55rem;
+}
+
+/* Executive Finding compact cards */
+.bd-finding-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+    margin-top: 0.35rem;
+}
+.bd-finding-item {
+    background: rgba(15, 23, 42, 0.64);
+    border: 1px solid rgba(148, 163, 184, 0.11);
+    border-left: 2.5px solid rgba(56, 189, 248, 0.55);
+    border-radius: 9px;
+    padding: 0.52rem 0.75rem;
+    font-size: 0.81rem;
+    color: #CBD5E1;
+    line-height: 1.48;
+}
+
+/* Sleek cyan highlight on active segmented control chips */
+div[data-testid="stSegmentedControl"] button[aria-pressed="true"],
+div[data-testid="stButtonGroup"] button[aria-pressed="true"] {
+    border-color: rgba(56, 189, 248, 0.52) !important;
+    background: rgba(56, 189, 248, 0.16) !important;
+    color: #F8FAFC !important;
+    box-shadow: 0 0 14px rgba(56, 189, 248, 0.18) !important;
+}
+
 

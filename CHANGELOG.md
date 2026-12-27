@@ -14,19 +14,18 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
   - Entfernung des blockierenden Erstbesuchs-Welcome-Popups beim Laden des Dashboards (weiterhin optional im Bereich *System & Methodik → Hilfe & Methodik* aufrufbar).
   - Alle Legacy-View-Konstanten (`VIEW_CAMPAIGNS`, `VIEW_COMPARE`, `VIEW_SOURCES`, `VIEW_HELP`) bleiben als Aliase abwärtskompatibel erhalten.
 - **Schlanke Sidebar & neuer Konfliktfeld-Filter (`ui/sidebar.py`, `ui/cache.py`):**
-  - Kompakte Brand-Zeile statt 16:9-Banner, entfernte Sidebar-Watchlist-Liste, direkte Schnellfilter für Plattform (`Alle · YT · RD · X`) und **Themen-/Konfliktfeld** (*Ukraine / Russland*, *Nahost / Israel-Gaza*, *Iran*, *Taiwan / China* usw.) sowie eingeklappte `Erweiterte Filter`.
-- **Ruhiges 2-Stufen-Lagebild & modernes Dark-Slate-Design (`ui/views/overview.py`, `ui/views/overview_intelligence.py`, `ui/styles.css`, `ui/theme.py`):**
-  - 4 Executive-KPIs (inkl. Trend-Delta & Top-Konfliktfeld), Above-the-Fold Hero-Split mit umschaltbarem Hauptchart (*Aktivitätstrend · Konfliktthemen · Weltkarte*) und kompakten Kernbefunden inkl. Top-Narrativen.
-  - 4 flache Detail-Tabs ohne verschachtelte Tabs (*Herkunft & Zeiten*, *Ziele & Motive*, *Risiko & Plattformen*, *Top-Auffälligkeiten*) sowie ein einziger ruhiger Footer-Disclaimer.
-  - Neuer `segmented_selector`-Helfer (`st.segmented_control` ab Streamlit 1.40 mit Radio-Fallback & Stale-State-Schutz).
-- **Sichtbare `v0.0.5`-Signale im Kampagnen-Graph (`ui/views/campaigns.py`, `ui/network_graph.py`):**
-  - Kampagnen-Karten zeigen jetzt das Konfliktthema und extrahierte PII-freie `topic_keywords` als Chips.
-  - Zielübergreifende Copy-Paste-Kanten (`cross_target_duplicate`) sind als eigener Kanten-Filter (`Copy-Paste`), im Graphen und in den Koordinations-Kennzahlen sichtbar.
+  - 16:9-Bot-Detector-Banner mit kompakter Bestandsanzeige (inkl. Base64-Data-URI-Fix), entfernte Sidebar-Watchlist-Liste, direkte Schnellfilter für Plattform (`Alle · YT · RD · X`) und **Themen-/Konfliktfeld** (*Ukraine / Russland*, *Nahost / Israel-Gaza*, *Iran*, *Taiwan / China* usw.) sowie eingeklappte `Erweiterte Filter`.
+- **„Theater Command“-UI: Konflikt- & Themenfokus mit Obsidian-Glass-Design (`ui/visuals.py`, `ui/styles.css`, `.streamlit/config.toml`, `ui/views/overview.py`, `ui/views/overview_intelligence.py`, `ui/geo.py`, `core/intelligence/trends.py`):**
+  - **Obsidian-Glass-Designsystem & Inline-SVG-Telemetrie:** Tiefe Obsidian-Canvas (`#060B16`) mit subtilem radialen Ambient-Glow, Glassmorphism-Panels, pulsierenden Lage-Indikatoren sowie abhängigkeitsfreien Inline-SVG-Bausteinen (Radial-Threat-Gauge, Mini-Arc-Gauges, 14-Tage-Sparklines, YT/X/RD-Plattform-Mikrobalken).
+  - **Konflikt-Kommandozentrale im Lagebild:** Direkte Top-Themen-Filterleiste (synchronisiert mit der Sidebar), **Konflikt-Radar-Weltkarte** mit geschichteten pulsierenden Hotspot-Ringen und Telemetrie-Verbindungen, rechte **Konflikt-Brennpunkt-Karten** (Bot-Rate, Sparkline, Plattform-Split, Keywords, 1-Klick `Fokus →`) sowie 3-spaltige **Aktive Narrative Pulse-Karten**.
+  - **Integriertes Konflikt- & Themen-Dossier:** Bei Wahl eines Konfliktfelds öffnet sich ein eigenes Theater-Dossier mit **Radial-Bedrohungs-Gauge (0–100)**, leuchtendem **Narrativ- & Motiv-Fluss (`go.Sankey`)** (`Plattform → Fokus → Motiv`) und **24h-UTC Aktivitäts-Radar (`go.Scatterpolar`)** inkl. markiertem Ruhefenster-Sektor.
+  - **Kampagnen-Konstellation & Konflikt × Plattform Matrix (`ui/network_graph.py`, `ui/views/campaigns.py`):** Leuchtende Kanten- und Knoten-Halos, doppelter Fokus-Ring um *Patient Zero*, **Konflikt × Plattform Heatmap-Matrix**, Risk-Gauge-Briefing-Karte sowie sichtbare `v0.0.5`-Signale (`topic_keywords`, `conflict_topic`, `cross_target_duplicate`).
 
 ### Qualitätssicherung
-- `tests/test_dashboard_performance.py`: Smoke-Test auf die 4 konsolidierten Workspaces (ohne Welcome-Popup-Workaround) umgestellt und Unit-Test für den Konfliktfeld-Filter ergänzt.
-- `ruff check app.py ui/ tests/test_dashboard_performance.py`: **All checks passed** (0 Fehler, alle geänderten Module unter McCabe `C901 <= 15`).
-- 34/34 Stdlib-Unit-Tests (`test_intelligence`, `test_data_quality_v05`, `test_scorer`, `test_behavior_features`) grün.
+- `tests/test_theater_ui_v06.py`: Neue Unit-Test-Suite für angereicherte Konflikt-Telemetrie (Threat-Score, Sparklines, Konflikt × Plattform Matrix, Multi-Plattform-Sankey-Flüsse) und alle Inline-SVG-/Glass-Karten-Renderer inkl. HTML-Escaping.
+- `tests/test_dashboard_performance.py`: Streamlit-`AppTest`-Smoke-Tests für alle 4 Workspaces sowie End-to-End-Roundtrip (*Konflikt-Brennpunkt `Fokus →` → Konflikt-Dossier → `← Alle Konflikte`*) bei exakt 1 Core-DB-Ladevorgang.
+- `ruff check` & `mypy`: 0 Fehler in allen geänderten und neuen UI-/Intelligence-Modulen (alle unter McCabe `C901 <= 15`).
+- `pytest`: **74/74 Tests bestanden** (`test_dashboard_performance`, `test_theater_ui_v06`, `test_intelligence`, `test_data_quality_v05`, `test_scorer`, `test_behavior_features`, `test_comparison`, `test_main_and_app_helpers`, `test_reddit_collector`, `test_x_scraper`).
 
 ---
 

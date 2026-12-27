@@ -251,6 +251,18 @@ def _build_edge_traces(
             edge_y.extend([y0, y1, None])
 
         if edge_x:
+            # Soft neon glow aura beneath the crisp signal edge
+            edge_traces.append(
+                go.Scatter(
+                    x=edge_x,
+                    y=edge_y,
+                    mode="lines",
+                    line={"width": 7.0, "color": color},
+                    opacity=0.13,
+                    hoverinfo="none",
+                    showlegend=False,
+                )
+            )
             edge_traces.append(
                 go.Scatter(
                     x=edge_x,
@@ -258,12 +270,62 @@ def _build_edge_traces(
                     mode="lines",
                     name=label,
                     line={"width": 2.2 if dash_style == "solid" else 2.4, "color": color, "dash": dash_style},
-                    opacity=0.68 if dash_style == "solid" else 0.85,
+                    opacity=0.78 if dash_style == "solid" else 0.90,
                     hoverinfo="none",
                 )
             )
 
     return edge_traces, dict(edge_counts)
+
+
+def _build_patient_zero_traces(
+    pz_x: list[float],
+    pz_y: list[float],
+    pz_hover: list[str],
+) -> list[go.Scatter]:
+    """Build Patient Zero double focus rings and gold star marker trace."""
+    return [
+        go.Scatter(
+            x=pz_x,
+            y=pz_y,
+            mode="markers",
+            hoverinfo="skip",
+            showlegend=False,
+            marker={
+                "symbol": "circle",
+                "size": 66,
+                "color": "rgba(56, 189, 248, 0.14)",
+                "line": {"width": 1.6, "color": "rgba(56, 189, 248, 0.52)"},
+            },
+        ),
+        go.Scatter(
+            x=pz_x,
+            y=pz_y,
+            mode="markers",
+            hoverinfo="skip",
+            showlegend=False,
+            marker={
+                "symbol": "circle",
+                "size": 48,
+                "color": "rgba(250, 204, 21, 0.22)",
+                "line": {"width": 1.4, "color": "rgba(250, 204, 21, 0.72)"},
+            },
+        ),
+        go.Scatter(
+            x=pz_x,
+            y=pz_y,
+            mode="markers",
+            name="Frühester Account (Patient Zero)",
+            hovertext=pz_hover,
+            hoverinfo="text",
+            marker={
+                "symbol": "star",
+                "size": 34,
+                "color": PALETTE["gold"],
+                "line": {"width": 2, "color": "#060B16"},
+            },
+        ),
+    ]
 
 
 def _build_node_and_label_traces(
@@ -273,7 +335,7 @@ def _build_node_and_label_traces(
     *,
     privacy_mode: bool = False,
 ) -> list[go.Scatter]:
-    """Create marker traces for campaign members & earliest account plus radial outward labels."""
+    """Create luminous marker traces for campaign members, Patient Zero halo, and radial labels."""
     regular_x: list[float] = []
     regular_y: list[float] = []
     regular_hover: list[str] = []
@@ -299,7 +361,7 @@ def _build_node_and_label_traces(
         id_line = "" if privacy_mode else f"Account-ID: {aid}<br>"
         hover_html = (
             f"<b>{ndata['handle']}</b>"
-            f"{' (FRÜHESTER ACCOUNT)' if ndata['is_patient_zero'] else ''}<br>"
+            f"{' (FRÜHESTER ACCOUNT / PATIENT ZERO)' if ndata['is_patient_zero'] else ''}<br>"
             f"{id_line}"
             f"Bot-Score: <b>{ndata['bot_score']:.1f}</b> ({ndata['bot_type']})<br>"
             f"Posts im Cluster: {ndata['post_count']} | Verbindungen: {degree}<br>"
@@ -335,6 +397,30 @@ def _build_node_and_label_traces(
 
     traces: list[go.Scatter] = []
     if regular_x:
+        # Soft radial node glow aura
+        traces.append(
+            go.Scatter(
+                x=regular_x,
+                y=regular_y,
+                mode="markers",
+                hoverinfo="skip",
+                showlegend=False,
+                marker={
+                    "size": [s * 1.72 for s in regular_size],
+                    "color": regular_color,
+                    "colorscale": [
+                        [0.0, "#14B8A6"],
+                        [0.45, "#F59E0B"],
+                        [0.75, "#EF4444"],
+                        [1.0, "#DC2626"],
+                    ],
+                    "cmin": 0,
+                    "cmax": 100,
+                    "opacity": 0.22,
+                    "line": {"width": 0},
+                },
+            )
+        )
         traces.append(
             go.Scatter(
                 x=regular_x,
@@ -355,29 +441,14 @@ def _build_node_and_label_traces(
                     "cmin": 0,
                     "cmax": 100,
                     "showscale": True,
-                    "colorbar": {"title": "Score", "thickness": 11, "len": 0.72},
-                    "line": {"width": 1.8, "color": "#090E1A"},
+                    "colorbar": {"title": "Score", "thickness": 10, "len": 0.70},
+                    "line": {"width": 1.8, "color": "#060B16"},
                 },
             )
         )
 
     if pz_x:
-        traces.append(
-            go.Scatter(
-                x=pz_x,
-                y=pz_y,
-                mode="markers",
-                name="Frühester Account",
-                hovertext=pz_hover,
-                hoverinfo="text",
-                marker={
-                    "symbol": "star",
-                    "size": 34,
-                    "color": PALETTE["gold"],
-                    "line": {"width": 2, "color": "#090E1A"},
-                },
-            )
-        )
+        traces.extend(_build_patient_zero_traces(pz_x, pz_y, pz_hover))
 
     for tpos, (bx, by, bt, bc) in labels_by_pos.items():
         traces.append(
@@ -405,7 +476,7 @@ def build_campaign_network_figure(
     graph_title: str | None = None,
     privacy_mode: bool = False,
 ) -> tuple[go.Figure, dict[str, int]]:
-    """Construct an interactive dark-slate Plotly network graph with radial outward labels."""
+    """Construct an interactive luminous constellation Plotly network graph with radial labels."""
     graph, posts_by_acc = _build_campaign_graph(
         campaign=campaign,
         accounts_by_id=accounts_by_id,
@@ -422,19 +493,24 @@ def build_campaign_network_figure(
     )
 
     fig = go.Figure(data=[*edge_traces, *node_and_label_traces])
-    title_str = graph_title or f"Koordinations-Netzwerk · {campaign.get('campaign_id')}"
+    title_str = graph_title or f"Koordinations-Konstellation · {campaign.get('campaign_id')}"
     apply_plotly_theme(fig, height=540, title=title_str)
     fig.update_layout(
+        plot_bgcolor="rgba(6, 11, 22, 0.72)",
         showlegend=True,
         hovermode="closest",
         xaxis={
-            "showgrid": False,
+            "showgrid": True,
+            "gridcolor": "rgba(56, 189, 248, 0.055)",
+            "gridwidth": 0.6,
             "zeroline": False,
             "showticklabels": False,
             "range": [-1.62, 1.62],
         },
         yaxis={
-            "showgrid": False,
+            "showgrid": True,
+            "gridcolor": "rgba(56, 189, 248, 0.055)",
+            "gridwidth": 0.6,
             "zeroline": False,
             "showticklabels": False,
             "range": [-1.42, 1.42],
