@@ -254,7 +254,7 @@ def render_section_header(
 
 
 def render_kpi_cards(items: Sequence[Mapping[str, str]], *, columns: int = 4) -> None:
-    """Render a 3- or 4-column responsive KPI card strip with optional plain-German explanations.
+    """Render a sleek 3- or 4-column responsive KPI card strip with ⓘ tooltip explanations.
 
     Each item expects keys: ``label``, ``value``, ``sub``, and optional ``accent`` and ``hint``.
     """
@@ -267,15 +267,14 @@ def render_kpi_cards(items: Sequence[Mapping[str, str]], *, columns: int = 4) ->
             if hint
             else ""
         )
-        hint_html = f'<div class="bd-kpi-hint">{html.escape(hint)}</div>' if hint else ""
+        card_title = f' title="{html.escape(hint)}"' if hint else ""
         cards.append(
-            f'<div class="bd-kpi-card" style="--accent: {accent};">'
+            f'<div class="bd-kpi-card" style="--accent: {accent};"{card_title}>'
             f'<div class="bd-kpi-label-row">'
             f'<span class="bd-kpi-label">{html.escape(item.get("label", ""))}</span>{info_badge}'
             f"</div>"
             f'<div class="bd-kpi-value" title="{html.escape(item.get("value", ""))}">{html.escape(item.get("value", "-"))}</div>'
             f'<div class="bd-kpi-sub" title="{html.escape(item.get("sub", ""))}">{html.escape(item.get("sub", ""))}</div>'
-            f"{hint_html}"
             f"</div>"
         )
     grid_cls = "bd-kpi-grid bd-kpi-grid-3" if columns == 3 else "bd-kpi-grid"

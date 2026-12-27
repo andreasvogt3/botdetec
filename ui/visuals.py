@@ -194,20 +194,17 @@ def build_platform_split_bar_html(
 
 
 def build_orientation_strip_html() -> str:
-    """Build a calm 1-line top orientation strip explaining purpose and recommended starting path."""
+    """Build a slim 1-row top orientation strip explaining purpose and recommended starting action."""
     return (
         '<div class="bd-intro-strip">'
         '  <div class="bd-intro-lead">'
         '    <span class="bd-pulse-dot" style="--dot:#38BDF8;"></span>'
-        '    <span><strong>Bot Detector</strong> erkennt automatisch verdächtige Bot-Muster und '
-        "    koordinierte Kampagnen auf YouTube, X und Reddit — gebündelt nach Konfliktfeldern.</span>"
+        '    <span><strong>Bot Detector</strong> erkennt Bot-Muster &amp; koordinierte Kampagnen auf YouTube, X und Reddit.</span>'
         "  </div>"
         '  <div class="bd-intro-steps mono">'
-        '    <span class="bd-intro-step"><b>①</b> Konflikt am Globus oder rechts wählen</span>'
-        '    <span class="bd-intro-arrow">→</span>'
-        '    <span class="bd-intro-step"><b>②</b> Themen-Dossier prüfen</span>'
-        '    <span class="bd-intro-arrow">→</span>'
-        '    <span class="bd-intro-step"><b>③</b> Details in den Tabs vertiefen</span>'
+        '    <span class="bd-intro-step"><b>①</b> Konflikt wählen → <b>②</b> Dossier prüfen</span>'
+        '    <span class="bd-intro-arrow">·</span>'
+        '    <span class="bd-intro-step">Menü &amp; Filter links oben (»)</span>'
         "  </div>"
         "</div>"
     )

@@ -238,7 +238,7 @@ def main() -> None:
         page_title="Bot Detector — DETECT • ANALYZE • OSINT",
         page_icon=str(FAVICON_PATH) if FAVICON_PATH.exists() else "🛡️",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="collapsed",
     )
     inject_global_css()
 

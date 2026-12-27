@@ -267,7 +267,7 @@ def build_globe_stage_payload(
 def render_globe_command_component(
     payload: Mapping[str, Any],
     *,
-    height: int = 640,
+    height: int = 580,
     key: str = "ov_globe_command",
 ) -> dict[str, Any] | None:
     """Render the interactive 3D Globe Command Center as a bidirectional Streamlit component."""
@@ -283,7 +283,7 @@ def render_globe_command_component(
     return result if isinstance(result, dict) else None
 
 
-def build_globe_command_stage_html(payload: Mapping[str, Any], *, height: int = 640) -> str:
+def build_globe_command_stage_html(payload: Mapping[str, Any], *, height: int = 580) -> str:
     """Build a standalone HTML document for offline previews and unit tests."""
     standalone_args = {
         "payload": dict(payload),

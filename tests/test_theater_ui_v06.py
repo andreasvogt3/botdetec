@@ -266,7 +266,7 @@ class TestTheaterCommandVisuals(unittest.TestCase):
         intro_html = build_orientation_strip_html()
         self.assertIn("bd-intro-strip", intro_html)
         self.assertIn("Bot Detector", intro_html)
-        self.assertIn("Konflikt am Globus", intro_html)
+        self.assertIn("Konflikt wählen", intro_html)
 
         plat_bar = build_platform_split_bar_html({"youtube": 4, "x": 2, "reddit": 1})
         self.assertIn("YT 4", plat_bar)
@@ -363,9 +363,8 @@ class TestGlobeAndConstellationStages(unittest.TestCase):
         stage_html = build_globe_command_stage_html(payload)
         self.assertIn("globeCanvas", stage_html)
         self.assertIn("KONFLIKT-BRENNPUNKTE", stage_html.upper())
-        self.assertIn("Ø SCORE (0–100)", stage_html)
         self.assertIn("% = AUFFÄLLIG", stage_html)
-        self.assertIn("narr-desc", stage_html)
+        self.assertIn("riskChip", stage_html)
         # Verify closing-script XSS protection
         payload["riskLevel"] = "</script><script>alert(1)</script>"
         safe_html = build_globe_command_stage_html(payload)

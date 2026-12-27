@@ -21,9 +21,9 @@
     border-radius: 18px;
     overflow: hidden;
     background:
-      radial-gradient(circle at 50% 50%, rgba(14, 55, 102, 0.34) 0%, rgba(5, 13, 30, 0.92) 48%, #030711 100%);
-    border: 1px solid rgba(56, 189, 248, 0.22);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), inset 0 0 80px rgba(3,7,17,0.85);
+      radial-gradient(circle at 38% 52%, rgba(14, 55, 102, 0.34) 0%, rgba(5, 13, 30, 0.92) 48%, #030711 100%);
+    border: 1px solid rgba(56, 189, 248, 0.20);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), inset 0 0 80px rgba(3,7,17,0.82);
   }
   #globeCanvas {
     position: absolute; inset: 0; width: 100%; height: 100%;
@@ -31,33 +31,37 @@
   }
   #globeCanvas:active { cursor: grabbing; }
 
-  /* Floating Top Command Bar */
+  /* Calm Single-Row Floating Top Bar */
   .top-hud {
     position: absolute; top: 14px; left: 16px; right: 16px;
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
     z-index: 10; pointer-events: none;
   }
   .top-hud > * { pointer-events: auto; }
   .brand-pill {
-    display: flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap;
+    display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap;
     background: rgba(6, 13, 28, 0.78);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(56, 189, 248, 0.24);
+    border: 1px solid rgba(56, 189, 248, 0.22);
     border-radius: 999px;
-    padding: 5px 10px 5px 7px;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    padding: 5px 11px 5px 7px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
   }
   .brand-logo {
     width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
     filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.45));
   }
   .brand-name { font-size: 11.5px; font-weight: 800; letter-spacing: 0.05em; color: #F8FAFC; white-space: nowrap; }
-  .live-chip {
+  .risk-chip {
     display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
-    font-size: 9.8px; font-weight: 600; color: #6EE7B7;
-    background: rgba(16, 185, 129, 0.14);
-    border: 1px solid rgba(16, 185, 129, 0.34);
-    border-radius: 999px; padding: 2px 7px;
+    font-size: 10px; font-weight: 700; color: var(--rc, #38BDF8);
+    background: color-mix(in srgb, var(--rc, #38BDF8) 14%, rgba(6, 13, 28, 0.6));
+    border: 1px solid color-mix(in srgb, var(--rc, #38BDF8) 42%, transparent);
+    border-radius: 999px; padding: 2px 8px; cursor: help;
+  }
+  .count-meta {
+    font-size: 10px; color: #94A3B8; white-space: nowrap;
+    padding-left: 2px;
   }
   .pulse-dot {
     width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
@@ -74,18 +78,18 @@
     display: flex; align-items: center; gap: 2px;
     background: rgba(6, 13, 28, 0.78);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(148, 163, 184, 0.18);
+    border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 999px; padding: 3px;
     min-width: 0; max-width: 100%;
     overflow-x: auto; scrollbar-width: none;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
   }
   .topic-bar::-webkit-scrollbar { display: none; }
   .topic-pill {
     flex-shrink: 0;
     border: 1px solid transparent; background: transparent;
-    color: #94A3B8; font-size: 10.5px; font-weight: 600;
-    padding: 4px 9px; border-radius: 999px; cursor: pointer;
+    color: #94A3B8; font-size: 10.8px; font-weight: 600;
+    padding: 4px 10px; border-radius: 999px; cursor: pointer;
     white-space: nowrap; transition: all 0.18s ease;
   }
   .topic-pill:hover { color: #F8FAFC; background: rgba(56, 189, 248, 0.12); }
@@ -96,80 +100,24 @@
     box-shadow: 0 0 14px rgba(56, 189, 248, 0.25);
   }
 
-  .status-cluster {
-    display: flex; align-items: center; gap: 6px; flex-shrink: 0;
-  }
-  .hud-mini-pill {
-    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
-    background: rgba(6, 13, 28, 0.78);
-    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    border-radius: 999px; padding: 5px 9px;
-    font-size: 10px; color: #CBD5E1;
-  }
-
-  /* Left Floating Glass HUD */
-  .left-hud {
-    position: absolute; left: 16px; top: 72px; width: 248px;
+  /* Single Clean Right Floating Conflict Brennpunkte Panel */
+  .right-hud {
+    position: absolute; right: 18px; top: 72px; width: 312px;
     z-index: 10;
-    background: linear-gradient(165deg, rgba(9, 17, 34, 0.78) 0%, rgba(5, 10, 22, 0.74) 100%);
+    background: linear-gradient(165deg, rgba(9, 17, 34, 0.76) 0%, rgba(5, 10, 22, 0.72) 100%);
     backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
     border: 1px solid rgba(56, 189, 248, 0.18);
     border-radius: 16px; padding: 14px;
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255,255,255,0.06);
-  }
-  .gauge-wrap {
-    display: flex; flex-direction: column; align-items: center;
-    padding-bottom: 12px; margin-bottom: 12px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255,255,255,0.06);
   }
   .hud-kicker {
     font-size: 10px; font-weight: 700; letter-spacing: 0.10em;
-    text-transform: uppercase; color: #7DD3FC; margin-bottom: 8px;
+    text-transform: uppercase; color: #7DD3FC; margin-bottom: 10px;
     display: flex; justify-content: space-between; align-items: center;
-  }
-  .narr-list { display: flex; flex-direction: column; gap: 7px; }
-  .narr-item {
-    background: rgba(4, 9, 20, 0.62);
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    border-radius: 10px; padding: 7px 9px;
-    transition: border-color 0.16s ease, transform 0.16s ease;
-    cursor: pointer;
-  }
-  .narr-item:hover {
-    border-color: rgba(56, 189, 248, 0.42);
-    transform: translateX(2px);
-  }
-  .narr-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .narr-lbl {
-    display: flex; align-items: center; gap: 6px; min-width: 0;
-    font-size: 11.5px; font-weight: 600; color: #F1F5F9;
-  }
-  .narr-lbl span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .narr-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-  .narr-sub {
-    display: flex; justify-content: space-between; margin-top: 3px;
-    font-size: 9.8px; color: #94A3B8;
-  }
-  .narr-desc {
-    font-size: 9.8px; color: #94A3B8; line-height: 1.32;
-    margin-top: 3px;
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-  }
-
-  /* Right Floating Conflict Brennpunkte Deck */
-  .right-hud {
-    position: absolute; right: 16px; top: 72px; width: 294px;
-    z-index: 10;
-    background: linear-gradient(165deg, rgba(9, 17, 34, 0.78) 0%, rgba(5, 10, 22, 0.74) 100%);
-    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(56, 189, 248, 0.18);
-    border-radius: 16px; padding: 14px;
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255,255,255,0.06);
   }
   .conflict-stack { display: flex; flex-direction: column; gap: 9px; }
   .c-card {
-    background: linear-gradient(145deg, rgba(12, 22, 42, 0.80) 0%, rgba(5, 11, 24, 0.78) 100%);
+    background: linear-gradient(145deg, rgba(12, 22, 42, 0.78) 0%, rgba(5, 11, 24, 0.76) 100%);
     border: 1px solid rgba(148, 163, 184, 0.14);
     border-left: 3px solid var(--sev, #38BDF8);
     border-radius: 12px; padding: 9px 11px;
@@ -191,9 +139,9 @@
   .c-plat i { width: 5px; height: 5px; border-radius: 50%; display: inline-block; }
   .c-open { color: #7DD3FC; font-weight: 600; opacity: 0.92; }
 
-  /* Floating Focus Callout Banner (when a conflict is locked on globe) */
+  /* Floating Focus Callout Banner (appears smoothly when a conflict is focused) */
   .focus-banner {
-    position: absolute; bottom: 70px; left: 50%; transform: translateX(-50%);
+    position: absolute; bottom: 20px; left: 38%; transform: translateX(-50%);
     z-index: 12; display: none; align-items: center; gap: 12px;
     background: rgba(7, 15, 32, 0.90);
     backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
@@ -212,36 +160,11 @@
   .focus-cta:hover { filter: brightness(1.14); transform: translateY(-1px); }
   .focus-cta:active { transform: translateY(0); }
 
-  /* Bottom Floating Glass Dock */
-  .bottom-dock {
-    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
-    z-index: 10; display: flex; align-items: center; gap: 4px;
-    background: rgba(6, 13, 28, 0.80);
-    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(56, 189, 248, 0.22);
-    border-radius: 14px; padding: 5px;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
-  }
-  .dock-btn {
-    background: transparent; border: 1px solid transparent;
-    color: #94A3B8; font-size: 12px; font-weight: 600;
-    padding: 6px 14px; border-radius: 10px; cursor: pointer;
-    transition: all 0.16s ease;
-  }
-  .dock-btn:hover { color: #F8FAFC; background: rgba(56, 189, 248, 0.12); }
-  .dock-btn.active {
-    color: #F8FAFC; background: rgba(56, 189, 248, 0.18);
-    border-color: rgba(56, 189, 248, 0.46);
-    box-shadow: 0 0 14px rgba(56, 189, 248, 0.20);
-  }
-
-  .corner-meta {
-    position: absolute; bottom: 18px; z-index: 9;
-    font-size: 10px; letter-spacing: 0.08em; color: rgba(148, 163, 184, 0.62);
+  .hint-foot {
+    position: absolute; bottom: 16px; left: 18px; z-index: 9;
+    font-size: 10px; letter-spacing: 0.05em; color: rgba(148, 163, 184, 0.56);
     pointer-events: none;
   }
-  .corner-left { left: 18px; }
-  .corner-right { right: 18px; }
 
   /* Floating Globe Hover Tooltip */
   .globe-tip {
@@ -254,18 +177,14 @@
   }
   .globe-tip.visible { display: block; }
 
-  @media (max-width: 1120px) {
-    .status-cluster { display: none; }
-  }
-  @media (max-width: 980px) {
-    .left-hud { width: 205px; padding: 10px; }
-    .right-hud { width: 235px; padding: 10px; }
-    .corner-meta { display: none; }
+  @media (max-width: 1020px) {
+    .count-meta { display: none; }
+    .right-hud { width: 252px; padding: 11px; }
   }
   @media (max-width: 740px) {
-    .left-hud { display: none; }
-    .right-hud { width: 210px; top: 64px; }
-    .topic-bar { max-width: 65%; }
+    .right-hud { width: 215px; top: 64px; }
+    .focus-banner { left: 50%; }
+    .hint-foot { display: none; }
   }
 </style>
 </head>
@@ -277,22 +196,10 @@
     <div class="brand-pill">
       <img id="brandLogo" class="brand-logo" alt="Bot Detector" />
       <span class="brand-name">BOT DETECTOR</span>
-      <span class="live-chip mono" id="liveCountChip"><span class="pulse-dot"></span>LIVE</span>
+      <span class="risk-chip mono" id="riskChip" title="Lage-Index (0–100): Heuristik aus Verdachtsrate, Hochrisiko-Anteil (Score >= 70) und aktiven Kampagnen."><span class="pulse-dot" id="riskDot"></span>LAGE</span>
+      <span class="count-meta mono" id="liveCountChip"></span>
     </div>
     <div class="topic-bar" id="topicBar"></div>
-    <div class="status-cluster">
-      <div class="hud-mini-pill mono" id="utcClock">--:--:-- UTC</div>
-      <div class="hud-mini-pill mono"><span class="pulse-dot" style="--dot:#10B981;"></span>NETZWERK: OK</div>
-    </div>
-  </div>
-
-  <div class="left-hud">
-    <div class="gauge-wrap" id="gaugeWrap" title="Lage-Index (0–100): Heuristik aus Verdachtsrate, Hochrisiko-Anteil (Score >= 70) und aktiven Kampagnen."></div>
-    <div class="hud-kicker">
-      <span>Aktive Narrative</span>
-      <span class="mono" style="color:#94A3B8; font-size:9px;" title="Durchschnittlicher Heuristik-Bot-Score (0–100) der beteiligten Accounts">Ø SCORE (0–100)</span>
-    </div>
-    <div class="narr-list" id="narrList"></div>
   </div>
 
   <div class="right-hud">
@@ -309,9 +216,7 @@
     <button class="focus-cta" id="focusDossierBtn" type="button">Themen-Dossier öffnen →</button>
   </div>
 
-  <div class="bottom-dock" id="bottomDock"></div>
-  <div class="corner-meta corner-left mono">BOTDETEC 3D COMMAND · DRAG ZUM DREHEN</div>
-  <div class="corner-meta corner-right mono" id="cornerRight"></div>
+  <div class="hint-foot mono">Ziehen zum Drehen · Hotspot oder Karte klicken für Dossier</div>
   <div class="globe-tip" id="globeTip"></div>
 </div>
 <!-- STANDALONE_INJECT -->
@@ -325,7 +230,7 @@
   }
 
   function setFrameHeight(h) {
-    postToStreamlit("streamlit:setFrameHeight", { height: Number(h) || 640 });
+    postToStreamlit("streamlit:setFrameHeight", { height: Number(h) || 580 });
   }
 
   let seqCounter = 0;
@@ -342,14 +247,9 @@
       if (action === "topic") {
         url.searchParams.set("topic", value);
         url.searchParams.set("view", "Lagebild");
-      } else if (action === "view") {
-        url.searchParams.set("view", value);
-        url.searchParams.delete("topic");
       }
       topLoc.assign(url.toString());
-    } catch (err) {
-      // Standalone preview without parent Streamlit host
-    }
+    } catch (err) {}
   }
 
   function fmtNum(n) {
@@ -364,7 +264,7 @@
   }
   function buildMiniSpark(vals, color, idx) {
     const pts = (vals && vals.length >= 2) ? vals : [0, 1, 0, 2, 1, 3];
-    const w = 248, h = 28, px = 3, py = 4;
+    const w = 264, h = 28, px = 3, py = 4;
     const maxV = Math.max(...pts, 1);
     const coords = pts.map((v, i) => [
       (px + (i / (pts.length - 1)) * (w - px * 2)).toFixed(1),
@@ -395,10 +295,10 @@
   let engineStarted = false;
 
   let selectedTopic = "";
-  let rotLon = -34.0 * Math.PI / 180.0;
-  let rotLat = 28.0 * Math.PI / 180.0;
+  let rotLon = -30.0 * Math.PI / 180.0;
+  let rotLat = 26.0 * Math.PI / 180.0;
   let targetLon = null, targetLat = null;
-  let velLon = 0.0018, dragging = false, lastX = 0, lastY = 0, dragDist = 0;
+  let velLon = 0.0016, dragging = false, lastX = 0, lastY = 0, dragDist = 0;
   let hoveredConflict = null;
 
   const canvas = document.getElementById("globeCanvas");
@@ -406,14 +306,12 @@
   const tipEl = document.getElementById("globeTip");
   const topicBar = document.getElementById("topicBar");
   const stackEl = document.getElementById("conflictStack");
-  const narrEl = document.getElementById("narrList");
-  const dockEl = document.getElementById("bottomDock");
-  let W = 0, H = 0, CX = 0, CY = 0, R = 220;
+  let W = 0, H = 0, CX = 0, CY = 0, R = 235;
 
-  const stars = Array.from({ length: 130 }, () => ({
+  const stars = Array.from({ length: 110 }, () => ({
     x: Math.random(), y: Math.random(),
-    r: Math.random() * 1.2 + 0.3,
-    a: Math.random() * 0.45 + 0.12,
+    r: Math.random() * 1.15 + 0.3,
+    a: Math.random() * 0.40 + 0.10,
     tw: Math.random() * Math.PI * 2
   }));
 
@@ -461,89 +359,37 @@
         `${match.topic} · ${match.botRate.toFixed(1)}% auffällig · ${match.suspicious}/${match.accounts} Acc`;
       banner.classList.add("visible");
     } else {
-      targetLon = null; targetLat = null; velLon = 0.0018;
+      targetLon = null; targetLat = null; velLon = 0.0016;
       banner.classList.remove("visible");
     }
-  }
-
-  function renderGauge() {
-    const val = Math.max(0, Math.min(100, Number(DATA.threatIndex) || 0));
-    const col = DATA.riskColor || "#F59E0B";
-    const r = 57, c = 2 * Math.PI * r, dash = (c * val / 100).toFixed(1);
-    let ticks = "";
-    for (let i = 0; i < 36; i++) {
-      const ang = i * 10, major = i % 3 === 0;
-      ticks += `<line x1="76" y1="${major ? 4 : 7}" x2="76" y2="11" stroke="rgba(148,163,184,${major ? 0.36 : 0.16})" stroke-width="${major ? 1.4 : 0.9}" transform="rotate(${ang} 76 76)"/>`;
-    }
-    document.getElementById("gaugeWrap").innerHTML = `
-      <svg width="152" height="152" viewBox="0 0 152 152">
-        <defs>
-          <linearGradient id="tgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="${col}"/>
-            <stop offset="100%" stop-color="#38BDF8"/>
-          </linearGradient>
-        </defs>
-        ${ticks}
-        <circle cx="76" cy="76" r="${r}" fill="rgba(4,10,24,0.68)" stroke="rgba(148,163,184,0.14)" stroke-width="7.5"/>
-        <circle cx="76" cy="76" r="${r}" fill="none" stroke="url(#tgGrad)" stroke-width="7.5"
-                stroke-linecap="round" stroke-dasharray="${dash} ${c.toFixed(1)}"
-                transform="rotate(-90 76 76)" style="filter:drop-shadow(0 0 8px ${col});"/>
-        <text x="76" y="56" text-anchor="middle" fill="${col}" font-family="JetBrains Mono,monospace" font-size="8.4" font-weight="700" letter-spacing="0.7">LAGE: ${esc(DATA.riskLevel)}</text>
-        <text x="76" y="88" text-anchor="middle" fill="#F8FAFC" font-family="JetBrains Mono,monospace" font-size="30" font-weight="800">${val}<tspan font-size="11" fill="#94A3B8" font-weight="500">/100</tspan></text>
-        <text x="76" y="108" text-anchor="middle" fill="#94A3B8" font-family="JetBrains Mono,monospace" font-size="9">${fmtNum(DATA.scopedSuspicious)} AUFFÄLLIG</text>
-      </svg>`;
   }
 
   function applyData(args) {
     if (!args || !args.payload) return;
     DATA = args.payload;
     decodeEarth(args.earthDotsB64, args.cityHubs);
-    if (args.height) {
-      document.documentElement.style.height = `${Number(args.height)}px`;
-      document.body.style.height = `${Number(args.height)}px`;
-      setFrameHeight(args.height);
-    }
+    const frameH = Number(args.height) || 580;
+    document.documentElement.style.height = `${frameH}px`;
+    document.body.style.height = `${frameH}px`;
+    setFrameHeight(frameH);
 
     selectedTopic = DATA.activeTopic || DATA.allTopicsLabel;
     const logoEl = document.getElementById("brandLogo");
     if (DATA.logoUri) { logoEl.src = DATA.logoUri; logoEl.style.display = ""; }
     else { logoEl.style.display = "none"; }
 
-    document.getElementById("liveCountChip").innerHTML =
-      `<span class="pulse-dot"></span>${fmtNum(DATA.totalAccounts)} ACC · ${fmtNum(DATA.totalPosts)} POSTS · LIVE`;
-    document.getElementById("cornerRight").textContent =
-      `KAMPAGNEN: ${DATA.campaignsCount} · KONFIDENZ: ${String(DATA.confidence).toUpperCase()}`;
+    const col = DATA.riskColor || "#38BDF8";
+    const riskChip = document.getElementById("riskChip");
+    riskChip.style.setProperty("--rc", col);
+    riskChip.innerHTML = `<span class="pulse-dot" style="--dot:${col};"></span>LAGE: ${esc(DATA.riskLevel)} · ${Number(DATA.threatIndex) || 0}/100`;
+    document.getElementById("liveCountChip").textContent =
+      `${fmtNum(DATA.totalAccounts)} Acc · ${fmtNum(DATA.totalPosts)} Posts`;
 
-    renderGauge();
-
-    // Active Narratives list
-    if (DATA.narratives && DATA.narratives.length) {
-      narrEl.innerHTML = DATA.narratives.map(n => `
-        <div class="narr-item" data-topic="${esc(n.topic)}" title="${esc(n.summary || n.label)}">
-          <div class="narr-top">
-            <div class="narr-lbl">
-              <span class="narr-dot" style="background:${n.color}; box-shadow:0 0 8px ${n.color};"></span>
-              <span title="${esc(n.label)}">${esc(n.label)}</span>
-            </div>
-            <span class="mono" style="font-size:10px; color:${n.color}; font-weight:700; flex-shrink:0;" title="Durchschnittlicher Bot-Score (0–100) der beteiligten Accounts">Ø ${n.avgScore}</span>
-          </div>
-          ${n.summary ? `<div class="narr-desc">${esc(n.summary)}</div>` : ""}
-          <div class="narr-sub mono">
-            <span>${esc(n.topic)}</span>
-            <span>${n.accounts} Acc · ${esc(n.platform)}</span>
-          </div>
-        </div>`).join("");
-    } else {
-      narrEl.innerHTML = `<div style="font-size:11px; color:#64748B;">Keine koordinierten Narrative im aktiven Filter.</div>`;
-    }
-
-    // Top Topic Pills (compact short labels so every topic fits cleanly without clipping)
     const pills = DATA.topicPillItems || (DATA.topicPills || []).map(t => ({ topic: t, short: t }));
     topicBar.innerHTML = pills.map(p =>
       `<button type="button" class="topic-pill ${p.topic === selectedTopic ? 'active' : ''}" data-topic="${esc(p.topic)}" title="${esc(p.topic)}">${esc(p.short)}</button>`
     ).join("");
 
-    // Right Conflict Deck
     stackEl.innerHTML = (DATA.conflicts || []).slice(0, 4).map((c, idx) => `
       <div class="c-card ${c.topic === selectedTopic ? 'active' : ''}" style="--sev:${c.color};" data-topic="${esc(c.topic)}">
         <div class="c-head">
@@ -561,11 +407,6 @@
         </div>
       </div>`).join("");
 
-    // Bottom Dock Navigation
-    dockEl.innerHTML = (DATA.navViews || []).map(v =>
-      `<button type="button" class="dock-btn ${v.active ? 'active' : ''}" data-view="${esc(v.view)}">${esc(v.label)}</button>`
-    ).join("");
-
     conflictNodes = (DATA.conflicts || []).map(c => ({
       ...c, vec: latLonToVec(c.lat, c.lon), sx: 0, sy: 0, z: -1
     }));
@@ -580,7 +421,6 @@
     }
   }
 
-  // Event delegation (bound once, safe across re-renders)
   document.getElementById("focusDossierBtn").addEventListener("click", () => {
     if (DATA && selectedTopic && selectedTopic !== DATA.allTopicsLabel) {
       emitStreamlitAction("topic", selectedTopic);
@@ -611,26 +451,6 @@
     const t = card.getAttribute("data-topic");
     if (t) emitStreamlitAction("topic", t);
   });
-  narrEl.addEventListener("click", e => {
-    const item = e.target.closest(".narr-item");
-    if (!item) return;
-    const t = item.getAttribute("data-topic");
-    if (t) flyToConflict(t);
-  });
-  dockEl.addEventListener("click", e => {
-    const btn = e.target.closest(".dock-btn");
-    if (!btn) return;
-    emitStreamlitAction("view", btn.getAttribute("data-view"));
-  });
-
-  // UTC Clock
-  function tickClock() {
-    const d = new Date(), pad = n => String(n).padStart(2, "0");
-    document.getElementById("utcClock").textContent =
-      `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
-  }
-  tickClock();
-  setInterval(tickClock, 1000);
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -639,10 +459,10 @@
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    CX = W * 0.485;
-    CY = H * 0.505;
-    R = Math.min(W * 0.275, H * 0.355);
-    if (W < 980) R = Math.min(W * 0.32, H * 0.34);
+    CX = W < 740 ? W * 0.42 : W * 0.37;
+    CY = H * 0.53;
+    R = Math.min(W * 0.285, H * 0.405);
+    if (W < 980) R = Math.min(W * 0.30, H * 0.36);
   }
   window.addEventListener("resize", resize);
 
@@ -727,7 +547,7 @@
         rotLat += (targetLat - rotLat) * 0.075;
       } else {
         rotLon += velLon;
-        velLon += (0.0016 - velLon) * 0.03;
+        velLon += (0.0014 - velLon) * 0.03;
       }
     }
 
@@ -753,7 +573,7 @@
 
     ctx.save();
     ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.clip();
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.075)";
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.07)";
     ctx.lineWidth = 0.8;
     for (let lat = -60; lat <= 60; lat += 30) {
       ctx.beginPath();
@@ -779,18 +599,18 @@
     for (const d of earthDots) {
       const p = project(d.x, d.y, d.z);
       if (p.z < -0.15) {
-        ctx.fillStyle = "rgba(56, 189, 248, 0.055)";
+        ctx.fillStyle = "rgba(56, 189, 248, 0.05)";
         ctx.fillRect(p.sx, p.sy, 1.3, 1.3);
         continue;
       }
       if (p.z >= 0) {
         const depth = 0.35 + 0.65 * p.z;
         if (d.coast) {
-          ctx.fillStyle = `rgba(147, 229, 255, ${(0.85 * depth).toFixed(2)})`;
-          ctx.beginPath(); ctx.arc(p.sx, p.sy, 1.55, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = `rgba(147, 229, 255, ${(0.86 * depth).toFixed(2)})`;
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, 1.65, 0, Math.PI * 2); ctx.fill();
         } else {
           ctx.fillStyle = `rgba(74, 144, 206, ${(0.58 * depth).toFixed(2)})`;
-          ctx.beginPath(); ctx.arc(p.sx, p.sy, 1.25, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, 1.3, 0, Math.PI * 2); ctx.fill();
         }
       }
     }
@@ -873,12 +693,12 @@
         const ldy = Number(c.labelDy) || 0;
         const lx = p.sx + ldx;
         const ly = ldy !== 0 ? (p.sy + ldy) : (p.sy - baseR - 7);
-        ctx.font = "600 10.5px 'JetBrains Mono', monospace";
+        ctx.font = "600 11px 'JetBrains Mono', monospace";
         ctx.textAlign = ldx < -8 ? "right" : (ldx > 8 ? "left" : "center");
         ctx.lineWidth = 3;
         ctx.strokeStyle = "rgba(3, 7, 17, 0.85)";
         ctx.strokeText(c.shortLabel, lx, ly);
-        ctx.fillStyle = isSel ? "#FFFFFF" : "rgba(241, 245, 249, 0.92)";
+        ctx.fillStyle = isSel ? "#FFFFFF" : "rgba(241, 245, 249, 0.94)";
         ctx.fillText(c.shortLabel, lx, ly);
       }
     }
@@ -886,7 +706,6 @@
     requestAnimationFrame(drawFrame);
   }
 
-  // Boot either via Streamlit Custom Component postMessage or standalone HTML payload
   if (window.__STANDALONE_ARGS__) {
     applyData(window.__STANDALONE_ARGS__);
   } else {
@@ -896,7 +715,7 @@
       }
     });
     postToStreamlit("streamlit:componentReady", { apiVersion: 1 });
-    setFrameHeight(640);
+    setFrameHeight(580);
   }
 })();
 </script>

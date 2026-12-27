@@ -307,10 +307,9 @@ def _handle_globe_component_event(
 def _render_3d_globe_command_hero(
     data: DashboardData,
     filters: FilterState,
-    scoped: ScopedData,
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render the 1-line orientation strip, bidirectional 60fps 3D Globe stage, and full-width sync bar."""
+    """Render the slim 1-row orientation strip and unobstructed 60fps 3D Globe command stage."""
     render_html(build_orientation_strip_html())
     payload = build_globe_stage_payload(
         briefing=briefing,
@@ -321,24 +320,8 @@ def _render_3d_globe_command_hero(
         active_view=VIEW_OVERVIEW,
         logo_uri=get_logo_data_uri(),
     )
-    globe_event = render_globe_command_component(payload, height=640, key="ov_globe_command")
+    globe_event = render_globe_command_component(payload, height=580, key="ov_globe_command")
     _handle_globe_component_event(globe_event, data.available_conflict_topics)
-
-    # Full-width Streamlit-native sync strip (wrapping cleanly) + right-aligned Briefing export
-    _render_topic_command_strip(data, filters)
-    _, btn_col = st.columns([5.0, 1.0])
-    with btn_col:
-        md_bytes = build_briefing_markdown_cached(
-            data.snapshot_version, scoped.scope_key, tuple(scoped.active_pills), briefing
-        )
-        st.download_button(
-            label="Briefing (.md)",
-            data=md_bytes,
-            file_name=f"botdetec_lagebriefing_{scoped.timestamp_tag}.md",
-            mime="text/markdown",
-            width="stretch",
-            key="ov_download_briefing_md",
-        )
 
 
 def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
@@ -688,32 +671,45 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         _render_topic_command_strip(data, filters)
         _render_conflict_theater_dossier(data, filters, scoped, briefing)
     else:
-        _render_3d_globe_command_hero(data, filters, scoped, briefing)
+        _render_3d_globe_command_hero(data, filters, briefing)
         _render_executive_kpis(scoped, briefing)
 
-    render_section_header(
-        "Detail-Analyse (optional zum Vertiefen)",
-        subtitle="Wähle einen Bereich für Tagesverlauf, Herkunft & Zeitzonen, Motive oder auffällige Einzel-Accounts",
-        badge="5 Tabs",
-    )
-    tab_conflicts, tab_origin, tab_goals, tab_risk, tab_action = st.tabs(
-        [
-            "Konflikte & Verlauf",
-            "Herkunft & Zeitzonen",
-            "Ziele & Motive",
-            "Risiko & Kohorten",
-            "Top-Auffälligkeiten",
-        ]
-    )
-    with tab_conflicts:
-        _render_conflicts_and_trends_tab(data, scoped, briefing, is_dossier_mode=is_dossier_mode)
-    with tab_origin:
-        _render_world_map_tab(data, filters, scoped, briefing)
-    with tab_goals:
-        render_goals_detail_panel(data.snapshot_version, scoped.scope_key, briefing)
-    with tab_risk:
-        _render_risk_and_cohorts_tab(data, scoped, briefing)
-    with tab_action:
-        _render_top_suspects_tab(data, scoped)
+    with st.expander(
+        "Detail-Analyse & Export öffnen (5 Tabs: Verlauf, Narrative, Herkunft, Motive, Accounts)",
+        expanded=False,
+    ):
+        if not is_dossier_mode:
+            _, dl_col = st.columns([4.8, 1.2])
+            with dl_col:
+                md_bytes = build_briefing_markdown_cached(
+                    data.snapshot_version, scoped.scope_key, tuple(scoped.active_pills), briefing
+                )
+                st.download_button(
+                    label="Briefing (.md)",
+                    data=md_bytes,
+                    file_name=f"botdetec_lagebriefing_{scoped.timestamp_tag}.md",
+                    mime="text/markdown",
+                    width="stretch",
+                    key="ov_download_briefing_md",
+                )
+        tab_conflicts, tab_origin, tab_goals, tab_risk, tab_action = st.tabs(
+            [
+                "Konflikte & Verlauf",
+                "Herkunft & Zeitzonen",
+                "Ziele & Motive",
+                "Risiko & Kohorten",
+                "Top-Auffälligkeiten",
+            ]
+        )
+        with tab_conflicts:
+            _render_conflicts_and_trends_tab(data, scoped, briefing, is_dossier_mode=is_dossier_mode)
+        with tab_origin:
+            _render_world_map_tab(data, filters, scoped, briefing)
+        with tab_goals:
+            render_goals_detail_panel(data.snapshot_version, scoped.scope_key, briefing)
+        with tab_risk:
+            _render_risk_and_cohorts_tab(data, scoped, briefing)
+        with tab_action:
+            _render_top_suspects_tab(data, scoped)
 
     render_footer_disclaimer(METHODOLOGY_DISCLAIMER)
