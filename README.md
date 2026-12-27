@@ -5,7 +5,7 @@
 <h1 align="center">Bot Detector — DETECT • ANALYZE • OSINT (<code>botdetec</code>)</h1>
 
 <p align="center">
-  Modulare OSINT- &amp; Threat-Intelligence-Plattform zur Erkennung koordinierter Bots, Spam-Netzwerke und Kampagnen auf <strong>YouTube</strong>, <strong>X (Twitter)</strong> und <strong>Reddit</strong> — mit lokaler KI/NLP-Analyse, interaktiver Weltkarte, plattformübergreifendem Benchmarking und <strong>Neon PostgreSQL</strong>.
+  Modulare OSINT- &amp; Threat-Intelligence-Plattform zur Erkennung koordinierter Bots, Spam-Netzwerke und Kampagnen auf <strong>YouTube</strong>, <strong>X (Twitter)</strong> und <strong>Reddit</strong> — mit lokaler KI/NLP-Analyse, interaktiver Weltkarte, plattformübergreifendem Benchmarking und <strong>PostgreSQL</strong> (z. B. Aiven / Neon).
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@ Die öffentliche Instanz läuft unter **[https://botdetec.streamlit.app/](https:
 
 Die Datenerfassung für die öffentliche Instanz läuft automatisiert über [`.github/workflows/watchlist_scan.yml`](.github/workflows/watchlist_scan.yml):
 
-- **Taktung:** Der Workflow startet **alle 3 Stunden** (`cron: "15 */3 * * *"`), scannt aber über `--due-only` **nur fällige Ziele**, deren individuelles Intervall (`config.interval_hours`) seit `last_scanned_at` abgelaufen ist.
+- **Taktung:** Der Workflow startet **alle 3 Stunden** (`cron: "15 */3 * * *"`), scannt aber über `--due-only` **nur fällige Ziele**, deren individuelles Intervall (`config.interval_hours`) seit `last_scanned_at` abgelaufen ist. Die globale Rekalibrierung (`recalibrate`, Diff-Upsert) läuft geplant **1× täglich** im nächtlichen UTC-Fenster (`00:00–02:59 UTC`), während alte Beiträge automatisch über `purge --days 30` anhand von `created_at` bereinigt werden.
 - **Prioritätsstufen (Tiers):**
 
 | Stufe | Intervall | Umfang pro Scan | Zweck |
@@ -46,21 +46,21 @@ Die Datenerfassung für die öffentliche Instanz läuft automatisiert über [`.g
 | **P2** | alle **24 Std.** | neueste 3 Videos/Threads, bis zu 100 Kommentare | Ergänzende internationale & deutschsprachige Quellen |
 | **P3** | alle **7 Tage** (168 Std.) | neueste 5 Videos/Threads, bis zu 100 Kommentare | Hintergrund-Kanäle, regionale Subs & Langzeitbeobachtung |
 
-- **Inkrementell & duplikatfrei:** Jeder Lauf liest die aktuellsten Videos/Threads erneut ein. Da alle Beiträge in Neon atomar über ihre `post_id` upserted werden (`ON CONFLICT DO UPDATE`), werden nur wirklich neue Kommentare hinzugefügt und bestehende Accounts fortlaufend aktualisiert.
+- **Inkrementell & duplikatfrei:** Jeder Lauf liest die aktuellsten Videos/Threads erneut ein. Da alle Beiträge in PostgreSQL atomar über ihre `post_id` upserted werden (`ON CONFLICT DO UPDATE`), werden nur wirklich neue Kommentare hinzugefügt und bestehende Accounts fortlaufend aktualisiert. Aktivitätsverlauf und Labels werden pro Scan-Lauf nur einmalig vorgeladen, um Datenbank-Traffic gering zu halten.
 - **X (Twitter) bewusst nur manuell:** Der geplante GitHub-Actions-Lauf überspringt X explizit (`--exclude-platform x`). X-Hashtags bleiben zwar in der Watchlist, werden aber lokal und manuell (z. B. über einen separaten Account per `python3 main.py scan-watchlist --platform x`) gescannt.
 - **Konflikt-Watchlist (`scripts/seed_watchlist.py`):** Die vordefinierte Watchlist umfasst aktuell **43 Ziele** mit Schwerpunkt auf aktuellen geopolitischen Konflikten (**Iran, Israel/Gaza, Ukraine, Taiwan**):
   - **20 YouTube-Kanäle** (deutschsprachig u. a. `@tagesschau`, `@WELTNachrichtensender`, `@BILD`, `@ntv_de`, `@ZDFheute`, `@phoenix`, `@DerSpiegel`, `@TiloJung`, `@NiusLive`, `@ServusTV`, `@milgeschichte`, `@ben_ungeskriptet`; international u. a. `@AlJazeeraEnglish`, `@DWNews`, `@BBCNews`, `@i24NEWS_EN`, `@PressTV`, `@KyivIndependent`, `@CGTNEurope`, `@TaiwanPlusNews`)
   - **13 Subreddits** (`r/worldnews`, `r/UkraineWarVideoReport`, `r/ukraine`, `r/IsraelPalestine`, `r/CombatFootage`, `r/geopolitics`, `r/iran`, `r/Palestine`, `r/Israel`, `r/taiwan`, `r/China`, `r/europe`, `r/de`)
   - **10 X-Hashtags** (manuell: `#Iran`, `#Gaza`, `#Ukraine`, `#Israel`, `#Taiwan`, `#WW3`, `#IStandWithIsrael`, `#FreePalestine`, `#StandWithUkraine`, `#Novorossiya`)
-- **Manueller Trigger:** Über GitHub → *Actions → Watchlist Scan → Run workflow* lässt sich die Watchlist jederzeit neu einspielen (`seed: insert` / `update`) oder ein vollständiger Sofort-Scan (`all_targets: true`) auslösen.
+- **Manueller Trigger:** Über GitHub → *Actions → Watchlist Scan → Run workflow* lässt sich die Watchlist jederzeit neu einspielen (`seed: insert` / `update`), ein Sofort-Scan aller Ziele (`force_all: true`) oder eine globale Rekalibrierung (`force_recalibrate: true` / `recalibrate_with_nlp: true`) auslösen.
 
 ---
 
 ## Selbst hosten & eigene Ziele scannen
 
-`botdetec` ist vollständig Open Source und lässt sich in wenigen Minuten **lokal** oder als **eigene Cloud-Instanz** (z. B. Streamlit Community Cloud + kostenloser Neon-Free-Plan + eigene GitHub Actions) betreiben, um **beliebige eigene YouTube-Kanäle, Videos, Subreddits, Reddit-Threads und X-Hashtags** zu überwachen:
+`botdetec` ist vollständig Open Source und lässt sich in wenigen Minuten **lokal** oder als **eigene Cloud-Instanz** (z. B. Streamlit Community Cloud + kostenloser **Aiven PostgreSQL Free Tier** + eigene GitHub Actions) betreiben, um **beliebige eigene YouTube-Kanäle, Videos, Subreddits, Reddit-Threads und X-Hashtags** zu überwachen:
 
-1. **Lokal (voller Zugriff):** Nach dem Klonen und Eintragen von `DATABASE_URL` (eigene Neon-DB) sowie `YOUTUBE_API_KEY` in `.env` startet `streamlit run app.py` ohne Sperre. Im Arbeitsbereich *Scans & Watchlist* kannst du sofort eigene Ziele scannen, eine eigene Watchlist pflegen und Accounts labeln.
+1. **Lokal (voller Zugriff):** Nach dem Klonen und Eintragen von `DATABASE_URL` (z. B. Aiven Free Tier, Neon oder lokales PostgreSQL) sowie `YOUTUBE_API_KEY` in `.env` startet `streamlit run app.py` ohne Sperre. Im Arbeitsbereich *Scans & Watchlist* kannst du sofort eigene Ziele scannen, eine eigene Watchlist pflegen und Accounts labeln.
 2. **Eigenes öffentliches Deployment (Streamlit Cloud + GitHub Actions):**
    - Forke das Repository, verbinde es mit [share.streamlit.io](https://share.streamlit.io) und hinterlege `DATABASE_URL` sowie `YOUTUBE_API_KEY` in den Streamlit-Secrets und GitHub-Repository-Secrets.
    - Über `READ_ONLY` und `ADMIN_PASSWORD` (siehe [Konfiguration](#konfiguration-env--zugriffssteuerung)) steuerst du, ob Besucher nur lesen dürfen und du selbst dich über die Sidebar per Passwort für Live-Scans und Watchlist-Änderungen entsperren kannst.
@@ -75,15 +75,15 @@ Die Datenerfassung für die öffentliche Instanz läuft automatisiert über [`.g
   - **Reddit via Arctic Shift (Live-API, kostenlos ohne Key) + optional PRAW OAuth2:** Scannt Subreddits (`r/<Subreddit>`) oder einzelne Threads (`<POST_ID>` / Thread-URL) inkl. Kommentar-Antwortbäumen, historischem Karma, Account-Alter, Default-Avatar-Status, Sleeper-Account-Erkennung und Auto-Handle-Prüfung.
   - **X API v2 (Tweepy), Playwright-Session-Collector + Sample-Fallback:** Ruft aktuelle Hashtag-Tweets inkl. Profil-Metadaten und Standort (`location`) ab. Ohne `X_BEARER_TOKEN` und ohne lokale Playwright-Session greift automatisch ein realistischer Demo-Fallback im identischen Schema (inkl. normaler Nutzer, Ironie/Gegenrede als False-Positive-Test und koordinierter Spam-Bots).
 - **Lokale NLP-, Verhaltens-, ML- & Netzwerkanalyse (keine Vektoren in der DB):**
-  - Lokale Satz-Embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) für **Hashtag-Hijacking-Erkennung**, enges **DBSCAN-Spintax-Clustering** (`eps = 0,22`) und plattformweites **semantisches Narrativ-Clustering** (`eps = 0,38`, `>= 3` Accounts) gegen LLM-umformulierte Bots (Embeddings bleiben im RAM und werden nie in Neon gespeichert).
-  - Verhaltens-, Entropie- & Profilsignale: Account-Alter, numerische & auto-generierte Handles, Follower/Following-Ratio, Reddit-Karma-/Sleeper-Anomalien, Default-Avatar, Phishing-/Krypto-URLs, Unicode-Homoglyphen (ohne Emoji-Fehlalarme), zeitliche Sync-Bursts (`<= 60s`), YouTube- & Reddit-Scam-Antwortketten, **zeitliche Entropie / 24h-Schlafpausen-Analyse** (`inter_arrival_cv`, `hourly_entropy`, zirkuläre Schlafpause) sowie **zielübergreifende Ko-Aktivität** über historische Neon-Scans hinweg.
+  - Lokale Satz-Embeddings (`paraphrase-multilingual-MiniLM-L12-v2`) für **Hashtag-Hijacking-Erkennung**, enges **DBSCAN-Spintax-Clustering** (`eps = 0,22`) und plattformweites **semantisches Narrativ-Clustering** (`eps = 0,38`, `>= 3` Accounts) gegen LLM-umformulierte Bots (Embeddings bleiben im RAM und werden nie in der Datenbank gespeichert).
+  - Verhaltens-, Entropie- & Profilsignale: Account-Alter, numerische & auto-generierte Handles, Follower/Following-Ratio, Reddit-Karma-/Sleeper-Anomalien, Default-Avatar, Phishing-/Krypto-URLs, Unicode-Homoglyphen (ohne Emoji-Fehlalarme), zeitliche Sync-Bursts (`<= 60s`), YouTube- & Reddit-Scam-Antwortketten, **zeitliche Entropie / 24h-Schlafpausen-Analyse** (`inter_arrival_cv`, `hourly_entropy`, zirkuläre Schlafpause) sowie **zielübergreifende Ko-Aktivität** über historische Datenbank-Scans hinweg.
   - **Unsupervised ML & Human-in-the-Loop Active Learning:** Plattform-gruppierter `IsolationForest` erkennt statistische Verhaltens-Ausreißer ohne Trainingsdaten; über **Bot/Mensch-Feedback** im Account-Dossier (`account_labels`) lernt eine balancierte, erklärbare L2-`LogisticRegression` (ab `6` Bot- & `6` Mensch-Labels) und kalibriert den Score transparent mit White-Box-Faktoren.
   - **NetworkX-Kampagnenerkennung** auf Ziel-Ebene **und zielübergreifend** (`cross_target:<plattform>`) inkl. automatischer Bestimmung von **Patient Zero** (frühester Account im Netzwerk).
 - **Interaktives Threat-Intelligence-Dashboard (Streamlit + Plotly):**
   - **Weltkarte der Herkunftsländer** (YouTube-Kanal-Länder & X-Profil-Standorte; Reddit stellt kein öffentliches Länderfeld bereit) mit Regionen-Fokus, Risikometriken und CSV-Export.
   - **Benchmark & Direktvergleich** auf drei Ebenen: *Kanäle, Subreddits & Hashtags*, *Videos & Reddit-Posts* sowie *Plattformen* (`YouTube`, `X`, `Reddit`).
   - **Explainable-AI-Dossier** pro Account (aufgeschlüsselte Signalgewichte, ML-/Entropie-/Ko-Aktivitäts-Telemetrie, 1-Klick-Analyst-Bewertung für Active Learning, plattformspezifische KPIs inkl. Reddit-Karma, 24h-Aktivitätsprofil, zugehörige Posts & Direktlinks) und **Evidence Cards** für verdächtige Kommentare.
-  - **Persistente Watchlist**, **1-Klick-ML-Rekalibrierung** des Neon-Bestands und geschützte **Datenbank-Reset-Werkzeuge** in Neon PostgreSQL.
+  - **Persistente Watchlist**, **1-Klick-ML-Rekalibrierung** des Datenbank-Bestands und geschützte **Datenbank-Reset-Werkzeuge** in PostgreSQL.
 
 ---
 
@@ -125,13 +125,13 @@ botdetec/
 │   ├── normalizer.py                 # Einheitliche Normalisierung & Metadaten-Backfill (YouTube, X, Reddit)
 │   └── runner.py                     # Analyse- & globale Rekalibrierungs-Pipeline inkl. Rich-Auswertung
 ├── database/
-│   ├── schema.sql                    # Neon-PostgreSQL-Schema (accounts, posts, campaigns, watchlist, account_labels)
-│   ├── db_client.py                  # Pooled Neon-Client-Fassade, Retry-Logik & Batch-Upserts
+│   ├── schema.sql                    # PostgreSQL-Schema (accounts, posts, campaigns, watchlist, account_labels)
+│   ├── db_client.py                  # Pooled PostgreSQL-Client-Fassade, Retry-Logik & Batch-Upserts
 │   ├── watchlist_mixin.py            # Watchlist-CRUD, Kanonisierung & Deduplizierung
-│   └── maintenance_mixin.py          # 30-Tage-TTL-Purge, Reset, Analyst-Labels & Tabellen-Zähler
+│   └── maintenance_mixin.py          # 30-Tage-TTL-Purge (created_at), Reset, Analyst-Labels & Tabellen-Zähler
 ├── ui/
 │   ├── access.py                     # Read-Only-Modus, Public Privacy Mode & Admin-Unlock
-│   ├── cache.py                      # Gemeinsamer Neon-Pool, Zero-Copy-Snapshot- & Chart-Caching
+│   ├── cache.py                      # Gemeinsamer PostgreSQL-Pool, Zero-Copy-Snapshot- & Chart-Caching
 │   ├── theme.py                      # OSINT Dark-Slate Design-System, Plotly-Theme & HTML-Cards
 │   ├── styles.css                    # Ausgelagertes Dashboard-Stylesheet
 │   ├── geo.py                        # Länder-Aggregation & interaktive Plotly-Weltkarte
@@ -150,17 +150,19 @@ botdetec/
 │       ├── sources.py                # Workspace: Quellen, Live-Scans, Watchlist, ML & Datenpflege
 │       └── help.py                   # Workspace: Hilfe, Methodik & Erstbesuchs-Hinweise
 ├── .github/workflows/
-│   └── watchlist_scan.yml            # Gestaffelter 3h-Watchlist-Scan inkl. Purge & Global-Recalibrate
+│   └── watchlist_scan.yml            # Gestaffelter 3h-Watchlist-Scan inkl. 30d-Purge & 1x-täglichem Recalibrate
 ├── scripts/
 │   ├── seed_watchlist.py             # Idempotenter Seed für die gestaffelte Konflikt-Watchlist
+│   ├── migrate_db.py                 # Idempotente PostgreSQL-Migration (z. B. Neon -> Aiven, ON CONFLICT DO NOTHING)
 │   ├── inspect_data.py               # UTF-8-sichere Rich-Inspektion für youtube_*, x_* & reddit_*.json
-│   └── test_db.py                    # End-to-End-Verifikation des Neon-Schemas
+│   └── test_db.py                    # End-to-End-Verifikation des PostgreSQL-Schemas
 ├── tests/
 │   ├── test_behavior_features.py     # Unit-Tests für Verhaltens-, Entropie- & Burst-Features
 │   ├── test_collectors_and_geo.py    # Unit-Tests für Collectoren, Paginierung, DB-Helfer & Geo-Codes
 │   ├── test_comparison.py            # Unit-Tests für plattformübergreifende Vergleichsebenen
 │   ├── test_dashboard_performance.py # Unit- & Streamlit-AppTest-Suite für Caching, Pooling & UI-Performance
 │   ├── test_data_quality_v05.py      # Unit-Tests für Metadaten-Backfill, Copy-Paste, Upload-Swarm & Trends
+│   ├── test_db_migration_and_efficiency.py # Unit-Tests für DB-Migration, TTL-Purge, Diff-Upserts & Quota-Fehler
 │   ├── test_intelligence.py          # Unit-Tests für OSINT-Datensatz-Analyse, Lift, UTC-Korridor & Motive
 │   ├── test_main_and_app_helpers.py  # Unit-Tests für CLI-, Normalizer- & Dashboard-Helfer
 │   ├── test_network_profiler.py      # Unit-Tests für NetworkX-Kampagnenerkennung & Patient Zero
@@ -173,7 +175,7 @@ botdetec/
 ├── .streamlit/
 │   └── config.toml                   # Deep-Slate Dark Theme & minimal Toolbar
 ├── app.py                            # Streamlit Threat-Intelligence Dashboard (ohne ML-Startlast)
-├── main.py                           # Zentraler CLI-Einstiegspunkt (inkl. recalibrate & purge-expired)
+├── main.py                           # Zentraler CLI-Einstiegspunkt (inkl. recalibrate & purge)
 ├── CHANGELOG.md                      # Versionshistorie (Keep a Changelog)
 ├── pyproject.toml                    # Ruff-, Mypy- & Pytest-Konfiguration
 ├── requirements.txt                  # Python-Abhängigkeiten
@@ -187,7 +189,7 @@ botdetec/
 ### Voraussetzungen
 
 - **Python 3.10 – 3.12**
-- Eine **Neon PostgreSQL**-Datenbank (kostenloser Free-Plan reicht aus)
+- Eine **PostgreSQL**-Datenbank — empfohlen: kostenloser **Aiven for PostgreSQL Free Tier** (1 GB Storage, 1 GB RAM, kein 5-GB-Egress-Cap); alternativ Neon oder selbst gehostetes PostgreSQL
 - Für **YouTube:** Ein **YouTube Data API v3 Key** (Google Cloud Console)
 - Für **Reddit:** **Kein API-Key nötig** — nutzt standardmäßig die kostenlose, öffentliche **Arctic Shift Forschungs-API** (optional: eigene OAuth2-Credentials)
 - Für **X (optional):** **X API v2 Bearer Token** oder lokale Playwright-Session (ohne Konfiguration greift automatisch der Demo-Fallback)
@@ -219,14 +221,14 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 3. Umgebungsvariablen konfigurieren & Neon-Schema anwenden
+### 3. Umgebungsvariablen konfigurieren & PostgreSQL-Schema anwenden
 
 ```bash
 cp .env.example .env
-# Danach .env bearbeiten und DATABASE_URL sowie YOUTUBE_API_KEY eintragen
+# Danach .env bearbeiten und DATABASE_URL (z. B. Aiven Service URI) sowie YOUTUBE_API_KEY eintragen
 ```
 
-Schema einmalig auf Neon anwenden & Verbindung testen:
+Schema einmalig auf der Datenbank anwenden & Verbindung testen:
 ```bash
 python3 scripts/test_db.py
 ```
@@ -237,7 +239,7 @@ python3 scripts/test_db.py
 streamlit run app.py
 ```
 
-> **Hinweis zur Startzeit:** Das Dashboard importiert beim Start bewusst **kein** PyTorch, kein `scikit-learn`, keine NLP-Modelle, kein Playwright und kein PRAW. Es liest direkt und gecacht aus Neon PostgreSQL. Live-Scans und ML-Rekalibrierungen aus der Oberfläche laufen in einem isolierten UTF-8-Subprozess.
+> **Hinweis zur Startzeit:** Das Dashboard importiert beim Start bewusst **kein** PyTorch, kein `scikit-learn`, keine NLP-Modelle, kein Playwright und kein PRAW. Es liest direkt und gecacht (Core-Snapshot 60 Min., Metadaten 15 Min.) aus PostgreSQL. Live-Scans und ML-Rekalibrierungen aus der Oberfläche laufen in einem isolierten UTF-8-Subprozess.
 
 ---
 
@@ -247,7 +249,8 @@ Kopiere `.env.example` nach `.env` (`.env` wird niemals nach Git committed) oder
 
 | Variable | Pflicht | Beschreibung |
 | :--- | :---: | :--- |
-| `DATABASE_URL` | Ja | Pooled Neon PostgreSQL Connection String (`postgresql://...?sslmode=require`) |
+| `DATABASE_URL` | Ja | PostgreSQL Connection String, z. B. Aiven Service URI (`postgres://...?sslmode=require`) oder Neon |
+| `SOURCE_DATABASE_URL` | Optional | Quell-Datenbank-URL für einmalige Migrationen mit `scripts/migrate_db.py` (z. B. direkte Neon-URL ohne `-pooler`) |
 | `YOUTUBE_API_KEY` | Für YouTube | YouTube Data API v3 Schlüssel aus der Google Cloud Console (`AIza…`) |
 | `READ_ONLY` | Optional | `true` sperrt alle Schreibaktionen (Live-Scans, Watchlist-Edits, Feedback-Labels, Danger Zone) komplett — ideal für öffentliche Dashboards |
 | `ADMIN_PASSWORD` | Optional | Wenn gesetzt (und `READ_ONLY` nicht `true`), bleibt das Dashboard für Besucher gesperrt, lässt sich aber in der Sidebar per Passwort für eigene Live-Scans & Watchlist-Edits entsperren |
@@ -318,7 +321,7 @@ Alle Schritte lassen sich auch direkt im Terminal oder per Cronjob/Task-Schedule
 # 1. Einzelnes YouTube-Video abrufen & mit Rich inspizieren
 python3 main.py fetch-youtube --video-id <VIDEO_ID> --max 100
 
-# 2. Neueste reguläre Videos eines YouTube-Kanals abrufen, Shorts ignorieren & direkt in Neon analysieren
+# 2. Neueste reguläre Videos eines YouTube-Kanals abrufen, Shorts ignorieren & direkt analysieren
 python3 main.py fetch-youtube --channel "@Kanalname" --videos 5 --max 100 --exclude-shorts
 
 # 3. X-Hashtag abrufen (X API v2 -> Playwright-Session -> Sample-Fallback)
@@ -330,28 +333,33 @@ python3 main.py x-login   # einmalige manuelle Anmeldung für die Playwright-Que
 python3 main.py fetch-reddit --subreddit "r/<SUBREDDIT>" --posts 3 --max 50
 python3 main.py fetch-reddit --post "https://www.reddit.com/r/<SUBREDDIT>/comments/<POST_ID>/" --max 100
 
-# 5. Lokale Rohdateien aus data/raw/ analysieren & in Neon PostgreSQL speichern
+# 5. Lokale Rohdateien aus data/raw/ analysieren & in PostgreSQL speichern
 python3 main.py analyze --input data/raw/
 python3 main.py analyze --input data/raw/youtube_<VIDEO_ID>.json
 
-# 6. Watchlist-Ziele aus Neon scannen (komplett, nur fällige Ziele oder plattformgefiltert)
+# 6. Watchlist-Ziele aus der Datenbank scannen (komplett, nur fällige Ziele oder plattformgefiltert)
 python3 main.py scan-watchlist
 python3 main.py scan-watchlist --exclude-platform x --due-only   # wie im GitHub-Actions-Cron
 python3 main.py scan-watchlist --platform x                       # X-Hashtags manuell scannen
 python3 main.py scan-watchlist --platform reddit
 
-# 6b. Vordefinierte Konflikt-Watchlist in Neon einspielen (idempotent)
+# 6b. Vordefinierte Konflikt-Watchlist einspielen (idempotent)
 python3 scripts/seed_watchlist.py            # nur fehlende Ziele ergänzen
 python3 scripts/seed_watchlist.py --update   # auch Intervalle/Limits bestehender Ziele aktualisieren
 
-# 7. Bestand in Neon neu kalibrieren (Entropie, 24h-Schlaf, Ko-Aktivität, IsolationForest & Active Learning — ohne PyTorch)
+# 7. Bestand neu kalibrieren (Diff-Upsert: Entropie, 24h-Schlaf, Ko-Aktivität, IsolationForest & Active Learning — ohne PyTorch)
 python3 main.py recalibrate
 python3 main.py recalibrate --platform reddit
 
-# 8. Datenbank bereinigen (Watchlist bleibt standardmäßig erhalten)
+# 8. Datenbank bereinigen / 30-Tage-TTL-Purge (Watchlist bleibt standardmäßig erhalten)
+python3 main.py purge --days 30
 python3 main.py clear-db --yes
 python3 main.py clear-db --yes --include-watchlist
 python3 main.py clear-db --yes --target "video:<VIDEO_ID>"
+
+# 9. Datenbank-Migration (z. B. Neon -> Aiven, idempotent per ON CONFLICT DO NOTHING)
+python3 scripts/migrate_db.py --source "$SOURCE_DATABASE_URL" --target "$DATABASE_URL" --dry-run
+python3 scripts/migrate_db.py --source "$SOURCE_DATABASE_URL" --target "$DATABASE_URL"
 ```
 
 ---
@@ -397,7 +405,7 @@ Jeder Account erhält einen kalibrierten **Bot-Score zwischen `0` und `100`**, d
 | `very_young_account` | **+18** | Stark | Account-Alter `< 14` Tage *(alternativ zu `young_account`)* |
 | `text_cluster_coordination` | **+18** | Stark | Mindestens 2 verschiedene Accounts posten semantisch nahezu identische / Spintax-Texte im selben Ziel (DBSCAN auf MiniLM-Embeddings mit Kosinus-Distanz `eps = 0,22`, `min_samples = 2`) |
 | `scam_reply_chain` | **+16** | Stark | Teilnahme an einer YouTube- oder Reddit-Antwortkette, in der verdächtige URLs, Scam-CTAs oder Unicode-Obfuskation auftreten |
-| `cross_target_coactivity` | **+16** | Stark | Zielübergreifende Ko-Aktivität über mehrere gescannte Videos, Subreddits oder Hashtags (inkl. historischer Neon-Posts) mit `>= 2` Peers oder `>= 2` zeitnah synchronen Zielen (`<= 5 Min.`) — geschützt gegen Stammzuschauer- & Einzelkanal-Fehlalarme (siehe Abschnitt 3) |
+| `cross_target_coactivity` | **+16** | Stark | Zielübergreifende Ko-Aktivität über mehrere gescannte Videos, Subreddits oder Hashtags (inkl. historischer Posts) mit `>= 2` Peers oder `>= 2` zeitnah synchronen Zielen (`<= 5 Min.`) — geschützt gegen Stammzuschauer- & Einzelkanal-Fehlalarme (siehe Abschnitt 3) |
 | `no_sleep_window_24h` | **+16** | Stark | Durchgehende 24/7-Aktivität ohne menschliche Schlafpause: `>= 12` Beiträge über mind. `18h` Zeitspanne, aktiv in `>= 20` von 24 UTC-Stunden und längste zirkuläre Pause (inkl. Mitternachtsübergang) `<= 2h` |
 | `unicode_obfuscation` | **+15** | Stark | Unsichtbare Zero-Width-Zeichen innerhalb von Wörtern, `>= 3` mathematische Zierzeichen (Fancy-Font) oder gemischte Schriftsysteme (z. B. Latein + Kyrillisch) im selben Wort — **ausdrücklich ohne** Fehlalarme bei Emojis (ZWJ) oder rein kyrillischen Texten |
 | `numeric_handle` | **+14** | Stark | Typisches Bot-Präfix mit Ziffern (`user_`, `crypto_`, `wallet_`, `trader_`, …), `>= 5` angehängte Ziffern, `>= 4` angehängte Ziffern bei `>= 30 %` Ziffernanteil oder `>= 6` Ziffern bei `>= 45 %` Ziffernanteil |
@@ -441,7 +449,7 @@ Jeder Account erhält einen kalibrierten **Bot-Score zwischen `0` und `100`**, d
 ### 3. Erweiterte State-of-the-Art-Erkennungsmodule im Überblick
 
 - **Zielübergreifende Ko-Aktivität (`Cross-Target Co-Activity`) & False-Positive-Schutz:**
-  - Vergleicht Account-Auftritte über alle gespeicherten Ziele einer Plattform in Neon (`posts` + aktueller Scan).
+  - Vergleicht Account-Auftritte über alle gespeicherten Ziele einer Plattform in PostgreSQL (`posts` + aktueller Scan).
   - **YouTube (strenger Einzelkanal-FP-Schutz):** Zwei Accounts werden nur verknüpft, wenn sie über `>= 2` **verschiedene Kanäle** (`source_channel_id`) hinweg gemeinsam auftreten **oder** über `>= 3` Videos innerhalb von `<= 120` Sekunden synchron posten. Stammzuschauer oder Diskutanten unter Videos desselben Creators werden bewusst **nicht** markiert.
   - **X & Reddit:** Zwei Accounts werden verknüpft, wenn sie in `>= 2` gemeinsamen Zielen innerhalb von `<= 5` Minuten synchron auftreten **oder** in `>= 3` verschiedenen Zielen ko-auftreten.
   - Verbundene Gruppen ab `>= 3` Accounts (`Ø Score >= 35`) erscheinen im Arbeitsbereich *Kampagnen* als plattformweite **`cross_target:<plattform>`**-Kampagne.
@@ -479,8 +487,8 @@ Ein Account wird erst als Bot-Typ klassifiziert, wenn **`Bot-Score >= 45`** **un
 
 ### 6. Duplikat-Schutz & Datensparsamkeit
 
-- **Automatischer Duplikat-Schutz in Neon:**
+- **Automatischer Duplikat-Schutz in PostgreSQL:**
   - `accounts`, `posts` und `account_labels` nutzen Primärschlüssel bzw. `UNIQUE`-Constraints mit atomarem `ON CONFLICT DO UPDATE` (Upsert).
   - `campaigns` werden pro analysiertem `target_context` (inkl. `cross_target:<plattform>`) transaktional ersetzt.
   - `watchlist` normalisiert YouTube-URLs/Handles, X-Hashtags und Reddit-Subreddits/-Threads case-insensitiv, sodass dasselbe Ziel niemals doppelt angelegt wird.
-- **Datensparsamkeit:** Roh-Embeddings werden ausschließlich im lokalen Arbeitsspeicher berechnet und nie in Neon gespeichert; lokale JSON-Rohdaten (`data/raw/*.json`), `.env` und `data/x_session.json` bleiben über `.gitignore` geschützt.
+- **Datensparsamkeit:** Roh-Embeddings werden ausschließlich im lokalen Arbeitsspeicher berechnet und nie in der Datenbank gespeichert; lokale JSON-Rohdaten (`data/raw/*.json`), `.env` und `data/x_session.json` bleiben über `.gitignore` geschützt.
