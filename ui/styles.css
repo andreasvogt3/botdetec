@@ -333,11 +333,11 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
 .bd-kpi-value {
     font-family: 'JetBrains Mono', monospace;
     font-variant-numeric: tabular-nums;
-    font-size: 1.52rem;
+    font-size: clamp(1.06rem, 1.32vw, 1.46rem);
     font-weight: 700;
     color: #F8FAFC;
     margin: 0.28rem 0 0.14rem 0;
-    line-height: 1.15;
+    line-height: 1.18;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -348,6 +348,11 @@ section[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-chil
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+section[data-testid="stMain"] div[data-testid="stSegmentedControl"] > div,
+section[data-testid="stMain"] div[data-testid="stButtonGroup"] > div {
+    flex-wrap: wrap !important;
+    row-gap: 0.3rem !important;
 }
 
 /* Compact narrative rows & calm footer */

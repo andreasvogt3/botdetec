@@ -94,9 +94,9 @@ def _compute_trend_direction(rows: Sequence[Mapping[str, Any]]) -> tuple[str, fl
     early_rate = sum(int(r["suspicious_posts"]) for r in earlier) / earlier_tot * 100.0
     recent_rate = sum(int(r["suspicious_posts"]) for r in recent) / recent_tot * 100.0
     delta = round(recent_rate - early_rate, 1)
-    if delta >= 4.0:
+    if delta >= 2.5:
         return "Steigend", delta
-    if delta <= -4.0:
+    if delta <= -2.5:
         return "Fallend", delta
     return "Stabil", delta
 
@@ -192,21 +192,42 @@ def _build_conflict_platform_matrix(
     }
 
 
+def _strip_platform_prefix(label: str) -> str:
+    """Strip redundant leading 'YT · ' / 'RD · ' / 'X · ' tags from context titles."""
+    cleaned = str(label or "").strip()
+    for prefix in ("YT · ", "RD · ", "X · ", "YouTube · ", "Reddit · "):
+        if cleaned.startswith(prefix):
+            return cleaned[len(prefix) :].strip()
+    return cleaned
+
+
+def _truncate_clean(text: str, max_len: int = 40) -> str:
+    """Truncate text cleanly at a word boundary with an ellipsis, avoiding trailing spaces."""
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    cut = cleaned[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;:-–—«»\"'")
+    if len(cut) < max_len // 2:
+        cut = cleaned[: max_len - 1].rstrip(" ,;:-–—«»\"'")
+    return f"{cut}…"
+
+
 def _resolve_post_middle_label(
     post: Mapping[str, Any],
     context_labels: Mapping[str, str],
     topic: str,
 ) -> str:
     """Resolve a concise middle-tier narrative/topic label for Sankey flow aggregation."""
+    if topic and topic != "Sonstiges":
+        return _truncate_clean(topic, 30)
     nlp = post.get("nlp_metrics") or {}
     if isinstance(nlp, Mapping):
-        kws = [str(k).strip() for k in (nlp.get("narrative_keywords") or ()) if str(k).strip()]
+        kws = [str(k).strip() for k in (nlp.get("narrative_keywords") or ()) if len(str(k).strip()) >= 4]
         if kws:
-            return " · ".join(kws[:2])[:30]
-    if topic and topic != "Sonstiges":
-        return topic[:30]
+            return _truncate_clean(_format_narrative_keywords(kws, limit=2), 30)
     ctx = str(post.get("target_context") or "")
-    return strip_trailing_video_id(context_labels.get(ctx, ctx))[:30] or "Sonstiges"
+    raw_lbl = _strip_platform_prefix(strip_trailing_video_id(context_labels.get(ctx, ctx)))
+    return _truncate_clean(raw_lbl, 30) or "Sonstiges"
 
 
 def _assemble_sankey_graph(
@@ -456,11 +477,11 @@ def _humanize_context_label(
     context_labels: Mapping[str, str],
     raw_meta: Mapping[str, Any] | None = None,
 ) -> str:
-    """Resolve a human-readable context label without exposing raw technical prefixes."""
+    """Resolve a human-readable context label without exposing raw technical or platform prefixes."""
     ctx = str(raw_ctx or "").strip()
     mapped = str(context_labels.get(ctx) or "").strip()
     if mapped and mapped != ctx:
-        return strip_trailing_video_id(mapped)[:44]
+        return _truncate_clean(_strip_platform_prefix(strip_trailing_video_id(mapped)), 42)
 
     if isinstance(raw_meta, Mapping):
         for key in ("video_title", "post_title", "subreddit", "hashtag"):
@@ -470,7 +491,7 @@ def _humanize_context_label(
                     val = f"r/{val}"
                 elif key == "hashtag" and not val.startswith("#"):
                     val = f"#{val}"
-                return strip_trailing_video_id(val)[:44]
+                return _truncate_clean(_strip_platform_prefix(strip_trailing_video_id(val)), 42)
 
     if ctx.startswith("cross_target:"):
         return "mehreren Quellen"
@@ -484,7 +505,7 @@ def _humanize_context_label(
         return "einem YouTube-Video"
     if ctx.startswith("post:"):
         return "einem Reddit-Thread"
-    return strip_trailing_video_id(ctx)[:44]
+    return _truncate_clean(_strip_platform_prefix(strip_trailing_video_id(ctx)), 42)
 
 
 def _summarize_cluster_context(
@@ -578,10 +599,16 @@ def _build_cluster_narrative_item(
         where_txt = f" bei «{ctx_short}»"
     else:
         where_txt = ""
-    summary = (
-        f"{len(acc_ids)} Accounts ({susp_cnt} auffällig) nutzen auf {plat_lbl}{where_txt} "
-        f"auffällig ähnliche Formulierungen ({len(grp)} Posts)."
-    )
+    if susp_cnt > 0:
+        summary = (
+            f"{len(acc_ids)} Accounts ({susp_cnt} auffällig) nutzen auf {plat_lbl}{where_txt} "
+            f"auffällig ähnliche Formulierungen ({len(grp)} Posts)."
+        )
+    else:
+        summary = (
+            f"{len(acc_ids)} Accounts (bisher unauffällig) verwenden auf {plat_lbl}{where_txt} "
+            f"sehr ähnliche Formulierungen ({len(grp)} Posts)."
+        )
     return {
         "label": label,
         "conflict_topic": topic,

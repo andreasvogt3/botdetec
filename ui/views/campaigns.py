@@ -7,13 +7,12 @@ from collections.abc import Mapping
 from typing import Any
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from core.constants import METHODOLOGY_DISCLAIMER
 from core.text import strip_trailing_video_id
 from ui.access import format_public_handle, is_privacy_mode
 from ui.cache import get_campaign_network_cached, get_intelligence_briefing_cached
-from ui.constellation_stage import build_constellation_payload, build_constellation_stage_html
+from ui.constellation_stage import build_constellation_payload, render_constellation_component
 from ui.dashboard_data import format_campaign_label, format_dt_short
 from ui.sidebar import DashboardData, ScopedData, open_account_dossier
 from ui.theme import (
@@ -177,7 +176,13 @@ def _render_campaign_graph_panel(
             title=readable_graph_title,
             privacy_mode=is_privacy_mode(),
         )
-        components.html(build_constellation_stage_html(payload), height=520, scrolling=False)
+        camp_key = str(selected_camp.get("campaign_id") or "default")
+        const_event = render_constellation_component(payload, height=520, key=f"camp_const_{camp_key}")
+        if const_event and const_event.get("seq") != st.session_state.get("_const_last_event_seq"):
+            st.session_state["_const_last_event_seq"] = const_event.get("seq")
+            target_aid = str(const_event.get("value") or "")
+            if const_event.get("action") == "dossier" and target_aid in data.accounts_by_id:
+                open_account_dossier(target_aid)
         return edge_counts
 
     stored_edge_types = coord_sig.get("edge_type_counts") or coord_sig.get("edge_counts") or {}

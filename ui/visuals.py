@@ -329,13 +329,16 @@ def build_theater_hero_banner_html(
     gauge_svg = build_radial_gauge_svg(threat_score, level_label=risk_level, color=accent, size=124)
 
     susp_cnt = int(summary.get("suspicious_count") or 0)
+    total_acc = int(summary.get("total_accounts") or 0)
     high_cnt = int(summary.get("high_risk_count") or 0)
     susp_rate = float(summary.get("suspicious_rate_pct") or 0.0)
     camp_cnt = int(summary.get("campaigns_count") or 0)
+    posts_fmt = f"{int(summary.get('total_posts') or 0):,}".replace(",", ".")
     direction = str(trends.get("direction") or "Stabil")
     delta_pp = float(trends.get("delta_pp") or 0.0)
     trend_val = f"{delta_pp:+.1f} Pp." if direction != "Unzureichende Historie" else f"Ø {float(summary.get('avg_score') or 0.0):.1f}"
     trend_sub = f"{direction} ({int(trends.get('days_covered') or 0)} T.)" if direction != "Unzureichende Historie" else "Ø Bot-Score"
+    rate_sub = f"{susp_cnt}/{total_acc} Acc im Fokus" if total_acc > 0 else "im Themenfeld"
 
     kws = list(conflict_row.get("top_keywords") or ()) if conflict_row else []
     kw_chips = "".join(f'<span class="bd-chip">#{html.escape(str(k))}</span>' for k in kws[:4])
@@ -357,14 +360,14 @@ def build_theater_hero_banner_html(
         f'      <div class="bd-theater-stat-s">Hochverd.: {high_cnt}</div>'
         f"    </div>"
         f'    <div class="bd-theater-stat">'
-        f'      <div class="bd-mini-k">Bot-Rate</div>'
+        f'      <div class="bd-mini-k">Anteil auffällig</div>'
         f'      <div class="bd-theater-stat-v" style="color:{accent};">{susp_rate:.1f}%</div>'
-        f'      <div class="bd-theater-stat-s">im Themenfeld</div>'
+        f'      <div class="bd-theater-stat-s">{html.escape(rate_sub)}</div>'
         f"    </div>"
         f'    <div class="bd-theater-stat">'
         f'      <div class="bd-mini-k">Kampagnen</div>'
         f'      <div class="bd-theater-stat-v">{camp_cnt}</div>'
-        f'      <div class="bd-theater-stat-s">{int(summary.get("total_posts") or 0)} Posts</div>'
+        f'      <div class="bd-theater-stat-s">{posts_fmt} Posts</div>'
         f"    </div>"
         f'    <div class="bd-theater-stat">'
         f'      <div class="bd-mini-k">Trend</div>'

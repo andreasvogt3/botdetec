@@ -234,7 +234,8 @@ def build_trend_figure_cached(
         xaxis_title="",
         yaxis={"title": "Posts"},
         yaxis2={"title": "Anteil (%)", "overlaying": "y", "side": "right", "range": [0, 100], "showgrid": False},
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 1.0, "xanchor": "right"},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.03, "x": 1.0, "xanchor": "right"},
+        margin={"t": 64, "b": 34, "l": 44, "r": 44},
     )
     return fig
 
@@ -375,8 +376,8 @@ def build_utc_polar_radar_figure_cached(
                 "range": [0, peak_val * 1.12],
             },
         },
-        legend={"orientation": "h", "yanchor": "bottom", "y": -0.14, "x": 0.5, "xanchor": "center"},
-        margin={"t": 44, "b": 42, "l": 24, "r": 24},
+        legend={"orientation": "h", "yanchor": "top", "y": -0.16, "x": 0.5, "xanchor": "center"},
+        margin={"t": 44, "b": 78, "l": 28, "r": 28},
     )
     return fig
 

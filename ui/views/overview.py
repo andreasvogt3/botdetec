@@ -12,7 +12,6 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-import streamlit.components.v1 as components
 
 from core.constants import (
     BOT_TYPE_BENIGN,
@@ -31,6 +30,7 @@ from ui.cache import (
 )
 from ui.dashboard_data import (
     FILTER_ALL_TOPICS,
+    VIEW_INVESTIGATION,
     VIEW_NETWORKS,
     VIEW_OVERVIEW,
     VIEW_SYSTEM,
@@ -38,7 +38,7 @@ from ui.dashboard_data import (
     format_campaign_label,
     sort_accounts_dataframe,
 )
-from ui.globe_stage import build_globe_command_stage_html, build_globe_stage_payload
+from ui.globe_stage import build_globe_stage_payload, render_globe_command_component
 from ui.sidebar import (
     DashboardData,
     FilterState,
@@ -281,13 +281,36 @@ def _render_topic_command_strip(data: DashboardData, filters: FilterState) -> No
         select_conflict_topic(chosen)
 
 
+_VALID_GLOBE_VIEWS: frozenset[str] = frozenset({VIEW_OVERVIEW, VIEW_NETWORKS, VIEW_INVESTIGATION, VIEW_SYSTEM})
+
+
+def _handle_globe_component_event(
+    event: Mapping[str, Any] | None,
+    available_topics: Sequence[str],
+) -> None:
+    """Process one-shot click events returned from the bidirectional 3D Globe component."""
+    if not isinstance(event, Mapping):
+        return
+    seq = event.get("seq")
+    if seq is None or seq == st.session_state.get("_globe_last_event_seq"):
+        return
+    st.session_state["_globe_last_event_seq"] = seq
+    action = str(event.get("action") or "")
+    value = str(event.get("value") or "")
+    if action == "topic" and (value == FILTER_ALL_TOPICS or value in available_topics):
+        select_conflict_topic(value)
+    elif action == "view" and value in _VALID_GLOBE_VIEWS:
+        st.session_state["active_view"] = value
+        st.rerun()
+
+
 def _render_3d_globe_command_hero(
     data: DashboardData,
     filters: FilterState,
     scoped: ScopedData,
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render the 1-line orientation strip, full-bleed 60fps 3D Globe stage, and slim sync bar."""
+    """Render the 1-line orientation strip, bidirectional 60fps 3D Globe stage, and full-width sync bar."""
     render_html(build_orientation_strip_html())
     payload = build_globe_stage_payload(
         briefing=briefing,
@@ -298,12 +321,12 @@ def _render_3d_globe_command_hero(
         active_view=VIEW_OVERVIEW,
         logo_uri=get_logo_data_uri(),
     )
-    components.html(build_globe_command_stage_html(payload), height=640, scrolling=False)
+    globe_event = render_globe_command_component(payload, height=640, key="ov_globe_command")
+    _handle_globe_component_event(globe_event, data.available_conflict_topics)
 
-    # Compact Streamlit-native sync strip + Briefing export directly below the 3D Cinema Stage
-    strip_col, btn_col = st.columns([4.8, 1.2])
-    with strip_col:
-        _render_topic_command_strip(data, filters)
+    # Full-width Streamlit-native sync strip (wrapping cleanly) + right-aligned Briefing export
+    _render_topic_command_strip(data, filters)
+    _, btn_col = st.columns([5.0, 1.0])
     with btn_col:
         md_bytes = build_briefing_markdown_cached(
             data.snapshot_version, scoped.scope_key, tuple(scoped.active_pills), briefing
@@ -341,6 +364,7 @@ def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> N
         if dom_conflict
         else f"{len(scoped.accounts)} Accounts im Filter"
     )
+    posts_fmt = f"{int(summary['total_posts']):,}".replace(",", ".")
 
     render_kpi_cards(
         [
@@ -361,7 +385,7 @@ def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> N
             {
                 "label": "Aktive Kampagnen",
                 "value": f"{summary['campaigns_count']}",
-                "sub": f"Vernetzung: {summary['campaign_coverage_pct']:.0f} % · {summary['total_posts']} Posts",
+                "sub": f"Vernetzung: {summary['campaign_coverage_pct']:.0f} % · {posts_fmt} Posts",
                 "hint": "Account-Gruppen mit zeitlicher (Sync-Burst) oder textlicher Koordination.",
                 "accent": PALETTE["warning"] if summary["campaigns_count"] else PALETTE["safe"],
             },
@@ -401,7 +425,13 @@ def _render_conflict_brennpunkt_deck(
                 select_conflict_topic(topic)
 
 
-def _render_conflicts_and_trends_tab(data: DashboardData, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
+def _render_conflicts_and_trends_tab(
+    data: DashboardData,
+    scoped: ScopedData,
+    briefing: Mapping[str, Any],
+    *,
+    is_dossier_mode: bool = False,
+) -> None:
     """Render Tab 1: Trends, Conflict Ranking, Conflict x Platform Matrix, and Brennpunkt Deck."""
     narr = briefing.get("narratives") or {}
     conflicts = narr.get("conflict_breakdown") or []
@@ -437,9 +467,13 @@ def _render_conflicts_and_trends_tab(data: DashboardData, scoped: ScopedData, br
                 st.caption("Keine Plattform-Matrix im aktuellen Filter verfügbar.")
 
     with right_col:
-        _render_conflict_brennpunkt_deck(conflicts, data.available_conflict_topics, briefing)
+        if is_dossier_mode:
+            render_hero_insights_column(briefing)
+        else:
+            _render_conflict_brennpunkt_deck(conflicts, data.available_conflict_topics, briefing)
 
-    _render_narrative_pulse_section(briefing)
+    if not is_dossier_mode:
+        _render_narrative_pulse_section(briefing)
 
 
 def _render_narrative_pulse_section(briefing: Mapping[str, Any], *, heading: str = "Aktive Narrative") -> None:
@@ -448,10 +482,12 @@ def _render_narrative_pulse_section(briefing: Mapping[str, Any], *, heading: str
     findings = (briefing.get("summary") or {}).get("key_findings") or []
 
     if narratives:
+        shown_cnt = min(len(narratives), 6)
+        badge_txt = f"{shown_cnt} von {len(narratives)} aktiv" if len(narratives) > 6 else f"{len(narratives)} aktiv"
         render_section_header(
             heading,
             subtitle="PII-freie Begriffs-Cluster — Ø Score (0–100) zeigt die mittlere Bot-Auffälligkeit der beteiligten Accounts",
-            badge=f"{len(narratives)} aktiv",
+            badge=badge_txt,
         )
         render_html(build_narrative_pulse_cards_html(narratives, limit=6))
 
@@ -646,7 +682,8 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         data.context_labels,
     )
 
-    if filters.selected_conflict_topic != FILTER_ALL_TOPICS:
+    is_dossier_mode = filters.selected_conflict_topic != FILTER_ALL_TOPICS
+    if is_dossier_mode:
         _render_compact_top_bar(data, filters, scoped, briefing)
         _render_topic_command_strip(data, filters)
         _render_conflict_theater_dossier(data, filters, scoped, briefing)
@@ -669,7 +706,7 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         ]
     )
     with tab_conflicts:
-        _render_conflicts_and_trends_tab(data, scoped, briefing)
+        _render_conflicts_and_trends_tab(data, scoped, briefing, is_dossier_mode=is_dossier_mode)
     with tab_origin:
         _render_world_map_tab(data, filters, scoped, briefing)
     with tab_goals:

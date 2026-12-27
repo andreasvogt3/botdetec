@@ -198,6 +198,50 @@ class TestTheaterCommandIntelligence(unittest.TestCase):
         self.assertIn("r/worldnews", cluster_item["summary"])
         self.assertNotIn("u/s1", cluster_item["summary"])
 
+        # Verify 0-suspicious cluster phrasing avoids paradoxical "0 auffällig ... auffällig"
+        benign_accounts = [
+            {"account_id": "youtube:b1", "platform": "youtube", "handle": "@b1", "bot_score": 5.0},
+            {"account_id": "youtube:b2", "platform": "youtube", "handle": "@b2", "bot_score": 10.0},
+        ]
+        benign_posts = [
+            {
+                "post_id": "youtube:bp1",
+                "platform": "youtube",
+                "account_id": "youtube:b1",
+                "target_context": "video:v1",
+                "text": "Same comment text here",
+                "published_at": "2026-05-01T12:00:00Z",
+                "nlp_metrics": {
+                    "conflict_topic": "Sonstiges",
+                    "narrative_cluster_id": "nc_benign",
+                    "narrative_keywords": ["alpha", "beta"],
+                },
+            },
+            {
+                "post_id": "youtube:bp2",
+                "platform": "youtube",
+                "account_id": "youtube:b2",
+                "target_context": "video:v1",
+                "text": "Same comment text here",
+                "published_at": "2026-05-01T12:02:00Z",
+                "nlp_metrics": {
+                    "conflict_topic": "Sonstiges",
+                    "narrative_cluster_id": "nc_benign",
+                    "narrative_keywords": ["alpha", "beta"],
+                },
+            },
+        ]
+        benign_briefing = build_dataset_intelligence(
+            benign_accounts,
+            benign_posts,
+            campaigns=[],
+            context_labels={"video:v1": "YT · Ein extrem langer YouTube Videotitel ueber Politik und Medien"},
+        )
+        b_item = benign_briefing["narratives"]["active_narratives"][0]
+        self.assertIn("bisher unauffällig", b_item["summary"])
+        self.assertNotIn("YT · ", b_item["summary"])
+        self.assertIn("…»", b_item["summary"])
+
 
 class TestTheaterCommandVisuals(unittest.TestCase):
     def test_svg_generators_handle_bounds_and_empty_inputs(self) -> None:
