@@ -134,6 +134,9 @@ botdetec/
 │   ├── cache.py                      # Gemeinsamer Neon-Pool, Zero-Copy-Snapshot- & Chart-Caching
 │   ├── theme.py                      # OSINT Obsidian-Glass Design-System, Plotly-Theme & HTML-Cards
 │   ├── visuals.py                    # Inline-SVG-Gauges, Sparklines, Konflikt-Brennpunkt- & Theater-Karten
+│   ├── globe_data.py                 # Sphärische NOAA-Erd-Dot-Matrix (2.027 Land-/Küstenpunkte, zero-dep)
+│   ├── globe_stage.py                # Interaktive 60-fps-3D-Erdglobus-Kommandozentrale (HTML5 Canvas)
+│   ├── constellation_stage.py        # Interaktive 60-fps-Canvas-Physik-Konstellation für Kampagnen
 │   ├── styles.css                    # Ausgelagertes Dashboard-Stylesheet
 │   ├── geo.py                        # Länder-Aggregation & Konflikt-Radar-Weltkarte (Hotspots & Arcs)
 │   ├── comparison.py                 # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
@@ -293,14 +296,13 @@ python3 main.py fetch-x --hashtag <HASHTAG> --max 50 --source playwright
 
 In der schlanken **Sidebar** findest du die Navigation über **4 Arbeitsbereiche**, direkte Schnellfilter für **Plattform** (`Alle · YT · RD · X`) und **Themen-/Konfliktfeld** sowie eingeklappte **Erweiterte Filter** (YouTube-Kanal, Video / Post / Hashtag, Mindest-Bot-Score, Bot-Typ) inkl. *Filter zurücksetzen*.
 
-### 1. Lagebild (Konflikt-Kommandozentrale & Themen-Dossier)
-- **Top-Themen-Filterleiste & 4 Executive-KPIs:** Direkter 1-Klick-Wechsel zwischen allen geopolitischen/thematischen Konfliktfeldern, pulsierender Lage-Status, Trend-Delta und dominierendes Konfliktfeld.
-- **Global Conflict Radar & Konflikt-Brennpunkte:** Links die umschaltbare Hauptansicht (*Konflikt-Radar-Weltkarte* mit pulsierenden Hotspot-Ringen & Telemetrie-Verbindungen, *Tagesverlauf*, *Konflikt-Ranking*, *Konflikt × Plattform Matrix*); rechts **Konflikt-Brennpunkt-Karten** mit 14-Tage-Sparklines, Plattform-Split (`YT/X/RD`), Keywords und 1-Klick-Fokus ins Themen-Dossier; darunter **Aktive Narrative Pulse-Karten** mit Mini-Gauges.
-- **Dediziertes Konflikt- & Themen-Dossier:** Bei Auswahl eines Konfliktfelds erscheint der Theater-Header mit **Radial-Bedrohungs-Gauge (0–100)**, leuchtendem **Narrativ- & Motiv-Fluss (`Sankey`)** und **24h-UTC Aktivitäts-Radar (Polar-Uhr)**.
-- **4 flache Detail-Tabs:** *Herkunft & Zeitzonen* (Länder-Lift, 24h-UTC-Polar-Radar, Geo-Zeit-Diskrepanz & CSV), *Ziele & Motive* (Sankey-Fluss, 5 Motiv-Kategorien, betroffene Ziele, entschärfte Domains), *Risiko & Kohorten* sowie *Top-Auffälligkeiten* mit 1-Klick-Sprung ins Account-Dossier.
+### 1. Lagebild (3D-Globus-Kommandozentrale & Konflikt-Dossier)
+- **Interaktive 60-fps-3D-Globus-Kommandozentrale:** Frei drehbare 3D-Dot-Matrix-Erde mit leuchtenden Küstenlinien, animierten 3D-Telemetrie-Arcs, pulsierenden Konflikt-Hotspots sowie schwebenden Frosted-Glass-HUD-Panels (Bedrohungs-Gauge, Aktive Narrative, klickbare Konflikt-Brennpunkte mit Sparklines, Top-Konflikt-Pills & schwebendes Dock).
+- **4 Executive-KPIs & 5 flache Detail-Tabs:** *Konflikte & Verlauf* (Tagesverlauf, Konflikt-Ranking, Konflikt × Plattform Matrix, Brennpunkte & Narrative), *Herkunft & Zeitzonen* (Weltkarte, Länder-Lift, 24h-UTC-Polar-Radar), *Ziele & Motive* (Sankey-Fluss, Motive, Ziele, defanged Domains), *Risiko & Kohorten* sowie *Top-Auffälligkeiten* mit 1-Klick-Dossier.
+- **Dediziertes Konflikt- & Themen-Dossier:** Bei Wahl eines Konfliktfelds erscheint der Theater-Header mit **Radial-Bedrohungs-Gauge (0–100)**, leuchtendem **Narrativ- & Motiv-Fluss (`Sankey`)** und **24h-UTC Aktivitäts-Radar (Polar-Uhr)**.
 
 ### 2. Netzwerke & Vergleich
-- **Kampagnen-Konstellation & Konflikt × Plattform Matrix:** Leuchtender **NetworkX-/Plotly-Konstellations-Graph** mit Neon-Kanten-Halos, doppeltem Fokus-Ring um **★ Patient Zero**, Konflikt × Plattform Heatmap-Matrix, Risk-Gauge-Kampagnen-Briefing, extrahierten `topic_keywords` und Kanten-Filtern (`Alle`, `Text-Cluster`, `Narrativ-Cluster`, `Ko-Aktivität`, `Copy-Paste`, `Sync-Burst`, Antwortketten).
+- **60-fps-Physik-Konstellation & Konflikt × Plattform Matrix:** Interaktiver HTML5-Canvas-Physikgraph (ziehbare Knoten, animierte Kantenpulse, Patient-Zero-Doppelsonar, 1-Klick-Dossier, Umschalter auf Plotly-Graph) direkt neben der **Konflikt × Plattform Heatmap-Matrix** und dem **Risk-Gauge-Kampagnen-Briefing**.
 - **Quellen-Benchmark:** Direktvergleich auf drei Ebenen (*Kanäle, Subreddits & Hashtags*, *Videos & Reddit-Posts*, *Plattformen*) anhand einer risikocodierten Vergleichsmatrix (inkl. CSV-Export) sowie vier synchronisierter Charts (Ø Bot-Score & Bot-Rate, 100%-Typ-Mix, Box-Plot, Länder-Heatmap / 24h-UTC-Profil).
 
 ### 3. Ermittlung
