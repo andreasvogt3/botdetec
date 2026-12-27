@@ -1221,14 +1221,6 @@ div[data-testid="stButtonGroup"] button[aria-pressed="true"] {
 .bd-kpi-info:hover {
     color: #7DD3FC;
 }
-.bd-kpi-hint {
-    font-size: 0.70rem;
-    color: #64748B;
-    margin-top: 0.34rem;
-    padding-top: 0.30rem;
-    border-top: 1px solid rgba(148, 163, 184, 0.09);
-    line-height: 1.38;
-}
 
 /* Narrative card explanation & score micro-label */
 .bd-narr-card-desc {

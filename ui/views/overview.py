@@ -657,60 +657,17 @@ def _render_top_suspects_tab(data: DashboardData, scoped: ScopedData) -> None:
                 st.rerun()
 
 
-def render_overview_workspace(data: DashboardData, filters: FilterState, scoped: ScopedData) -> None:
-    """Render Workspace 1: 3D Globe Command Center + integrated Konflikt-Dossier & Detail Tabs."""
-    if not data.accounts:
-        render_empty_state(
-            title="Noch keine Analysedaten in Neon vorhanden",
-            subtitle="Starte deinen ersten YouTube-, X- oder Reddit-Scan unter «System & Methodik».",
-            show_banner=True,
-        )
-        _, center_col, _ = st.columns([2, 2, 2])
-        with center_col:
-            if st.button("Ersten Scan starten →", type="primary", width="stretch"):
-                st.session_state["active_view"] = VIEW_SYSTEM
-                st.rerun()
-        return
-
-    if not scoped.accounts:
-        _render_topic_command_strip(data, filters)
-        st.info("Keine Accounts entsprechen den aktuellen Filtern.")
-        return
-
-    briefing = get_intelligence_briefing_cached(
-        data.snapshot_version,
-        scoped.scope_key,
-        scoped.accounts,
-        scoped.posts_by_selected_accounts,
-        scoped.campaigns,
-        data.context_labels,
-    )
-
-    is_dossier_mode = filters.selected_conflict_topic != FILTER_ALL_TOPICS
-    ci_scope_type = "topic" if is_dossier_mode else "global"
-    ci_scope_key = filters.selected_conflict_topic if is_dossier_mode else "all"
-    ci_scope_label = filters.selected_conflict_topic if is_dossier_mode else "Gesamtlagebild"
-    content_insight = resolve_scoped_content_insight(
-        stored_insights=data.content_insights,
-        snapshot_version=data.snapshot_version,
-        scope_type=ci_scope_type,
-        scope_key=ci_scope_key,
-        scope_label=ci_scope_label,
-        posts=scoped.posts_by_selected_accounts,
-        accounts_by_id=data.accounts_by_id,
-        campaigns_count=len(scoped.campaigns),
-        narratives=(briefing.get("narratives") or {}).get("active_narratives") or (),
-    )
-    title_overrides = (content_insight or {}).get("narrative_titles") if isinstance(content_insight, Mapping) else None
-
-    if is_dossier_mode:
-        _render_compact_top_bar(data, filters, scoped, briefing, content_insight=content_insight)
-        _render_topic_command_strip(data, filters)
-        _render_conflict_theater_dossier(data, filters, scoped, briefing, content_insight=content_insight)
-    else:
-        _render_3d_globe_command_hero(data, filters, briefing)
-        _render_executive_kpis(scoped, briefing)
-
+def _render_detail_analysis_expander(
+    data: DashboardData,
+    filters: FilterState,
+    scoped: ScopedData,
+    briefing: Mapping[str, Any],
+    *,
+    is_dossier_mode: bool,
+    content_insight: Mapping[str, Any] | None,
+    title_overrides: Mapping[str, str] | None,
+) -> None:
+    """Render the collapsed 5-tab deep-dive analysis and Markdown export section."""
     with st.expander(
         "Detail-Analyse & Export öffnen (5 Tabs: Verlauf, Narrative, Herkunft, Motive, Accounts)",
         expanded=False,
@@ -750,7 +707,7 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
                 scoped,
                 briefing,
                 is_dossier_mode=is_dossier_mode,
-                title_overrides=title_overrides if isinstance(title_overrides, Mapping) else None,
+                title_overrides=title_overrides,
             )
         with tab_origin:
             _render_world_map_tab(data, filters, scoped, briefing)
@@ -761,4 +718,66 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         with tab_action:
             _render_top_suspects_tab(data, scoped)
 
+
+def render_overview_workspace(data: DashboardData, filters: FilterState, scoped: ScopedData) -> None:
+    """Render Workspace 1: 3D Globe Command Center + integrated Konflikt-Dossier & Detail Tabs."""
+    if not data.accounts:
+        render_empty_state(
+            title="Noch keine Analysedaten in Neon vorhanden",
+            subtitle="Starte deinen ersten YouTube-, X- oder Reddit-Scan unter «System & Methodik».",
+            show_banner=True,
+        )
+        _, center_col, _ = st.columns([2, 2, 2])
+        with center_col:
+            if st.button("Ersten Scan starten →", type="primary", width="stretch"):
+                st.session_state["active_view"] = VIEW_SYSTEM
+                st.rerun()
+        return
+
+    if not scoped.accounts:
+        _render_topic_command_strip(data, filters)
+        st.info("Keine Accounts entsprechen den aktuellen Filtern.")
+        return
+
+    briefing = get_intelligence_briefing_cached(
+        data.snapshot_version,
+        scoped.scope_key,
+        scoped.accounts,
+        scoped.posts_by_selected_accounts,
+        scoped.campaigns,
+        data.context_labels,
+    )
+
+    is_dossier_mode = filters.selected_conflict_topic != FILTER_ALL_TOPICS
+    content_insight = resolve_scoped_content_insight(
+        stored_insights=data.content_insights,
+        snapshot_version=data.snapshot_version,
+        scope_type="topic" if is_dossier_mode else "global",
+        scope_key=filters.selected_conflict_topic if is_dossier_mode else "all",
+        scope_label=filters.selected_conflict_topic if is_dossier_mode else "Gesamtlagebild",
+        posts=scoped.posts_by_selected_accounts,
+        accounts_by_id=data.accounts_by_id,
+        campaigns_count=len(scoped.campaigns),
+        narratives=(briefing.get("narratives") or {}).get("active_narratives") or (),
+    )
+    raw_overrides = (content_insight or {}).get("narrative_titles") if isinstance(content_insight, Mapping) else None
+    title_overrides = raw_overrides if isinstance(raw_overrides, Mapping) else None
+
+    if is_dossier_mode:
+        _render_compact_top_bar(data, filters, scoped, briefing, content_insight=content_insight)
+        _render_topic_command_strip(data, filters)
+        _render_conflict_theater_dossier(data, filters, scoped, briefing, content_insight=content_insight)
+    else:
+        _render_3d_globe_command_hero(data, filters, briefing)
+        _render_executive_kpis(scoped, briefing)
+
+    _render_detail_analysis_expander(
+        data,
+        filters,
+        scoped,
+        briefing,
+        is_dossier_mode=is_dossier_mode,
+        content_insight=content_insight,
+        title_overrides=title_overrides,
+    )
     render_footer_disclaimer(METHODOLOGY_DISCLAIMER)

@@ -26,6 +26,50 @@ DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 _delete_raw_files_for_contexts = delete_raw_files_for_contexts
 _T = TypeVar("_T")
 
+_CONTENT_INSIGHTS_DDL = """
+    CREATE TABLE IF NOT EXISTS content_insights (
+        scope_type TEXT NOT NULL CHECK (scope_type IN ('global', 'topic', 'campaign')),
+        scope_key TEXT NOT NULL,
+        headline TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        key_theses JSONB NOT NULL DEFAULT '[]'::jsonb,
+        framing_profile JSONB NOT NULL DEFAULT '[]'::jsonb,
+        rhetoric_signals JSONB NOT NULL DEFAULT '[]'::jsonb,
+        narrative_titles JSONB NOT NULL DEFAULT '{}'::jsonb,
+        sample_posts INTEGER NOT NULL DEFAULT 0,
+        suspicious_posts INTEGER NOT NULL DEFAULT 0,
+        baseline_posts INTEGER NOT NULL DEFAULT 0,
+        confidence TEXT NOT NULL DEFAULT 'Gering',
+        mode TEXT NOT NULL DEFAULT 'deterministic',
+        model_name TEXT,
+        generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (scope_type, scope_key)
+    );
+"""
+
+_CONTENT_INSIGHTS_UPSERT_SQL = """
+    INSERT INTO content_insights (
+        scope_type, scope_key, headline, summary, key_theses, framing_profile,
+        rhetoric_signals, narrative_titles, sample_posts, suspicious_posts,
+        baseline_posts, confidence, mode, model_name, generated_at
+    )
+    VALUES %s
+    ON CONFLICT (scope_type, scope_key) DO UPDATE SET
+        headline = EXCLUDED.headline,
+        summary = EXCLUDED.summary,
+        key_theses = EXCLUDED.key_theses,
+        framing_profile = EXCLUDED.framing_profile,
+        rhetoric_signals = EXCLUDED.rhetoric_signals,
+        narrative_titles = EXCLUDED.narrative_titles,
+        sample_posts = EXCLUDED.sample_posts,
+        suspicious_posts = EXCLUDED.suspicious_posts,
+        baseline_posts = EXCLUDED.baseline_posts,
+        confidence = EXCLUDED.confidence,
+        mode = EXCLUDED.mode,
+        model_name = EXCLUDED.model_name,
+        generated_at = EXCLUDED.generated_at;
+"""
+
 
 def _ensure_sslmode(database_url: str) -> str:
     """Ensure sslmode=require is present for Neon connections if omitted."""
@@ -650,60 +694,6 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
         deduped: dict[tuple[str, str], Mapping[str, Any]] = {
             (str(item["scope_type"]), str(item["scope_key"])): item for item in insights
         }
-        ddl = """
-            CREATE TABLE IF NOT EXISTS content_insights (
-                scope_type TEXT NOT NULL CHECK (scope_type IN ('global', 'topic', 'campaign')),
-                scope_key TEXT NOT NULL,
-                headline TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                key_theses JSONB NOT NULL DEFAULT '[]'::jsonb,
-                framing_profile JSONB NOT NULL DEFAULT '[]'::jsonb,
-                rhetoric_signals JSONB NOT NULL DEFAULT '[]'::jsonb,
-                narrative_titles JSONB NOT NULL DEFAULT '{}'::jsonb,
-                sample_posts INTEGER NOT NULL DEFAULT 0,
-                suspicious_posts INTEGER NOT NULL DEFAULT 0,
-                baseline_posts INTEGER NOT NULL DEFAULT 0,
-                confidence TEXT NOT NULL DEFAULT 'Gering',
-                mode TEXT NOT NULL DEFAULT 'deterministic',
-                model_name TEXT,
-                generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                PRIMARY KEY (scope_type, scope_key)
-            );
-        """
-        query = """
-            INSERT INTO content_insights (
-                scope_type,
-                scope_key,
-                headline,
-                summary,
-                key_theses,
-                framing_profile,
-                rhetoric_signals,
-                narrative_titles,
-                sample_posts,
-                suspicious_posts,
-                baseline_posts,
-                confidence,
-                mode,
-                model_name,
-                generated_at
-            )
-            VALUES %s
-            ON CONFLICT (scope_type, scope_key) DO UPDATE SET
-                headline = EXCLUDED.headline,
-                summary = EXCLUDED.summary,
-                key_theses = EXCLUDED.key_theses,
-                framing_profile = EXCLUDED.framing_profile,
-                rhetoric_signals = EXCLUDED.rhetoric_signals,
-                narrative_titles = EXCLUDED.narrative_titles,
-                sample_posts = EXCLUDED.sample_posts,
-                suspicious_posts = EXCLUDED.suspicious_posts,
-                baseline_posts = EXCLUDED.baseline_posts,
-                confidence = EXCLUDED.confidence,
-                mode = EXCLUDED.mode,
-                model_name = EXCLUDED.model_name,
-                generated_at = EXCLUDED.generated_at;
-        """
         values = [
             (
                 str(item["scope_type"]),
@@ -727,8 +717,8 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
 
         def _exec_insights() -> int:
             with self.get_connection() as conn, conn.cursor() as cur:
-                cur.execute(ddl)
-                execute_values(cur, query, values, page_size=100)
+                cur.execute(_CONTENT_INSIGHTS_DDL)
+                execute_values(cur, _CONTENT_INSIGHTS_UPSERT_SQL, values, page_size=100)
             return len(values)
 
         return self.run_write_with_retry(_exec_insights)

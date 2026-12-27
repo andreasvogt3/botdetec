@@ -95,7 +95,7 @@ _TOPIC_STOPWORDS: frozenset[str] = (
             "video", "kommentar", "kanal", "beitrag", "echt", "halt", "eben", "wohl", "wirklich",
             "genau", "richtig", "falsch", "alles", "nichts", "etwas", "jemand", "niemand", "selbst",
             "going", "really", "think", "know", "make", "made", "still", "even", "much", "many",
-            "very", "some", "them", "then", "than", "only", "also", "well", "good", "best", "here",
+            "very", "some", "them", "then", "than", "only", "well", "good", "best", "here",
             "every", "other", "those", "these", "being", "where", "which", "while", "after", "before",
             "could", "never", "right", "wrong", "dont", "cant", "wont", "doesnt", "didnt", "thats",
             "youre", "theyre", "https", "http", "www", "com", "org", "net", "amp", "quot",

@@ -475,6 +475,91 @@ def _collect_anonymized_samples(
     return [txt for _, txt in susp_ranked[:max_suspicious]], base_samples
 
 
+def _build_and_optionally_enrich_insight(
+    *,
+    scope_type: str,
+    scope_key: str,
+    scope_label: str,
+    scope_posts: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    campaigns_count: int,
+    scope_narratives: Sequence[Mapping[str, Any]],
+    use_llm: bool,
+    suspicious_cutoff: float,
+) -> dict[str, Any]:
+    """Build a deterministic Layer 1 insight and optionally enrich it via Layer 2 Gemini Flash."""
+    from core.intelligence.llm_synthesizer import enrich_content_insight_with_llm
+
+    insight = build_deterministic_content_insight(
+        scope_type=scope_type,
+        scope_key=scope_key,
+        scope_label=scope_label,
+        posts=scope_posts,
+        accounts_by_id=accounts_by_id,
+        campaigns_count=campaigns_count,
+        narratives=scope_narratives,
+        suspicious_cutoff=suspicious_cutoff,
+    )
+    if use_llm and insight["suspicious_posts"] >= 2:
+        susp_samples, base_samples = _collect_anonymized_samples(
+            scope_posts, accounts_by_id, suspicious_cutoff=suspicious_cutoff
+        )
+        insight = enrich_content_insight_with_llm(
+            insight=insight,
+            scope_label=scope_label,
+            suspicious_samples=susp_samples,
+            baseline_samples=base_samples,
+            narrative_labels=[str(n.get("label") or "") for n in scope_narratives[:6] if n.get("label")],
+        )
+    return insight
+
+
+def _build_campaign_content_insights(
+    *,
+    campaigns: Sequence[Mapping[str, Any]],
+    posts: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    context_labels: Mapping[str, str],
+    use_llm: bool,
+    suspicious_cutoff: float,
+) -> list[dict[str, Any]]:
+    """Build content insights for up to the top 15 coordinated campaigns."""
+    posts_by_acc: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for post in posts:
+        posts_by_acc[str(post.get("account_id") or "")].append(post)
+
+    items: list[dict[str, Any]] = []
+    for camp in list(campaigns)[:15]:
+        cid = str(camp.get("campaign_id") or "")
+        if not cid:
+            continue
+        ctx = str(camp.get("target_context") or "")
+        is_cross = ctx.startswith("cross_target:")
+        member_ids = [str(aid) for aid in (camp.get("account_ids") or ())]
+        camp_posts = [
+            p
+            for aid in member_ids
+            for p in posts_by_acc.get(aid, ())
+            if is_cross or str(p.get("target_context") or "") == ctx
+        ]
+        sig = camp.get("coordination_signals") or {}
+        camp_topic = str((sig.get("conflict_topic") if isinstance(sig, Mapping) else None) or context_labels.get(ctx, ctx))
+        items.append(
+            _build_and_optionally_enrich_insight(
+                scope_type="campaign",
+                scope_key=cid,
+                scope_label=f"Kampagne ({camp_topic})",
+                scope_posts=camp_posts,
+                accounts_by_id=accounts_by_id,
+                campaigns_count=1,
+                scope_narratives=(),
+                use_llm=use_llm,
+                suspicious_cutoff=suspicious_cutoff,
+            )
+        )
+    return items
+
+
 def build_all_content_insights(
     accounts: Sequence[Mapping[str, Any]],
     posts: Sequence[Mapping[str, Any]],
@@ -485,7 +570,6 @@ def build_all_content_insights(
     suspicious_cutoff: float = RISK_WARNING_THRESHOLD,
 ) -> list[dict[str, Any]]:
     """Generate deterministic (and optionally Gemini-enriched) insights for global, topics, and campaigns."""
-    from core.intelligence.llm_synthesizer import enrich_content_insight_with_llm
     from core.intelligence.trends import compute_conflict_and_narrative_insights
 
     ctx_labels = context_labels or {}
@@ -511,46 +595,17 @@ def build_all_content_insights(
         t = str((sig.get("conflict_topic") if isinstance(sig, Mapping) else None) or "Sonstiges")
         camps_by_topic[t] += 1
 
-    def _finalize(
-        *,
-        scope_type: str,
-        scope_key: str,
-        scope_label: str,
-        scope_posts: Sequence[Mapping[str, Any]],
-        camp_cnt: int,
-        scope_narratives: Sequence[Mapping[str, Any]],
-    ) -> dict[str, Any]:
-        insight = build_deterministic_content_insight(
-            scope_type=scope_type,
-            scope_key=scope_key,
-            scope_label=scope_label,
-            posts=scope_posts,
-            accounts_by_id=accounts_by_id,
-            campaigns_count=camp_cnt,
-            narratives=scope_narratives,
-            suspicious_cutoff=suspicious_cutoff,
-        )
-        if use_llm and insight["suspicious_posts"] >= 2:
-            susp_samples, base_samples = _collect_anonymized_samples(
-                scope_posts, accounts_by_id, suspicious_cutoff=suspicious_cutoff
-            )
-            insight = enrich_content_insight_with_llm(
-                insight=insight,
-                scope_label=scope_label,
-                suspicious_samples=susp_samples,
-                baseline_samples=base_samples,
-                narrative_labels=[str(n.get("label") or "") for n in scope_narratives[:6] if n.get("label")],
-            )
-        return insight
-
     results: list[dict[str, Any]] = [
-        _finalize(
+        _build_and_optionally_enrich_insight(
             scope_type="global",
             scope_key="all",
             scope_label="Gesamtlagebild",
             scope_posts=posts,
-            camp_cnt=len(campaigns),
+            accounts_by_id=accounts_by_id,
+            campaigns_count=len(campaigns),
             scope_narratives=active_narratives,
+            use_llm=use_llm,
+            suspicious_cutoff=suspicious_cutoff,
         )
     ]
 
@@ -559,44 +614,27 @@ def build_all_content_insights(
             continue
         topic_narrs = [n for n in active_narratives if str(n.get("conflict_topic") or "") == topic]
         results.append(
-            _finalize(
+            _build_and_optionally_enrich_insight(
                 scope_type="topic",
                 scope_key=topic,
                 scope_label=topic,
                 scope_posts=topic_posts,
-                camp_cnt=camps_by_topic.get(topic, 0),
+                accounts_by_id=accounts_by_id,
+                campaigns_count=camps_by_topic.get(topic, 0),
                 scope_narratives=topic_narrs,
+                use_llm=use_llm,
+                suspicious_cutoff=suspicious_cutoff,
             )
         )
 
-    posts_by_acc: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for post in posts:
-        posts_by_acc[str(post.get("account_id") or "")].append(post)
-
-    for camp in list(campaigns)[:15]:
-        cid = str(camp.get("campaign_id") or "")
-        if not cid:
-            continue
-        ctx = str(camp.get("target_context") or "")
-        is_cross = ctx.startswith("cross_target:")
-        member_ids = [str(aid) for aid in (camp.get("account_ids") or ())]
-        camp_posts = [
-            p
-            for aid in member_ids
-            for p in posts_by_acc.get(aid, ())
-            if is_cross or str(p.get("target_context") or "") == ctx
-        ]
-        sig = camp.get("coordination_signals") or {}
-        camp_topic = str((sig.get("conflict_topic") if isinstance(sig, Mapping) else None) or ctx_labels.get(ctx, ctx))
-        results.append(
-            _finalize(
-                scope_type="campaign",
-                scope_key=cid,
-                scope_label=f"Kampagne ({camp_topic})",
-                scope_posts=camp_posts,
-                camp_cnt=1,
-                scope_narratives=[],
-            )
+    results.extend(
+        _build_campaign_content_insights(
+            campaigns=campaigns,
+            posts=posts,
+            accounts_by_id=accounts_by_id,
+            context_labels=ctx_labels,
+            use_llm=use_llm,
+            suspicious_cutoff=suspicious_cutoff,
         )
-
+    )
     return results

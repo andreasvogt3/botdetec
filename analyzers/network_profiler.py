@@ -111,9 +111,11 @@ def _summarize_campaign_topics(
 
     for post in comp_posts:
         raw_meta = post.get("raw_metadata") or {}
-        for key in ("video_title", "post_title", "source_channel_title", "subreddit"):
-            if raw_meta.get(key):
-                context_hints.append(str(raw_meta[key]))
+        context_hints.extend(
+            str(raw_meta[key])
+            for key in ("video_title", "post_title", "source_channel_title", "subreddit")
+            if raw_meta.get(key)
+        )
         nlp = post.get("nlp_metrics") or {}
         for kw in (nlp.get("narrative_keywords") or nlp.get("cluster_keywords") or ()):
             if kw:

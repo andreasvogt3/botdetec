@@ -391,7 +391,8 @@ def _run_behavior_scoring_and_campaigns(
 
 def _post_to_activity_summary(post: Mapping[str, Any]) -> dict[str, Any]:
     """Build a lightweight activity summary row matching ``DatabaseClient.list_post_activity_summary``."""
-    raw_meta = post.get("raw_metadata") if isinstance(post.get("raw_metadata"), Mapping) else {}
+    raw_meta_val = post.get("raw_metadata")
+    raw_meta: Mapping[str, Any] = raw_meta_val if isinstance(raw_meta_val, Mapping) else {}
     return {
         "post_id": post.get("post_id"),
         "account_id": post.get("account_id"),
@@ -663,15 +664,10 @@ def run_recalibrate(
         post for post in posts if _post_recal_signature(post) != orig_post_sigs[str(post["post_id"])]
     ]
 
-    from core.intelligence.content import build_all_content_insights
-    from core.intelligence.llm_synthesizer import resolve_gemini_config
-
-    api_key, _ = resolve_gemini_config()
-    content_insights = build_all_content_insights(
+    content_insights, _ = _build_content_insights_batch(
         accounts=list(accounts.values()),
         posts=posts,
         campaigns=campaigns,
-        use_llm=bool(api_key),
     )
 
     console.print(
@@ -714,20 +710,37 @@ def run_recalibrate(
     }
 
 
+def _build_content_insights_batch(
+    *,
+    accounts: Sequence[Mapping[str, Any]],
+    posts: Sequence[Mapping[str, Any]],
+    campaigns: Sequence[Mapping[str, Any]],
+    use_llm: bool | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Compute hybrid content insights using Gemini when configured and allowed."""
+    from core.intelligence.content import build_all_content_insights
+    from core.intelligence.llm_synthesizer import resolve_gemini_config
+
+    api_key, model_name = resolve_gemini_config()
+    enable_llm = bool(api_key) if use_llm is None else (use_llm and bool(api_key))
+    mode_desc = f"Hybrid ({model_name})" if enable_llm else "Deterministisch (ohne LLM-Key)"
+    insights = build_all_content_insights(
+        accounts=accounts,
+        posts=posts,
+        campaigns=campaigns,
+        use_llm=enable_llm,
+    )
+    return insights, mode_desc
+
+
 def run_content_insights(
     platform_filter: str | None = None,
     *,
     use_llm: bool | None = None,
 ) -> dict[str, Any]:
     """Generate and persist hybrid PII-free content & framing briefings in PostgreSQL."""
-    from core.intelligence.content import build_all_content_insights
-    from core.intelligence.llm_synthesizer import resolve_gemini_config
-
     console = make_safe_console(width=120)
-    api_key, model_name = resolve_gemini_config()
-    enable_llm = bool(api_key) if use_llm is None else (use_llm and bool(api_key))
-    mode_desc = f"Hybrid ({model_name})" if enable_llm else "Deterministisch (ohne LLM-Key)"
-    console.print(f"[bold cyan]1/2[/bold cyan] Lade Bestand für inhaltliche Auswertung ({mode_desc})...")
+    console.print("[bold cyan]1/2[/bold cyan] Lade Bestand für inhaltliche Auswertung...")
 
     with DatabaseClient() as db:
         accounts = db.list_accounts(platform=platform_filter)
@@ -738,13 +751,15 @@ def run_content_insights(
         console.print("[yellow]Keine Posts für die inhaltliche Auswertung vorhanden.[/yellow]")
         return {"insights": 0, "llm_enriched": 0}
 
-    insights = build_all_content_insights(
+    insights, mode_desc = _build_content_insights_batch(
         accounts=accounts,
         posts=posts,
         campaigns=campaigns,
-        use_llm=enable_llm,
+        use_llm=use_llm,
     )
-    console.print(f"[bold cyan]2/2[/bold cyan] Speichere {len(insights)} PII-freie Inhalts-Briefings in PostgreSQL...")
+    console.print(
+        f"[bold cyan]2/2[/bold cyan] Speichere {len(insights)} PII-freie Inhalts-Briefings ({mode_desc}) in PostgreSQL..."
+    )
     with DatabaseClient() as db:
         written = db.upsert_content_insights(insights)
 

@@ -17,10 +17,7 @@ from typing import Any
 
 from ui.dashboard_data import (
     FILTER_ALL_TOPICS,
-    VIEW_INVESTIGATION,
-    VIEW_NETWORKS,
     VIEW_OVERVIEW,
-    VIEW_SYSTEM,
 )
 from ui.globe_data import EARTH_DOTS_B64, NIGHT_CITY_HUBS
 from ui.visuals import severity_accent_color, topic_rate_accent
@@ -249,18 +246,13 @@ def build_globe_stage_payload(
         "trendDir": str(trends.get("direction") or "Stabil"),
         "trendDelta": float(trends.get("delta_pp") or 0.0),
         "activeTopic": active_topic,
+        "activeView": active_view,
         "allTopicsLabel": FILTER_ALL_TOPICS,
         "topicPills": topic_pills,
         "topicPillItems": topic_pill_items,
         "conflicts": conflicts,
         "arcs": _build_globe_arcs(conflicts, origin_hotspots),
         "narratives": narratives,
-        "navViews": [
-            {"label": "Lagebild", "view": VIEW_OVERVIEW, "active": active_view == VIEW_OVERVIEW},
-            {"label": "Netzwerke", "view": VIEW_NETWORKS, "active": active_view == VIEW_NETWORKS},
-            {"label": "Ermittlung", "view": VIEW_INVESTIGATION, "active": active_view == VIEW_INVESTIGATION},
-            {"label": "System", "view": VIEW_SYSTEM, "active": active_view == VIEW_SYSTEM},
-        ],
     }
 
 

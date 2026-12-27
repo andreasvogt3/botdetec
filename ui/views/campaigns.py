@@ -25,8 +25,55 @@ from ui.theme import (
     risk_color,
     segmented_selector,
 )
-from ui.views.overview_intelligence import build_conflict_platform_heatmap_cached
+from ui.views.overview_intelligence import (
+    build_conflict_platform_heatmap_cached,
+    resolve_scoped_content_insight,
+)
 from ui.visuals import build_mini_arc_gauge_svg
+
+
+def _collect_campaign_posts(
+    selected_camp: Mapping[str, Any],
+    data: DashboardData,
+) -> list[dict[str, Any]]:
+    """Collect posts authored by campaign members within the campaign's target context."""
+    camp_ctx = str(selected_camp.get("target_context") or "")
+    is_cross_target = camp_ctx.startswith("cross_target:")
+    member_ids = [str(aid) for aid in (selected_camp.get("account_ids") or ())]
+    return [
+        post
+        for aid in member_ids
+        for post in data.posts_by_account_all.get(aid, ())
+        if is_cross_target or str(post.get("target_context") or "") == camp_ctx
+    ]
+
+
+def _build_campaign_insight_html(
+    selected_camp: Mapping[str, Any],
+    camp_topic: str,
+    data: DashboardData,
+) -> str:
+    """Resolve and format the hybrid content-insight callout for a campaign briefing card."""
+    camp_id = str(selected_camp.get("campaign_id") or "")
+    camp_insight = resolve_scoped_content_insight(
+        stored_insights=data.content_insights,
+        snapshot_version=data.snapshot_version,
+        scope_type="campaign",
+        scope_key=camp_id,
+        scope_label=f"Kampagne ({camp_topic})",
+        posts=_collect_campaign_posts(selected_camp, data),
+        accounts_by_id=data.accounts_by_id,
+        campaigns_count=1,
+    )
+    if not camp_insight or not str(camp_insight.get("summary") or "").strip():
+        return ""
+    ci_mode = "KI-Synthese" if camp_insight.get("mode") == "hybrid_llm" else "Inhaltlicher Fokus"
+    return (
+        f'<div class="bd-camp-insight">'
+        f'<div class="bd-camp-insight-k">{html.escape(ci_mode)}</div>'
+        f'{html.escape(str(camp_insight["summary"]))}'
+        f"</div>"
+    )
 
 
 def _format_topic_chips_html(
@@ -84,39 +131,8 @@ def _render_campaign_summary_card(
     )
     score_col = risk_color(avg_camp_score)
     gauge_svg = build_mini_arc_gauge_svg(avg_camp_score, color=score_col, width=70, height=38, suffix="")
-
-    camp_id = str(selected_camp.get("campaign_id") or "")
-    camp_ctx_raw = str(selected_camp.get("target_context") or "")
-    is_cross_ctx = camp_ctx_raw.startswith("cross_target:")
-    member_ids = [str(aid) for aid in (selected_camp.get("account_ids") or ())]
-    camp_posts_for_ci = [
-        p
-        for aid in member_ids
-        for p in data.posts_by_account_all.get(aid, ())
-        if is_cross_ctx or str(p.get("target_context") or "") == camp_ctx_raw
-    ]
-    from ui.views.overview_intelligence import resolve_scoped_content_insight
-
     camp_topic = str(coord_sig.get("conflict_topic") or data.context_conflict_topics.get(ctx) or clean_ctx)
-    camp_insight = resolve_scoped_content_insight(
-        stored_insights=data.content_insights,
-        snapshot_version=data.snapshot_version,
-        scope_type="campaign",
-        scope_key=camp_id,
-        scope_label=f"Kampagne ({camp_topic})",
-        posts=camp_posts_for_ci,
-        accounts_by_id=data.accounts_by_id,
-        campaigns_count=1,
-    )
-    camp_insight_html = ""
-    if camp_insight and str(camp_insight.get("summary") or "").strip():
-        ci_mode = "KI-Synthese" if camp_insight.get("mode") == "hybrid_llm" else "Inhaltlicher Fokus"
-        camp_insight_html = (
-            f'<div class="bd-camp-insight">'
-            f'<div class="bd-camp-insight-k">{html.escape(ci_mode)}</div>'
-            f'{html.escape(str(camp_insight["summary"]))}'
-            f"</div>"
-        )
+    camp_insight_html = _build_campaign_insight_html(selected_camp, camp_topic, data)
 
     render_html(
         f"""
@@ -196,13 +212,7 @@ def _render_campaign_graph_panel(
     )
 
     if render_mode == "Live-Konstellation (Physik)":
-        member_ids = list(selected_camp.get("account_ids") or ())
-        camp_posts = [
-            p
-            for aid in member_ids
-            for p in data.posts_by_account_all.get(str(aid), ())
-            if is_cross_target or str(p.get("target_context") or "") == camp_ctx
-        ]
+        camp_posts = _collect_campaign_posts(selected_camp, data)
         payload, edge_counts = build_constellation_payload(
             selected_camp,
             data.accounts_by_id,
