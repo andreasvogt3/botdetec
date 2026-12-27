@@ -132,9 +132,10 @@ botdetec/
 ├── ui/
 │   ├── access.py                     # Read-Only-Modus, Public Privacy Mode & Admin-Unlock
 │   ├── cache.py                      # Gemeinsamer Neon-Pool, Zero-Copy-Snapshot- & Chart-Caching
-│   ├── theme.py                      # OSINT Dark-Slate Design-System, Plotly-Theme & HTML-Cards
+│   ├── theme.py                      # OSINT Obsidian-Glass Design-System, Plotly-Theme & HTML-Cards
+│   ├── visuals.py                    # Inline-SVG-Gauges, Sparklines, Konflikt-Brennpunkt- & Theater-Karten
 │   ├── styles.css                    # Ausgelagertes Dashboard-Stylesheet
-│   ├── geo.py                        # Länder-Aggregation & interaktive Plotly-Weltkarte
+│   ├── geo.py                        # Länder-Aggregation & Konflikt-Radar-Weltkarte (Hotspots & Arcs)
 │   ├── comparison.py                 # Benchmark-Engine für Kanäle, Subreddits, Hashtags, Videos & Posts
 │   ├── dashboard_data.py             # DataFrame-Aufbereitung, Labels, Chips & CSV/JSON-Exporte
 │   ├── sidebar.py                    # Globale Filterleiste, Watchlist-Übersicht & Filter-Engine
@@ -167,11 +168,12 @@ botdetec/
 │   ├── test_reddit_collector.py      # Unit-Tests für Reddit/Arctic-Shift-Parser & Pipeline
 │   ├── test_scorer.py                # Unit-Tests für Bot-Score, FP-Gates & Typ-Klassifikation
 │   ├── test_sota_analyzers.py        # Unit-Tests für Narrativ-Cluster, Entropie, Ko-Aktivität & ML
+│   ├── test_theater_ui_v06.py        # Unit-Tests für Theater-Command-Konflikt-Telemetrie & Inline-SVG-Visuals
 │   └── test_x_scraper.py             # Unit-Tests für SearchTimeline-GraphQL-Parser & Pipeline
 ├── data/
 │   └── raw/                          # Lokale Rohdaten-Exporte (*.json, über .gitignore ausgeschlossen)
 ├── .streamlit/
-│   └── config.toml                   # Deep-Slate Dark Theme & minimal Toolbar
+│   └── config.toml                   # Obsidian Dark Theme & minimal Toolbar
 ├── app.py                            # Streamlit Threat-Intelligence Dashboard (ohne ML-Startlast)
 ├── main.py                           # Zentraler CLI-Einstiegspunkt (inkl. recalibrate & purge-expired)
 ├── CHANGELOG.md                      # Versionshistorie (Keep a Changelog)
@@ -291,13 +293,14 @@ python3 main.py fetch-x --hashtag <HASHTAG> --max 50 --source playwright
 
 In der schlanken **Sidebar** findest du die Navigation über **4 Arbeitsbereiche**, direkte Schnellfilter für **Plattform** (`Alle · YT · RD · X`) und **Themen-/Konfliktfeld** sowie eingeklappte **Erweiterte Filter** (YouTube-Kanal, Video / Post / Hashtag, Mindest-Bot-Score, Bot-Typ) inkl. *Filter zurücksetzen*.
 
-### 1. Lagebild
-- **4 Executive-KPIs:** Analysierte Accounts, Hochverdächtige (`>= 70`) inkl. Trend-Delta, erkannte Kampagnen und Ø Bot-Score inkl. Top-Konfliktfeld.
-- **Above-the-Fold Hero-Split:** Links der umschaltbare Hauptchart (*Aktivitätstrend · Konfliktthemen · Weltkarte*), rechts kompakte Kernbefunde, dominierende Motive und Top-Narrative inkl. PII-freiem Markdown-Briefing-Export.
-- **4 flache Detail-Tabs:** *Herkunft & Zeiten* (Länder-Lift, 24h-UTC-Schlafphasen, Geo-Zeit-Diskrepanz & Weltkarten-CSV), *Ziele & Motive* (5 Motiv-Kategorien, betroffene Ziele, entschärfte Domains), *Risiko & Plattformen* (Typ-Mix & Score-Verteilung) sowie *Top-Auffälligkeiten* mit 1-Klick-Sprung ins Account-Dossier.
+### 1. Lagebild (Konflikt-Kommandozentrale & Themen-Dossier)
+- **Top-Themen-Filterleiste & 4 Executive-KPIs:** Direkter 1-Klick-Wechsel zwischen allen geopolitischen/thematischen Konfliktfeldern, pulsierender Lage-Status, Trend-Delta und dominierendes Konfliktfeld.
+- **Global Conflict Radar & Konflikt-Brennpunkte:** Links die umschaltbare Hauptansicht (*Konflikt-Radar-Weltkarte* mit pulsierenden Hotspot-Ringen & Telemetrie-Verbindungen, *Tagesverlauf*, *Konflikt-Ranking*, *Konflikt × Plattform Matrix*); rechts **Konflikt-Brennpunkt-Karten** mit 14-Tage-Sparklines, Plattform-Split (`YT/X/RD`), Keywords und 1-Klick-Fokus ins Themen-Dossier; darunter **Aktive Narrative Pulse-Karten** mit Mini-Gauges.
+- **Dediziertes Konflikt- & Themen-Dossier:** Bei Auswahl eines Konfliktfelds erscheint der Theater-Header mit **Radial-Bedrohungs-Gauge (0–100)**, leuchtendem **Narrativ- & Motiv-Fluss (`Sankey`)** und **24h-UTC Aktivitäts-Radar (Polar-Uhr)**.
+- **4 flache Detail-Tabs:** *Herkunft & Zeitzonen* (Länder-Lift, 24h-UTC-Polar-Radar, Geo-Zeit-Diskrepanz & CSV), *Ziele & Motive* (Sankey-Fluss, 5 Motiv-Kategorien, betroffene Ziele, entschärfte Domains), *Risiko & Kohorten* sowie *Top-Auffälligkeiten* mit 1-Klick-Sprung ins Account-Dossier.
 
 ### 2. Netzwerke & Vergleich
-- **Koordinierte Kampagnen:** Interaktiver **NetworkX-/Plotly-Graph** zielbezogener und zielübergreifender (`cross_target:<plattform>`) Bot-Cluster mit Konfliktthema, extrahierten Narrativ-Keywords (`topic_keywords`), Kanten-Filtern (`Alle`, `Text-Cluster`, `Narrativ-Cluster`, `Ko-Aktivität`, `Copy-Paste`, `Sync-Burst`, Antwortketten) und **★ frühestem Account**.
+- **Kampagnen-Konstellation & Konflikt × Plattform Matrix:** Leuchtender **NetworkX-/Plotly-Konstellations-Graph** mit Neon-Kanten-Halos, doppeltem Fokus-Ring um **★ Patient Zero**, Konflikt × Plattform Heatmap-Matrix, Risk-Gauge-Kampagnen-Briefing, extrahierten `topic_keywords` und Kanten-Filtern (`Alle`, `Text-Cluster`, `Narrativ-Cluster`, `Ko-Aktivität`, `Copy-Paste`, `Sync-Burst`, Antwortketten).
 - **Quellen-Benchmark:** Direktvergleich auf drei Ebenen (*Kanäle, Subreddits & Hashtags*, *Videos & Reddit-Posts*, *Plattformen*) anhand einer risikocodierten Vergleichsmatrix (inkl. CSV-Export) sowie vier synchronisierter Charts (Ø Bot-Score & Bot-Rate, 100%-Typ-Mix, Box-Plot, Länder-Heatmap / 24h-UTC-Profil).
 
 ### 3. Ermittlung
