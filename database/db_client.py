@@ -51,7 +51,7 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
         raw_url = database_url or os.getenv("DATABASE_URL")
         if not raw_url:
             raise ValueError(
-                "DATABASE_URL is not set. Run `neon env pull` or set DATABASE_URL in .env."
+                "DATABASE_URL is not set. Set a PostgreSQL connection URL (e.g. Aiven, Neon, or local Postgres) in .env."
             )
 
         self.database_url = _ensure_sslmode(raw_url)
@@ -134,8 +134,10 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
         self,
         accounts: Sequence[Mapping[str, Any]],
         page_size: int = 500,
+        *,
+        touch_updated_at: bool = True,
     ) -> int:
-        """Batch-upsert account records into Neon using psycopg2.extras.execute_values."""
+        """Batch-upsert account records using psycopg2.extras.execute_values."""
         if not accounts:
             return 0
 
@@ -144,7 +146,13 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
             str(acc["account_id"]): acc for acc in accounts
         }
 
-        query = """
+        timestamp_updates = (
+            ",\n                last_seen_at = NOW(),\n                updated_at = NOW()"
+            if touch_updated_at
+            else ""
+        )
+
+        query = f"""
             INSERT INTO accounts (
                 account_id,
                 platform,
@@ -177,9 +185,7 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
                 bot_score = EXCLUDED.bot_score,
                 bot_type = EXCLUDED.bot_type,
                 indicators = EXCLUDED.indicators,
-                profile_metadata = EXCLUDED.profile_metadata,
-                last_seen_at = NOW(),
-                updated_at = NOW();
+                profile_metadata = EXCLUDED.profile_metadata{timestamp_updates};
         """
 
         values = [
@@ -215,8 +221,10 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
         self,
         posts: Sequence[Mapping[str, Any]],
         page_size: int = 500,
+        *,
+        touch_updated_at: bool = True,
     ) -> int:
-        """Batch-upsert post records into Neon using psycopg2.extras.execute_values."""
+        """Batch-upsert post records using psycopg2.extras.execute_values."""
         if not posts:
             return 0
 
@@ -224,7 +232,9 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
             str(p["post_id"]): p for p in posts
         }
 
-        query = """
+        updated_at_clause = ",\n                updated_at = NOW()" if touch_updated_at else ""
+
+        query = f"""
             INSERT INTO posts (
                 post_id,
                 platform,
@@ -259,8 +269,7 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
                 cluster_id = EXCLUDED.cluster_id,
                 nlp_metrics = EXCLUDED.nlp_metrics,
                 behavior_metrics = EXCLUDED.behavior_metrics,
-                raw_metadata = EXCLUDED.raw_metadata,
-                updated_at = NOW();
+                raw_metadata = EXCLUDED.raw_metadata{updated_at_clause};
         """
 
         values = [

@@ -20,9 +20,13 @@ on:
         type: boolean
         default: false
       recalibrate_with_nlp:
-        description: "Globales MiniLM-Narrativ-Clustering über den gesamten Neon-Bestand ausführen"
+        description: "Globales MiniLM-Narrativ-Clustering über den gesamten Bestand ausführen"
         type: boolean
         default: false
+      force_recalibrate:
+        description: "Globale Rekalibrierung bei manuellem Lauf erzwingen"
+        type: boolean
+        default: true
 
 concurrency:
   group: watchlist-scan
@@ -63,8 +67,23 @@ jobs:
       - name: Purge expired data (30-day TTL)
         run: python3 main.py purge --days 30
 
-      - name: Recalibrate global signals, metadata backfill & campaigns
+      - name: Recalibrate global signals, metadata backfill & campaigns (1x täglich / manuell)
         run: |
+          UTC_HOUR=$((10#$(date -u +%H)))
+          SHOULD_RECAL="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.force_recalibrate }}" = "true" ] || [ "${{ inputs.recalibrate_with_nlp }}" = "true" ]; then
+              SHOULD_RECAL="true"
+            fi
+          elif [ "$UTC_HOUR" -lt 3 ]; then
+            SHOULD_RECAL="true"
+          fi
+
+          if [ "$SHOULD_RECAL" != "true" ]; then
+            echo "Überspringe globale Rekalibrierung (geplant 1x täglich im 00:00-02:59 UTC Fenster; aktuell ${UTC_HOUR}:xx UTC)."
+            exit 0
+          fi
+
           RECAL_FLAGS=""
           if [ "${{ inputs.recalibrate_with_nlp }}" = "true" ]; then
             RECAL_FLAGS="--with-nlp"
