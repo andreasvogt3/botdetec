@@ -33,7 +33,7 @@ from ui.dashboard_data import (
     build_accounts_dataframe,
     extract_yt_channel_label,
 )
-from ui.theme import get_logo_data_uri, render_html, segmented_selector
+from ui.theme import get_banner_data_uri, get_logo_data_uri, render_html, segmented_selector
 
 _PLATFORM_PILL_LABELS: dict[str, str] = {
     FILTER_ALL_PLATFORMS: "Alle",
@@ -140,26 +140,34 @@ def _sync_active_view_from_nav() -> None:
 
 
 def _render_compact_brand(data: DashboardData) -> None:
-    logo_uri = get_logo_data_uri()
-    logo_html = (
-        f'<img src="{logo_uri}" class="bd-brand-logo" style="width:42px; height:42px;" alt="Bot Detector" />'
-        if logo_uri
-        else ""
-    )
+    banner_uri = get_banner_data_uri()
+    if banner_uri:
+        brand_visual_html = (
+            '<div class="bd-brand-banner-wrap">'
+            f'<img src="{banner_uri}" class="bd-brand-banner" alt="Bot Detector — Detect • Analyze • OSINT" />'
+            "</div>"
+        )
+    else:
+        logo_uri = get_logo_data_uri()
+        logo_html = (
+            f'<img src="{logo_uri}" class="bd-brand-logo" style="width:42px; height:42px;" alt="Bot Detector" />'
+            if logo_uri
+            else ""
+        )
+        brand_visual_html = (
+            f'<div class="bd-brand-row" style="gap:0.65rem;">'
+            f'{logo_html}<div class="bd-brand-title" style="font-size:1.0rem;">BOT DETECTOR</div>'
+            "</div>"
+        )
     acc_str = f"{len(data.accounts):,}".replace(",", ".")
     posts_str = f"{len(data.posts):,}".replace(",", ".")
     render_html(
         f"""
         <div class="bd-brand" style="padding-bottom:0.65rem; margin-bottom:0.65rem;">
-            <div class="bd-brand-row" style="gap:0.65rem;">
-                {logo_html}
-                <div>
-                    <div class="bd-brand-title" style="font-size:1.0rem;">BOT DETECTOR</div>
-                    <div class="bd-brand-sub" style="margin-top:0.15rem;">
-                        <span class="bd-dot"></span>
-                        {acc_str} Acc · {posts_str} Posts
-                    </div>
-                </div>
+            {brand_visual_html}
+            <div class="bd-brand-sub" style="margin-top:0.5rem;">
+                <span class="bd-dot"></span>
+                {acc_str} Acc · {posts_str} Posts
             </div>
         </div>
         """
