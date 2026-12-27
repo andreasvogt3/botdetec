@@ -142,25 +142,27 @@ def _sync_active_view_from_nav() -> None:
 def _render_compact_brand(data: DashboardData) -> None:
     logo_uri = get_logo_data_uri()
     logo_html = (
-        f'<img src="{logo_uri}" class="bd-brand-logo" style="width:38px; height:38px;" alt="Bot Detector" />'
+        f'<img src="{logo_uri}" class="bd-brand-logo" style="width:42px; height:42px;" alt="Bot Detector" />'
         if logo_uri
         else ""
     )
+    acc_str = f"{len(data.accounts):,}".replace(",", ".")
+    posts_str = f"{len(data.posts):,}".replace(",", ".")
     render_html(
         f"""
         <div class="bd-brand" style="padding-bottom:0.65rem; margin-bottom:0.65rem;">
-            <div class="bd-brand-row" style="gap:0.6rem;">
+            <div class="bd-brand-row" style="gap:0.65rem;">
                 {logo_html}
                 <div>
                     <div class="bd-brand-title" style="font-size:1.0rem;">BOT DETECTOR</div>
                     <div class="bd-brand-sub" style="margin-top:0.15rem;">
                         <span class="bd-dot"></span>
-                        {len(data.accounts):,} Acc · {len(data.posts):,} Posts
+                        {acc_str} Acc · {posts_str} Posts
                     </div>
                 </div>
             </div>
         </div>
-        """.replace(",", ".")
+        """
     )
 
 
