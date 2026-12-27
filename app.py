@@ -17,6 +17,7 @@ from ui.cache import (
     META_CACHE_TTL_SECONDS,
     get_db_client,
     load_account_labels_cached,
+    load_content_insights_cached,
     load_core_snapshot,
     load_watchlist_cached,
 )
@@ -209,6 +210,7 @@ def _load_dashboard_data() -> DashboardData | None:
         core = load_core_snapshot(omit_post_text=is_permanent_privacy_mode())
         watchlist_items = load_watchlist_cached()
         account_labels = load_account_labels_cached()
+        content_insights = load_content_insights_cached()
     except Exception as exc:
         st.error(_format_db_connection_error(exc))
         return None
@@ -229,6 +231,7 @@ def _load_dashboard_data() -> DashboardData | None:
         total_high_risk_all=core.total_high_risk_all,
         context_conflict_topics=core.context_conflict_topics,
         available_conflict_topics=core.available_conflict_topics,
+        content_insights=content_insights,
     )
 
 

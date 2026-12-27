@@ -6,6 +6,27 @@ Das Format orientiert sich an [Keep a Changelog](https://keepachangelog.com/de/1
 
 ---
 
+## [v0.0.7-alpha] – 2026-12-27
+
+### Hinzugefügt
+- **Hybride automatische Inhalts-, Framing- & Rhetorik-Auswertung (`core/intelligence/content.py`, `core/intelligence/llm_synthesizer.py`):**
+  - **Ebene 1 (Immer aktiv, 0 € & Zero-Dependencies):** Deterministische Framing- & Tonalitäts-Analyse in 6 OSINT-Kategorien (*Eskalation & Bedrohung*, *Medien- & Institutionskritik*, *Empörung & Polarisierung*, *Finanz- & Krypto-Köder*, *Appell & Mobilisierung*, *Sachlich / Diskursiv*) inkl. **Direktvergleich Auffällig (`≥ 40`) vs. organische Baseline (`< 40`)** sowie 5 Rhetorik-Detektoren (*Copy-Paste-Talking-Points*, *ALL-CAPS-Eskalation*, *Whataboutism & Suggestivfragen*, *Link-/Kontakt-CTAs*, *Themen-Hijacking*).
+  - **Ebene 2 (Optionaler Batch-KI-Redakteur via Gemini Flash):** Wenn `GEMINI_API_KEY` in `.env` bzw. als GitHub-Actions-Secret gesetzt ist, reichert der Batch-Job die Auswertungen über die Gemini-REST-API (Zero-SDK, strikt anonymisierte & PII-bereinigte Textproben, JSON-Schema-Validierung + automatischer Fallback auf Ebene 1) mit redaktionellen deutschen Überschriften, 2–3-Satz-Synthesen, Hauptthesen und Klartext-Titeln für Narrativ-Cluster an.
+- **Persistente PII-freie Tabelle `content_insights`, CLI & CI (`database/schema.sql`, `database/db_client.py`, `pipeline/runner.py`, `main.py`, `.github/workflows/watchlist_scan.yml`):**
+  - Neue Tabelle `content_insights` speichert ausschließlich abstrahierte, PII-freie Briefings (100 % kompatibel mit `PUBLIC_PRIVACY_MODE` / `omit_post_text=True` und 0 ms Latenz auf Streamlit Cloud).
+  - Neuer CLI-Befehl `python3 main.py insights [--platform ...] [--no-llm]`, automatische Aktualisierung am Ende von `recalibrate` sowie in jedem 3h-Watchlist-CI-Lauf.
+- **Nahtlose Dashboard- & Report-Integration (`ui/views/overview_intelligence.py`, `ui/views/overview.py`, `ui/views/campaigns.py`, `ui/visuals.py`, `core/intelligence/report.py`):**
+  - **Konflikt-Dossier:** Neuer 2-spaltiger Block **„Inhaltliche Auswertung“** (Modus-Badge, Datenbasis, Synthese, Hauptthesen, Rhetorik-Chips + horizontaler **Framing-Vergleich Auffällig vs. Baseline**) sowie aufgewertete Klartext-Titel auf Narrativ-Karten.
+  - **Kampagnen-Briefing:** Kompakter Callout **„Inhaltlicher Fokus“** direkt in der Kampagnen-Karte.
+  - **Markdown-Export (`.md`):** Neuer Abschnitt `5. Inhaltliche Auswertung & Framing-Vergleich`.
+
+### Qualitätssicherung
+- Neue Test-Suite `tests/test_content_insights_v07.py`: Framing-Klassifikation, PII-Anonymisierung, Auffällig-vs.-Baseline-Lift, Gemini-Fallback & gemockte Hybrid-Anreicherung inkl. PII-Scrubber, HTML-Escaping, Markdown-Export und CLI-Parser.
+- `ruff check` & `mypy`: 0 Fehler in allen 32 geprüften Dateien (McCabe `C901 <= 15`).
+- `pytest`: **83/83 Tests bestanden** + visuelle Chromium-Verifikation des Konflikt-Dossiers (`0 JS-Fehler`).
+
+---
+
 ## [v0.0.6-alpha] – 2026-12-26
 
 ### Geändert & Neu gestaltet

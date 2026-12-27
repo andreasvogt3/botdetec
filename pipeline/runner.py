@@ -663,9 +663,21 @@ def run_recalibrate(
         post for post in posts if _post_recal_signature(post) != orig_post_sigs[str(post["post_id"])]
     ]
 
+    from core.intelligence.content import build_all_content_insights
+    from core.intelligence.llm_synthesizer import resolve_gemini_config
+
+    api_key, _ = resolve_gemini_config()
+    content_insights = build_all_content_insights(
+        accounts=list(accounts.values()),
+        posts=posts,
+        campaigns=campaigns,
+        use_llm=bool(api_key),
+    )
+
     console.print(
-        f"[bold cyan]4/4[/bold cyan] Schreibe geänderte Datensätze & Kampagnen nach PostgreSQL "
-        f"({len(changed_accounts)}/{len(accounts)} Accounts, {len(changed_posts)}/{len(posts)} Posts)..."
+        f"[bold cyan]4/4[/bold cyan] Schreibe geänderte Datensätze, Kampagnen & Inhalts-Auswertungen nach PostgreSQL "
+        f"({len(changed_accounts)}/{len(accounts)} Accounts, {len(changed_posts)}/{len(posts)} Posts, "
+        f"{len(content_insights)} Content-Insights)..."
     )
     with DatabaseClient() as db:
         if changed_accounts:
@@ -673,6 +685,8 @@ def run_recalibrate(
         if changed_posts:
             db.upsert_posts(changed_posts, touch_updated_at=False)
         db.replace_campaigns(campaigns, target_contexts=all_contexts)
+        if content_insights:
+            db.upsert_content_insights(content_insights)
 
     anom_cnt = sum(1 for v in anomalies_by_acc.values() if v.get("is_ml_anomaly"))
     al_state = (
@@ -680,20 +694,66 @@ def run_recalibrate(
         if al_result.get("active")
         else f"wartet auf Labels ({al_result['bot_labels']}/{al_result['min_per_class']} Bot, {al_result['human_labels']}/{al_result['min_per_class']} Mensch)"
     )
+    llm_cnt = sum(1 for item in content_insights if item.get("mode") == "hybrid_llm")
     console.print(
         f"[bold green]Rekalibrierung abgeschlossen:[/bold green] {len(accounts)} Accounts "
         f"({len(changed_accounts)} aktualisiert), {len(changed_posts)}/{len(posts)} Posts aktualisiert, "
-        f"{len(campaigns)} Kampagnen, {anom_cnt} IsolationForest-Ausreißer, Active Learning: {al_state}."
+        f"{len(campaigns)} Kampagnen, {len(content_insights)} Inhalts-Briefings ({llm_cnt} KI-angereichert), "
+        f"{anom_cnt} IsolationForest-Ausreißer, Active Learning: {al_state}."
     )
     return {
         "accounts": len(accounts),
         "updated_accounts": len(changed_accounts),
         "updated_posts": len(changed_posts),
         "campaigns": len(campaigns),
+        "content_insights": len(content_insights),
+        "llm_enriched": llm_cnt,
         "anomalies": anom_cnt,
         "backfilled": backfilled,
         "active_learning": bool(al_result.get("active")),
     }
+
+
+def run_content_insights(
+    platform_filter: str | None = None,
+    *,
+    use_llm: bool | None = None,
+) -> dict[str, Any]:
+    """Generate and persist hybrid PII-free content & framing briefings in PostgreSQL."""
+    from core.intelligence.content import build_all_content_insights
+    from core.intelligence.llm_synthesizer import resolve_gemini_config
+
+    console = make_safe_console(width=120)
+    api_key, model_name = resolve_gemini_config()
+    enable_llm = bool(api_key) if use_llm is None else (use_llm and bool(api_key))
+    mode_desc = f"Hybrid ({model_name})" if enable_llm else "Deterministisch (ohne LLM-Key)"
+    console.print(f"[bold cyan]1/2[/bold cyan] Lade Bestand für inhaltliche Auswertung ({mode_desc})...")
+
+    with DatabaseClient() as db:
+        accounts = db.list_accounts(platform=platform_filter)
+        posts = db.list_posts(platform=platform_filter)
+        campaigns = db.list_campaigns(platform=platform_filter)
+
+    if not posts:
+        console.print("[yellow]Keine Posts für die inhaltliche Auswertung vorhanden.[/yellow]")
+        return {"insights": 0, "llm_enriched": 0}
+
+    insights = build_all_content_insights(
+        accounts=accounts,
+        posts=posts,
+        campaigns=campaigns,
+        use_llm=enable_llm,
+    )
+    console.print(f"[bold cyan]2/2[/bold cyan] Speichere {len(insights)} PII-freie Inhalts-Briefings in PostgreSQL...")
+    with DatabaseClient() as db:
+        written = db.upsert_content_insights(insights)
+
+    llm_cnt = sum(1 for item in insights if item.get("mode") == "hybrid_llm")
+    console.print(
+        f"[bold green]Inhaltliche Auswertung fertig:[/bold green] {written} Briefings gespeichert "
+        f"({llm_cnt} KI-Synthese, {written - llm_cnt} deterministisch)."
+    )
+    return {"insights": written, "llm_enriched": llm_cnt}
 
 
 def run_analyze(

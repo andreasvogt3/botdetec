@@ -639,3 +639,132 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
 
         return self.run_read_with_retry(_fetch)
 
+    def upsert_content_insights(
+        self,
+        insights: Sequence[Mapping[str, Any]],
+    ) -> int:
+        """Idempotently ensure ``content_insights`` exists and upsert PII-free editorial briefings."""
+        if not insights:
+            return 0
+
+        deduped: dict[tuple[str, str], Mapping[str, Any]] = {
+            (str(item["scope_type"]), str(item["scope_key"])): item for item in insights
+        }
+        ddl = """
+            CREATE TABLE IF NOT EXISTS content_insights (
+                scope_type TEXT NOT NULL CHECK (scope_type IN ('global', 'topic', 'campaign')),
+                scope_key TEXT NOT NULL,
+                headline TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                key_theses JSONB NOT NULL DEFAULT '[]'::jsonb,
+                framing_profile JSONB NOT NULL DEFAULT '[]'::jsonb,
+                rhetoric_signals JSONB NOT NULL DEFAULT '[]'::jsonb,
+                narrative_titles JSONB NOT NULL DEFAULT '{}'::jsonb,
+                sample_posts INTEGER NOT NULL DEFAULT 0,
+                suspicious_posts INTEGER NOT NULL DEFAULT 0,
+                baseline_posts INTEGER NOT NULL DEFAULT 0,
+                confidence TEXT NOT NULL DEFAULT 'Gering',
+                mode TEXT NOT NULL DEFAULT 'deterministic',
+                model_name TEXT,
+                generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (scope_type, scope_key)
+            );
+        """
+        query = """
+            INSERT INTO content_insights (
+                scope_type,
+                scope_key,
+                headline,
+                summary,
+                key_theses,
+                framing_profile,
+                rhetoric_signals,
+                narrative_titles,
+                sample_posts,
+                suspicious_posts,
+                baseline_posts,
+                confidence,
+                mode,
+                model_name,
+                generated_at
+            )
+            VALUES %s
+            ON CONFLICT (scope_type, scope_key) DO UPDATE SET
+                headline = EXCLUDED.headline,
+                summary = EXCLUDED.summary,
+                key_theses = EXCLUDED.key_theses,
+                framing_profile = EXCLUDED.framing_profile,
+                rhetoric_signals = EXCLUDED.rhetoric_signals,
+                narrative_titles = EXCLUDED.narrative_titles,
+                sample_posts = EXCLUDED.sample_posts,
+                suspicious_posts = EXCLUDED.suspicious_posts,
+                baseline_posts = EXCLUDED.baseline_posts,
+                confidence = EXCLUDED.confidence,
+                mode = EXCLUDED.mode,
+                model_name = EXCLUDED.model_name,
+                generated_at = EXCLUDED.generated_at;
+        """
+        values = [
+            (
+                str(item["scope_type"]),
+                str(item["scope_key"]),
+                str(item.get("headline") or ""),
+                str(item.get("summary") or ""),
+                Json(list(item.get("key_theses") or ())),
+                Json(list(item.get("framing_profile") or ())),
+                Json(list(item.get("rhetoric_signals") or ())),
+                Json(dict(item.get("narrative_titles") or {})),
+                int(item.get("sample_posts") or 0),
+                int(item.get("suspicious_posts") or 0),
+                int(item.get("baseline_posts") or 0),
+                str(item.get("confidence") or "Gering"),
+                str(item.get("mode") or "deterministic"),
+                item.get("model_name"),
+                item.get("generated_at"),
+            )
+            for item in deduped.values()
+        ]
+
+        def _exec_insights() -> int:
+            with self.get_connection() as conn, conn.cursor() as cur:
+                cur.execute(ddl)
+                execute_values(cur, query, values, page_size=100)
+            return len(values)
+
+        return self.run_write_with_retry(_exec_insights)
+
+    def list_content_insights(self) -> list[dict[str, Any]]:
+        """Return stored PII-free content insights (gracefully empty if table not yet migrated)."""
+
+        def _fetch_insights() -> list[dict[str, Any]]:
+            with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT to_regclass('public.content_insights') AS tbl;")
+                reg = cur.fetchone()
+                if not reg or not reg.get("tbl"):
+                    return []
+                cur.execute(
+                    """
+                    SELECT
+                        scope_type,
+                        scope_key,
+                        headline,
+                        summary,
+                        key_theses,
+                        framing_profile,
+                        rhetoric_signals,
+                        narrative_titles,
+                        sample_posts,
+                        suspicious_posts,
+                        baseline_posts,
+                        confidence,
+                        mode,
+                        model_name,
+                        generated_at
+                    FROM content_insights
+                    ORDER BY scope_type ASC, scope_key ASC;
+                    """
+                )
+                return [dict(row) for row in cur.fetchall()]
+
+        return self.run_read_with_retry(_fetch_insights)
+

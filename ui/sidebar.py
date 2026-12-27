@@ -71,6 +71,7 @@ class DashboardData:
     total_high_risk_all: int | None = None
     context_conflict_topics: dict[str, str] = field(default_factory=dict)
     available_conflict_topics: list[str] = field(default_factory=list)
+    content_insights: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

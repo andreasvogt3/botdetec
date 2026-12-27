@@ -12,11 +12,11 @@ def _append_hotspot_table(lines: list[str], hotspots: Sequence[Mapping[str, Any]
     if not hotspots:
         return
     lines.extend(["", "| Land | Accounts | Verdächtig | Bot-Anteil | Lift vs. Baseline |", "|---|---:|---:|---:|---:|"])
-    for row in hotspots[:8]:
-        lines.append(
-            f"| {row['country']} ({row['iso2']}) | {row['accounts']} | {row['suspicious']} "
-            f"| {row['bot_rate_pct']:.1f} % | {row['lift']:.2f}× |"
-        )
+    lines.extend(
+        f"| {row['country']} ({row['iso2']}) | {row['accounts']} | {row['suspicious']} "
+        f"| {row['bot_rate_pct']:.1f} % | {row['lift']:.2f}× |"
+        for row in hotspots[:8]
+    )
 
 
 def _append_goals_section(lines: list[str], goals: Mapping[str, Any]) -> None:
@@ -31,25 +31,58 @@ def _append_goals_section(lines: list[str], goals: Mapping[str, Any]) -> None:
             "|---|---:|---:|",
         ]
     )
-    for motive in goals["motives"]:
-        lines.append(f"| {motive['label']} | {motive['count']} | {motive['share_pct']:.1f} % |")
+    lines.extend(f"| {motive['label']} | {motive['count']} | {motive['share_pct']:.1f} % |" for motive in goals["motives"])
 
     if goals["top_targets"]:
         lines.extend(["", "### Meistbetroffene Ziele", ""])
-        for tgt in goals["top_targets"][:5]:
-            lines.append(
-                f"- **{tgt['label']}** ({tgt['platform'].upper()}): {tgt['suspicious']} auffällige / "
-                f"{tgt['accounts']} Accounts ({tgt['bot_rate_pct']:.1f} %)"
-            )
+        lines.extend(
+            f"- **{tgt['label']}** ({tgt['platform'].upper()}): {tgt['suspicious']} auffällige / "
+            f"{tgt['accounts']} Accounts ({tgt['bot_rate_pct']:.1f} %)"
+            for tgt in goals["top_targets"][:5]
+        )
     if goals["top_domains"]:
         doms = ", ".join(f"`{d['domain']}` ({d['count']})" for d in goals["top_domains"][:6])
         lines.extend(["", f"**Häufigste verlinkte Domains (defanged):** {doms}"])
+
+
+def _append_content_insight_section(lines: list[str], insight: Mapping[str, Any] | None) -> None:
+    if not insight or not insight.get("summary"):
+        return
+    mode_lbl = (
+        f"Hybrid KI-Synthese ({insight.get('model_name') or 'LLM'})"
+        if insight.get("mode") == "hybrid_llm"
+        else "Deterministische Text- & Framing-Heuristik"
+    )
+    lines.extend(
+        [
+            "",
+            "## 5. Inhaltliche Auswertung & Framing-Vergleich",
+            "",
+            f"- **Fokus:** {insight.get('headline') or '-'}",
+            f"- **Methode:** {mode_lbl} · Basis: {int(insight.get('suspicious_posts') or 0)} auffällige / "
+            f"{int(insight.get('sample_posts') or 0)} Texte · Konfidenz: {insight.get('confidence') or 'Gering'}",
+            f"- **Zusammenfassung:** {insight['summary']}",
+        ]
+    )
+    lines.extend(f"  - {thesis}" for thesis in (insight.get("key_theses") or ())[:4])
+    framing = [
+        r
+        for r in (insight.get("framing_profile") or ())
+        if float(r.get("suspicious_pct") or 0) > 0 or float(r.get("baseline_pct") or 0) > 0
+    ]
+    if framing:
+        lines.extend(["", "| Framing / Tonalität | Auffällig (≥ 40) | Baseline (< 40) | Delta |", "|---|---:|---:|---:|"])
+        lines.extend(
+            f"| {row['label']} | {float(row['suspicious_pct']):.1f} % | {float(row['baseline_pct']):.1f} % | {float(row['delta_pp']):+.1f} Pp. |"
+            for row in framing
+        )
 
 
 def render_intelligence_markdown(
     briefing: Mapping[str, Any],
     *,
     active_pills: Sequence[str] = (),
+    content_insight: Mapping[str, Any] | None = None,
 ) -> str:
     """Render a shareable, PII-free German Markdown OSINT briefing report."""
     summary = briefing["summary"]
@@ -78,6 +111,7 @@ def render_intelligence_markdown(
     _append_hotspot_table(lines, origin["country_hotspots"])
     _append_goals_section(lines, briefing["goals"])
     _append_narratives_and_trends_section(lines, briefing.get("narratives") or {}, briefing.get("trends") or {})
+    _append_content_insight_section(lines, content_insight)
     lines.extend(["", "---", f"*{METHODOLOGY_DISCLAIMER}*", ""])
     return "\n".join(lines)
 
@@ -100,14 +134,14 @@ def _append_narratives_and_trends_section(
         )
     if conflicts:
         lines.extend(["", "| Themen-/Konfliktfeld | Accounts | Verdächtig | Bot-Anteil |", "|---|---:|---:|---:|"])
-        for row in conflicts[:6]:
-            lines.append(
-                f"| {row['topic']} | {row['accounts']} | {row['suspicious']} | {row['bot_rate_pct']:.1f} % |"
-            )
+        lines.extend(
+            f"| {row['topic']} | {row['accounts']} | {row['suspicious']} | {row['bot_rate_pct']:.1f} % |"
+            for row in conflicts[:6]
+        )
     if active_narrs:
         lines.extend(["", "### Aktive Narrative (PII-freie Schlüsselbegriffe)", ""])
-        for n in active_narrs[:6]:
-            lines.append(
-                f"- **{n['label']}** ({n['conflict_topic']} · {n['platform'].upper()}): "
-                f"{n['accounts']} Accounts / {n['posts']} Posts"
-            )
+        lines.extend(
+            f"- **{n['label']}** ({n['conflict_topic']} · {n['platform'].upper()}): "
+            f"{n['accounts']} Accounts / {n['posts']} Posts"
+            for n in active_narrs[:6]
+        )

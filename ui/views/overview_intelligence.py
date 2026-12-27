@@ -10,7 +10,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from core.intelligence import render_intelligence_markdown
+from core.intelligence import (
+    build_deterministic_content_insight,
+    render_intelligence_markdown,
+)
 from ui.cache import CORE_CACHE_TTL_SECONDS, register_derived_cache
 from ui.theme import (
     PALETTE,
@@ -19,7 +22,7 @@ from ui.theme import (
     render_html,
     style_risk_cell,
 )
-from ui.visuals import topic_rate_accent
+from ui.visuals import build_content_insight_card_html, topic_rate_accent
 
 _UTC_TICK_VALS: list[int] = list(range(0, 24, 2))
 _UTC_TICK_TEXT: list[str] = [f"{h:02d}:00" for h in _UTC_TICK_VALS]
@@ -32,10 +35,15 @@ def build_briefing_markdown_cached(
     scope_key: tuple[Any, ...],
     active_pills: tuple[str, ...],
     _briefing: Mapping[str, Any],
+    _content_insight: Mapping[str, Any] | None = None,
 ) -> bytes:
     """Render and cache UTF-8 Markdown briefing bytes for the active filter scope."""
     del snapshot_version, scope_key
-    return render_intelligence_markdown(_briefing, active_pills=active_pills).encode("utf-8")
+    return render_intelligence_markdown(
+        _briefing,
+        active_pills=active_pills,
+        content_insight=_content_insight,
+    ).encode("utf-8")
 
 
 def _add_quiet_window_vrects(fig: go.Figure, q_start: int, q_end: int) -> None:
@@ -523,6 +531,141 @@ def render_hero_insights_column(briefing: Mapping[str, Any]) -> None:
             for n in narratives[:4]
         )
         render_html(rows_html)
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=12, show_spinner=False)
+def _compute_live_content_insight_cached(
+    snapshot_version: int,
+    scope_type: str,
+    scope_key: str,
+    scope_label: str,
+    campaigns_count: int,
+    _posts: Sequence[Mapping[str, Any]],
+    _accounts_by_id: Mapping[str, Mapping[str, Any]],
+    _narratives: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Compute and cache Layer 1 deterministic content insight on-the-fly when post texts exist."""
+    del snapshot_version
+    return build_deterministic_content_insight(
+        scope_type=scope_type,
+        scope_key=scope_key,
+        scope_label=scope_label,
+        posts=_posts,
+        accounts_by_id=_accounts_by_id,
+        campaigns_count=campaigns_count,
+        narratives=_narratives,
+    )
+
+
+def resolve_scoped_content_insight(
+    *,
+    stored_insights: Mapping[tuple[str, str], Mapping[str, Any]],
+    snapshot_version: int,
+    scope_type: str,
+    scope_key: str,
+    scope_label: str,
+    posts: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    campaigns_count: int = 0,
+    narratives: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any] | None:
+    """Resolve stored hybrid DB insight first, falling back to live Layer 1 when texts exist."""
+    stored = stored_insights.get((scope_type, scope_key))
+    if stored and str(stored.get("summary") or "").strip():
+        return dict(stored)
+    has_text = any(str(p.get("text") or "").strip() for p in posts)
+    if not has_text:
+        return None
+    return _compute_live_content_insight_cached(
+        snapshot_version,
+        scope_type,
+        scope_key,
+        scope_label,
+        campaigns_count,
+        posts,
+        accounts_by_id,
+        narratives,
+    )
+
+
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=12, show_spinner=False)
+def build_framing_comparison_figure_cached(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    _framing_profile: Sequence[Mapping[str, Any]],
+    height: int = 245,
+) -> go.Figure | None:
+    """Build a compact horizontal grouped bar chart comparing suspicious vs. baseline framing."""
+    del snapshot_version, scope_key
+    active = [
+        r
+        for r in _framing_profile
+        if float(r.get("suspicious_pct") or 0.0) > 0.0 or float(r.get("baseline_pct") or 0.0) > 0.0
+    ]
+    if not active:
+        return None
+    ordered = sorted(active, key=lambda r: (float(r.get("suspicious_pct") or 0.0), float(r.get("delta_pp") or 0.0)))
+    labels = [str(r["label"]) for r in ordered]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name="Baseline (< 40)",
+            y=labels,
+            x=[float(r.get("baseline_pct") or 0.0) for r in ordered],
+            orientation="h",
+            marker_color="rgba(148, 163, 184, 0.38)",
+            hovertemplate="<b>%{y}</b><br>Baseline: %{x:.1f} %<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Auffällig (≥ 40)",
+            y=labels,
+            x=[float(r.get("suspicious_pct") or 0.0) for r in ordered],
+            orientation="h",
+            marker_color=PALETTE["critical"],
+            customdata=[float(r.get("delta_pp") or 0.0) for r in ordered],
+            hovertemplate="<b>%{y}</b><br>Auffällig: <b>%{x:.1f} %</b> (Delta: %{customdata:+.1f} Pp.)<extra></extra>",
+        )
+    )
+    apply_plotly_theme(fig, height=height, title="Framing & Tonalität (Auffällig vs. Baseline)")
+    fig.update_layout(
+        barmode="group",
+        bargap=0.26,
+        xaxis={"title": "Anteil Posts (%)", "range": [0, 105]},
+        yaxis_title="",
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.03, "x": 1.0, "xanchor": "right"},
+        margin={"t": 58, "b": 30, "l": 10, "r": 14},
+    )
+    return fig
+
+
+def render_content_insight_panel(
+    snapshot_version: int,
+    scope_key: tuple[Any, ...],
+    insight: Mapping[str, Any] | None,
+) -> None:
+    """Render the calm 2-column Content & Framing evaluation block inside Konflikt-Dossier."""
+    if not insight:
+        st.caption(
+            "Inhaltliche Auswertung wird beim nächsten automatischen Scan (`python3 main.py insights`) "
+            "PII-frei in der Datenbank aktualisiert."
+        )
+        return
+
+    framing = insight.get("framing_profile") or []
+    fig_framing = build_framing_comparison_figure_cached(snapshot_version, scope_key, framing, height=255)
+    if fig_framing is not None:
+        text_col, chart_col = st.columns([1.25, 1.0])
+        with text_col:
+            render_html(build_content_insight_card_html(insight))
+        with chart_col:
+            st.plotly_chart(fig_framing, width="stretch", config=PLOTLY_CONFIG)
+    else:
+        render_html(build_content_insight_card_html(insight))
 
 
 def render_conflict_dossier_body(

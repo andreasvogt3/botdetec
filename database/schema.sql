@@ -172,4 +172,26 @@ BEGIN
     END LOOP;
 END $$;
 
+CREATE TABLE IF NOT EXISTS content_insights (
+    scope_type TEXT NOT NULL CHECK (scope_type IN ('global', 'topic', 'campaign')),
+    scope_key TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    key_theses JSONB NOT NULL DEFAULT '[]'::jsonb,
+    framing_profile JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rhetoric_signals JSONB NOT NULL DEFAULT '[]'::jsonb,
+    narrative_titles JSONB NOT NULL DEFAULT '{}'::jsonb,
+    sample_posts INTEGER NOT NULL DEFAULT 0,
+    suspicious_posts INTEGER NOT NULL DEFAULT 0,
+    baseline_posts INTEGER NOT NULL DEFAULT 0,
+    confidence TEXT NOT NULL DEFAULT 'Gering',
+    mode TEXT NOT NULL DEFAULT 'deterministic',
+    model_name TEXT,
+    generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (scope_type, scope_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_content_insights_scope_type
+    ON content_insights (scope_type, generated_at DESC);
+
 

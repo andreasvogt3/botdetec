@@ -266,14 +266,17 @@ def build_narrative_pulse_cards_html(
     narratives: Sequence[Mapping[str, Any]],
     *,
     limit: int = 6,
+    title_overrides: Mapping[str, str] | None = None,
 ) -> str:
     """Build a responsive 3-column grid of PII-free Narrative Pulse cards with Ø Bot-Score and summary."""
     items = list(narratives)[:limit]
     if not items:
         return ""
+    overrides = title_overrides or {}
     cards: list[str] = []
     for item in items:
-        label = str(item.get("label") or "-")
+        raw_label = str(item.get("label") or "-")
+        display_title = str(overrides.get(raw_label) or "").strip() or raw_label
         topic = str(item.get("conflict_topic") or "Sonstiges")
         plat = str(item.get("platform") or "").lower()
         accs = int(item.get("accounts") or 0)
@@ -284,6 +287,11 @@ def build_narrative_pulse_cards_html(
         gauge_svg = build_mini_arc_gauge_svg(avg_score, color=accent, suffix="")
         plat_cls = "bd-plat-yt" if plat == "youtube" else ("bd-plat-rd" if plat == "reddit" else "bd-plat-x")
         plat_lbl = "YT" if plat == "youtube" else ("RD" if plat == "reddit" else "X")
+        kw_sub_html = (
+            f'<div class="bd-narr-kw-sub" title="{html.escape(raw_label)}">Begriffe: {html.escape(raw_label)}</div>'
+            if display_title != raw_label
+            else ""
+        )
         summary_html = (
             f'<div class="bd-narr-card-desc">{html.escape(summary)}</div>'
             if summary
@@ -301,12 +309,56 @@ def build_narrative_pulse_cards_html(
             f'      <div class="bd-narr-gauge-lbl">Ø Score</div>'
             f"    </div>"
             f"  </div>"
-            f'  <div class="bd-narr-card-title" title="{html.escape(label)}">{html.escape(label)}</div>'
+            f'  <div class="bd-narr-card-title" title="{html.escape(display_title)}">{html.escape(display_title)}</div>'
+            f"  {kw_sub_html}"
             f"  {summary_html}"
             f'  <div class="bd-narr-card-meta">{accs} Acc · {posts} Posts · {html.escape(str(item.get("source") or "Cluster"))}</div>'
             f"</div>"
         )
     return f'<div class="bd-narr-card-grid">{"".join(cards)}</div>'
+
+
+def build_content_insight_card_html(insight: Mapping[str, Any]) -> str:
+    """Build an obsidian-glass editorial Content & Framing insight card (100% PII-free)."""
+    is_llm = str(insight.get("mode") or "") == "hybrid_llm"
+    accent = "#A78BFA" if is_llm else "#38BDF8"
+    model_lbl = str(insight.get("model_name") or "Gemini").split("/")[-1]
+    badge_txt = f"KI-Synthese · {model_lbl}" if is_llm else "Automatische Text- & Framing-Heuristik"
+    susp_cnt = int(insight.get("suspicious_posts") or 0)
+    sample_cnt = int(insight.get("sample_posts") or 0)
+    conf = str(insight.get("confidence") or "Gering")
+    meta_txt = f"Basis: {susp_cnt} auffällige / {sample_cnt} Texte · Konfidenz: {conf}"
+
+    headline = str(insight.get("headline") or "Inhaltliche Auswertung")
+    summary = str(insight.get("summary") or "")
+    theses = [str(t).strip() for t in (insight.get("key_theses") or ()) if str(t).strip()][:4]
+    theses_html = (
+        '<ul class="bd-content-theses">'
+        + "".join(f"<li>{html.escape(t)}</li>" for t in theses)
+        + "</ul>"
+        if theses
+        else ""
+    )
+    rhetoric = list(insight.get("rhetoric_signals") or ())[:4]
+    rh_chips = "".join(
+        f'<span class="bd-chip">{html.escape(str(r.get("label") or ""))} ({int(r.get("count") or 0)}x)</span>'
+        for r in rhetoric
+        if r.get("label")
+    )
+    rh_row = f'<div class="bd-chip-row">{rh_chips}</div>' if rh_chips else ""
+
+    return (
+        f'<div class="bd-content-panel" style="--ci-accent:{accent};">'
+        f'  <div class="bd-content-head">'
+        f'    <span class="bd-content-badge"><span class="bd-pulse-dot" style="--dot:{accent};"></span>{html.escape(badge_txt)}</span>'
+        f'    <span class="bd-content-meta">{html.escape(meta_txt)}</span>'
+        f"  </div>"
+        f'  <div class="bd-content-headline">{html.escape(headline)}</div>'
+        f'  <div class="bd-content-summary">{html.escape(summary)}</div>'
+        f"  {theses_html}"
+        f"  {rh_row}"
+        f"</div>"
+    )
 
 
 def build_theater_hero_banner_html(

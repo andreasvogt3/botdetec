@@ -70,9 +70,11 @@ from ui.views.overview_intelligence import (
     build_trend_figure_cached,
     render_cohorts_and_campaigns_geo_panel,
     render_conflict_dossier_body,
+    render_content_insight_panel,
     render_goals_detail_panel,
     render_hero_insights_column,
     render_origin_detail_panel,
+    resolve_scoped_content_insight,
 )
 from ui.visuals import (
     build_conflict_card_html,
@@ -208,6 +210,8 @@ def _render_compact_top_bar(
     filters: FilterState,
     scoped: ScopedData,
     briefing: Mapping[str, Any],
+    *,
+    content_insight: Mapping[str, Any] | None = None,
 ) -> None:
     """Render the obsidian-glass Theater Command header bar with live threat pulse and briefing export."""
     summary = briefing["summary"]
@@ -248,7 +252,11 @@ def _render_compact_top_bar(
     with btn_col:
         st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
         md_bytes = build_briefing_markdown_cached(
-            data.snapshot_version, scoped.scope_key, tuple(scoped.active_pills), briefing
+            data.snapshot_version,
+            scoped.scope_key,
+            tuple(scoped.active_pills),
+            briefing,
+            content_insight,
         )
         st.download_button(
             label="Briefing (.md)",
@@ -414,6 +422,7 @@ def _render_conflicts_and_trends_tab(
     briefing: Mapping[str, Any],
     *,
     is_dossier_mode: bool = False,
+    title_overrides: Mapping[str, str] | None = None,
 ) -> None:
     """Render Tab 1: Trends, Conflict Ranking, Conflict x Platform Matrix, and Brennpunkt Deck."""
     narr = briefing.get("narratives") or {}
@@ -456,10 +465,15 @@ def _render_conflicts_and_trends_tab(
             _render_conflict_brennpunkt_deck(conflicts, data.available_conflict_topics, briefing)
 
     if not is_dossier_mode:
-        _render_narrative_pulse_section(briefing)
+        _render_narrative_pulse_section(briefing, title_overrides=title_overrides)
 
 
-def _render_narrative_pulse_section(briefing: Mapping[str, Any], *, heading: str = "Aktive Narrative") -> None:
+def _render_narrative_pulse_section(
+    briefing: Mapping[str, Any],
+    *,
+    heading: str = "Aktive Narrative",
+    title_overrides: Mapping[str, str] | None = None,
+) -> None:
     """Render the 3-column PII-free Narrative Pulse Cards strip with Ø Bot-Score & German summaries."""
     narratives = (briefing.get("narratives") or {}).get("active_narratives") or []
     findings = (briefing.get("summary") or {}).get("key_findings") or []
@@ -472,7 +486,7 @@ def _render_narrative_pulse_section(briefing: Mapping[str, Any], *, heading: str
             subtitle="PII-freie Begriffs-Cluster — Ø Score (0–100) zeigt die mittlere Bot-Auffälligkeit der beteiligten Accounts",
             badge=badge_txt,
         )
-        render_html(build_narrative_pulse_cards_html(narratives, limit=6))
+        render_html(build_narrative_pulse_cards_html(narratives, limit=6, title_overrides=title_overrides))
 
     if findings:
         with st.expander("Executive Kernaussagen (Zusammenfassung)", expanded=not narratives):
@@ -485,6 +499,7 @@ def _render_conflict_theater_dossier(
     filters: FilterState,
     scoped: ScopedData,
     briefing: Mapping[str, Any],
+    content_insight: Mapping[str, Any] | None = None,
 ) -> None:
     """Render Mode B: Dedicated immersive Conflict & Topic Theater Deep-Dive."""
     topic = filters.selected_conflict_topic
@@ -504,8 +519,14 @@ def _render_conflict_theater_dossier(
             briefing.get("trends") or {},
         )
     )
+    render_content_insight_panel(data.snapshot_version, scoped.scope_key, content_insight)
     render_conflict_dossier_body(data.snapshot_version, scoped.scope_key, briefing)
-    _render_narrative_pulse_section(briefing, heading=f"Top-Narrative im Konfliktfeld: {topic}")
+    title_overrides = (content_insight or {}).get("narrative_titles") if isinstance(content_insight, Mapping) else None
+    _render_narrative_pulse_section(
+        briefing,
+        heading=f"Top-Narrative im Konfliktfeld: {topic}",
+        title_overrides=title_overrides if isinstance(title_overrides, Mapping) else None,
+    )
 
 
 def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
@@ -666,10 +687,26 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
     )
 
     is_dossier_mode = filters.selected_conflict_topic != FILTER_ALL_TOPICS
+    ci_scope_type = "topic" if is_dossier_mode else "global"
+    ci_scope_key = filters.selected_conflict_topic if is_dossier_mode else "all"
+    ci_scope_label = filters.selected_conflict_topic if is_dossier_mode else "Gesamtlagebild"
+    content_insight = resolve_scoped_content_insight(
+        stored_insights=data.content_insights,
+        snapshot_version=data.snapshot_version,
+        scope_type=ci_scope_type,
+        scope_key=ci_scope_key,
+        scope_label=ci_scope_label,
+        posts=scoped.posts_by_selected_accounts,
+        accounts_by_id=data.accounts_by_id,
+        campaigns_count=len(scoped.campaigns),
+        narratives=(briefing.get("narratives") or {}).get("active_narratives") or (),
+    )
+    title_overrides = (content_insight or {}).get("narrative_titles") if isinstance(content_insight, Mapping) else None
+
     if is_dossier_mode:
-        _render_compact_top_bar(data, filters, scoped, briefing)
+        _render_compact_top_bar(data, filters, scoped, briefing, content_insight=content_insight)
         _render_topic_command_strip(data, filters)
-        _render_conflict_theater_dossier(data, filters, scoped, briefing)
+        _render_conflict_theater_dossier(data, filters, scoped, briefing, content_insight=content_insight)
     else:
         _render_3d_globe_command_hero(data, filters, briefing)
         _render_executive_kpis(scoped, briefing)
@@ -679,10 +716,16 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         expanded=False,
     ):
         if not is_dossier_mode:
+            if content_insight:
+                render_content_insight_panel(data.snapshot_version, scoped.scope_key, content_insight)
             _, dl_col = st.columns([4.8, 1.2])
             with dl_col:
                 md_bytes = build_briefing_markdown_cached(
-                    data.snapshot_version, scoped.scope_key, tuple(scoped.active_pills), briefing
+                    data.snapshot_version,
+                    scoped.scope_key,
+                    tuple(scoped.active_pills),
+                    briefing,
+                    content_insight,
                 )
                 st.download_button(
                     label="Briefing (.md)",
@@ -702,7 +745,13 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
             ]
         )
         with tab_conflicts:
-            _render_conflicts_and_trends_tab(data, scoped, briefing, is_dossier_mode=is_dossier_mode)
+            _render_conflicts_and_trends_tab(
+                data,
+                scoped,
+                briefing,
+                is_dossier_mode=is_dossier_mode,
+                title_overrides=title_overrides if isinstance(title_overrides, Mapping) else None,
+            )
         with tab_origin:
             _render_world_map_tab(data, filters, scoped, briefing)
         with tab_goals:

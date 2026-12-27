@@ -39,6 +39,7 @@ jobs:
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -80,7 +81,8 @@ jobs:
           fi
 
           if [ "$SHOULD_RECAL" != "true" ]; then
-            echo "Überspringe globale Rekalibrierung (geplant 1x täglich im 00:00-02:59 UTC Fenster; aktuell ${UTC_HOUR}:xx UTC)."
+            echo "Überspringe globale Rekalibrierung — aktualisiere aber hybride Inhalts-Briefings..."
+            python3 main.py insights
             exit 0
           fi
 

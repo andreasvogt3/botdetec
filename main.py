@@ -38,6 +38,7 @@ from pipeline.runner import (
 from pipeline.runner import (
     run_analyze,
     run_analyze_files,
+    run_content_insights,
     run_recalibrate,
 )
 from scripts.inspect_data import inspect_raw_file
@@ -53,6 +54,7 @@ __all__ = [
     "run_analyze_files",
     "run_clear_db",
     "run_collect",
+    "run_content_insights",
     "run_fetch_reddit",
     "run_fetch_x",
     "run_fetch_youtube",
@@ -751,6 +753,22 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         help="Report how many rows would be purged without deleting anything.",
     )
 
+    insights_parser = subparsers.add_parser(
+        "insights",
+        help="Generate hybrid PII-free content, framing & rhetoric briefings (deterministic + optional Gemini Flash).",
+    )
+    insights_parser.add_argument(
+        "--platform",
+        choices=_PLATFORMS,
+        default=None,
+        help="Optional platform filter.",
+    )
+    insights_parser.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Force pure deterministic mode even if GEMINI_API_KEY is set.",
+    )
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
@@ -827,6 +845,10 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], Any]] = {
         due_only=a.due_only,
     ),
     "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform, with_nlp=a.with_nlp),
+    "insights": lambda a: run_content_insights(
+        platform_filter=a.platform,
+        use_llm=False if a.no_llm else None,
+    ),
     "purge": lambda a: run_purge(days=a.days, dry_run=a.dry_run),
     "clear-db": lambda a: run_clear_db(
         confirmed=a.yes,

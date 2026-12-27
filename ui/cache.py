@@ -184,6 +184,21 @@ def load_account_labels_cached() -> dict[str, dict[str, Any]]:
     return db.run_read_with_retry(db.list_account_labels)
 
 
+@st.cache_resource(ttl=META_CACHE_TTL_SECONDS, show_spinner=False)
+def load_content_insights_cached() -> dict[tuple[str, str], dict[str, Any]]:
+    """Load stored PII-free hybrid content insights indexed by ``(scope_type, scope_key)``."""
+    db = get_db_client()
+    try:
+        rows = db.run_read_with_retry(db.list_content_insights)
+    except Exception:
+        return {}
+    return {
+        (str(r["scope_type"]), str(r["scope_key"])): dict(r)
+        for r in rows
+        if isinstance(r, Mapping) and r.get("scope_type") and r.get("scope_key")
+    }
+
+
 @register_derived_cache
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
 def get_accounts_df_cached(
@@ -417,6 +432,7 @@ def clear_all_dashboard_caches() -> None:
     load_core_snapshot.clear()
     load_watchlist_cached.clear()
     load_account_labels_cached.clear()
+    load_content_insights_cached.clear()
     for cached_fn in _DERIVED_CACHES:
         cached_fn.clear()
     st.cache_data.clear()

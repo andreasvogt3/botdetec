@@ -85,6 +85,39 @@ def _render_campaign_summary_card(
     score_col = risk_color(avg_camp_score)
     gauge_svg = build_mini_arc_gauge_svg(avg_camp_score, color=score_col, width=70, height=38, suffix="")
 
+    camp_id = str(selected_camp.get("campaign_id") or "")
+    camp_ctx_raw = str(selected_camp.get("target_context") or "")
+    is_cross_ctx = camp_ctx_raw.startswith("cross_target:")
+    member_ids = [str(aid) for aid in (selected_camp.get("account_ids") or ())]
+    camp_posts_for_ci = [
+        p
+        for aid in member_ids
+        for p in data.posts_by_account_all.get(aid, ())
+        if is_cross_ctx or str(p.get("target_context") or "") == camp_ctx_raw
+    ]
+    from ui.views.overview_intelligence import resolve_scoped_content_insight
+
+    camp_topic = str(coord_sig.get("conflict_topic") or data.context_conflict_topics.get(ctx) or clean_ctx)
+    camp_insight = resolve_scoped_content_insight(
+        stored_insights=data.content_insights,
+        snapshot_version=data.snapshot_version,
+        scope_type="campaign",
+        scope_key=camp_id,
+        scope_label=f"Kampagne ({camp_topic})",
+        posts=camp_posts_for_ci,
+        accounts_by_id=data.accounts_by_id,
+        campaigns_count=1,
+    )
+    camp_insight_html = ""
+    if camp_insight and str(camp_insight.get("summary") or "").strip():
+        ci_mode = "KI-Synthese" if camp_insight.get("mode") == "hybrid_llm" else "Inhaltlicher Fokus"
+        camp_insight_html = (
+            f'<div class="bd-camp-insight">'
+            f'<div class="bd-camp-insight-k">{html.escape(ci_mode)}</div>'
+            f'{html.escape(str(camp_insight["summary"]))}'
+            f"</div>"
+        )
+
     render_html(
         f"""
         <div class="bd-panel" style="border-top:2.5px solid {score_col};">
@@ -127,6 +160,7 @@ def _render_campaign_summary_card(
                 Kontext: <span style="color:#CBD5E1;">{html.escape(clean_ctx)}</span><br>
                 Erster Post: <span style="color:#CBD5E1;">{html.escape(format_dt_short(selected_camp.get('first_post_at'), empty='-'))}</span>
             </div>
+            {camp_insight_html}
             {topic_chips_html}
         </div>
         """
