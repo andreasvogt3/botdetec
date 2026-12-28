@@ -73,9 +73,10 @@ class TestTextSignals(unittest.TestCase):
             classify_conflict_topic("Bundestag Debatte", ["CDU, SPD und AfD streiten über Schuldenbremse"]),
             "Deutschland & Europa",
         )
+        # Crypto spam is modeled as Bot-Motive / Bot-Type, never as a geopolitical conflict topic
         self.assertEqual(
             classify_conflict_topic("Free Bitcoin Airdrop", ["Send ETH or BTC to claim your Solana payout"]),
-            "Krypto & Finanz-Spam",
+            "Sonstiges",
         )
 
     def test_conflict_classification_avoids_substring_false_positives_and_normalizes_legacy(self) -> None:
@@ -97,7 +98,8 @@ class TestTextSignals(unittest.TestCase):
         self.assertEqual(normalize_conflict_topic("Iran"), "Iran / Persischer Golf")
         self.assertEqual(normalize_conflict_topic("Taiwan / China"), "Taiwan / Indopazifik")
         self.assertEqual(normalize_conflict_topic("Innenpolitik & Medien"), "Deutschland & Europa")
-        self.assertEqual(normalize_conflict_topic("Krypto / Finanzen"), "Krypto & Finanz-Spam")
+        self.assertEqual(normalize_conflict_topic("Krypto / Finanzen"), "Sonstiges")
+        self.assertEqual(normalize_conflict_topic("Krypto & Finanz-Spam"), "Sonstiges")
         self.assertEqual(normalize_conflict_topic("USA / Kuba"), "USA / Kuba & Venezuela")
 
     def test_normalize_text_fingerprint_ignores_handles_and_urls(self) -> None:

@@ -119,8 +119,9 @@ def get_db_client() -> DatabaseClient:
 
 
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=2, show_spinner=False)
-def load_core_snapshot(*, omit_post_text: bool = False) -> CoreSnapshot:
+def load_core_snapshot(*, omit_post_text: bool = False, _taxonomy_rev: int = 2) -> CoreSnapshot:
     """Load accounts, posts, and campaigns once in a single connection and build lookup tables."""
+    del _taxonomy_rev
     db = get_db_client()
     raw = db.load_dashboard_core(omit_post_text=omit_post_text)
 

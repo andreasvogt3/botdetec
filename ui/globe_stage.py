@@ -219,10 +219,15 @@ def build_globe_stage_payload(
     if int(summary.get("suspicious_count") or 0) == 0:
         threat_index = 0.0
 
-    # Order top pills by active conflict priority first, then remaining topics (excluding Sonstiges)
-    prioritized_topics: list[str] = [str(c["topic"]) for c in conflicts if c["topic"] in available_topics]
-    for topic in available_topics:
-        if topic != "Sonstiges" and topic not in prioritized_topics:
+    # Order top pills by active conflict priority first, then remaining normalized topics (excluding Sonstiges)
+    norm_available: list[str] = []
+    for raw_t in available_topics:
+        nt = normalize_conflict_topic(raw_t)
+        if nt != "Sonstiges" and nt not in norm_available:
+            norm_available.append(nt)
+    prioritized_topics: list[str] = [str(c["topic"]) for c in conflicts if c["topic"] in norm_available]
+    for topic in norm_available:
+        if topic not in prioritized_topics:
             prioritized_topics.append(topic)
     topic_pills = [FILTER_ALL_TOPICS, *prioritized_topics[:7]]
     topic_pill_items = [

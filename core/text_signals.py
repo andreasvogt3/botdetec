@@ -243,24 +243,13 @@ CONFLICT_TOPIC_CATALOG: tuple[ConflictTopicSpec, ...] = (
         prefix_markers=("bundestag", "bundesregier", "migrationsdebatte", "eu-politik"),
         legacy_aliases=("Innenpolitik & Medien",),
     ),
-    ConflictTopicSpec(
-        name="Krypto & Finanz-Spam",
-        short_label="Krypto-Spam",
-        group="Spam",
-        lat=None,
-        lon=None,
-        exact_markers=(
-            "bitcoin", "btc", "eth", "ethereum", "usdt", "tether", "solana", "sol", "xrp",
-            "airdrop", "seed phrase", "forex", "payout", "nft", "memecoin",
-            "altcoin", "binance", "coinbase", "trading bot", "passives einkommen",
-        ),
-        prefix_markers=("krypto", "crypto", "blockchain"),
-        legacy_aliases=("Krypto / Finanzen",),
-    ),
 )
 
+# Retired non-conflict categories (e.g., crypto scam is modeled as Bot-Motive / Bot-Type, not a conflict)
+_RETIRED_TOPIC_ALIASES: frozenset[str] = frozenset({"krypto / finanzen", "krypto & finanz-spam"})
+
 _TOPIC_BY_NAME: dict[str, ConflictTopicSpec] = {spec.name: spec for spec in CONFLICT_TOPIC_CATALOG}
-_TOPIC_ALIAS_MAP: dict[str, str] = {}
+_TOPIC_ALIAS_MAP: dict[str, str] = {alias: "Sonstiges" for alias in _RETIRED_TOPIC_ALIASES}
 for _spec in CONFLICT_TOPIC_CATALOG:
     _TOPIC_ALIAS_MAP[_spec.name.lower()] = _spec.name
     for _alias in _spec.legacy_aliases:

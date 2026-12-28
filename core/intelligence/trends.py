@@ -417,7 +417,14 @@ def _assemble_conflict_breakdown(
                 "top_keywords": kws[:4],
             }
         )
-    rows.sort(key=lambda r: (-int(r["suspicious"]), -float(r["bot_rate_pct"]), str(r["topic"])))
+    rows.sort(
+        key=lambda r: (
+            str(r["topic"]) == "Sonstiges",
+            -int(r["suspicious"]),
+            -float(r["bot_rate_pct"]),
+            str(r["topic"]),
+        )
+    )
     return rows
 
 
@@ -440,10 +447,13 @@ def compute_conflict_and_narrative_insights(
     active_narratives = _extract_active_narratives(
         posts, campaigns, accounts_by_id, context_labels, suspicious_cutoff
     )
+    named_active = [
+        row for row in conflict_breakdown if str(row["topic"]) != "Sonstiges" and int(row["suspicious"]) > 0
+    ]
     dominant_conflict = (
-        conflict_breakdown[0]
-        if (conflict_breakdown and int(conflict_breakdown[0]["suspicious"]) > 0)
-        else None
+        named_active[0]
+        if named_active
+        else (conflict_breakdown[0] if (conflict_breakdown and int(conflict_breakdown[0]["suspicious"]) > 0) else None)
     )
     return {
         "conflict_breakdown": conflict_breakdown,
