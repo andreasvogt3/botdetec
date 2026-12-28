@@ -57,6 +57,18 @@ def _build_synthesis_prompt(
     rhetoric_lines = [
         f"- {r['label']} ({r['count']}x)" for r in (insight.get("rhetoric_signals") or ())
     ]
+    arg_lines = [
+        f"- {a['label']}: {a['suspicious_pct']}% auffällig vs. {a['baseline_pct']}% Baseline (Delta {a['delta_pp']:+.1f} Pp.)"
+        for a in (insight.get("argument_profile") or ())
+        if int(a.get("suspicious_count") or 0) > 0 or int(a.get("baseline_count") or 0) > 0
+    ]
+    ctx_lines = [
+        f"- {c['title']} ({c['suspicious_posts']}/{c['total_posts']} auffällige Posts)"
+        for c in (insight.get("discussed_contexts") or ())[:4]
+    ]
+    lift_terms = ", ".join(
+        f"{t['term']} ({t['lift']}x)" for t in (insight.get("distinctive_terms") or ())[:6]
+    )
     susp_block = "\n".join(f"- {s}" for s in suspicious_samples[:24]) or "- (keine)"
     base_block = "\n".join(f"- {s}" for s in baseline_samples[:10]) or "- (keine)"
     narr_block = "\n".join(f"- {lbl}" for lbl in narrative_labels[:6]) or "- (keine)"
@@ -66,6 +78,11 @@ def _build_synthesis_prompt(
         f"Bereich: {scope_label}\n"
         f"Datenbasis: {insight.get('suspicious_posts', 0)} auffällige Beiträge (Score >= 40) vs. "
         f"{insight.get('baseline_posts', 0)} Baseline-Beiträge (< 40).\n\n"
+        "Inhaltliche Argumentationslinien (Auffällig vs. Baseline):\n"
+        f"{chr(10).join(arg_lines) or '- Keine eindeutige Dominanz'}\n\n"
+        "Meistdiskutierte Auslöser / Videos & Threads:\n"
+        f"{chr(10).join(ctx_lines) or '- Keine'}\n\n"
+        f"Überrepräsentierte Begriffe auffälliger Accounts: {lift_terms or 'keine'}\n\n"
         "Gemessene Framing-Verteilung:\n"
         f"{chr(10).join(framing_lines) or '- Keine dominanten Framings'}\n\n"
         "Erkannte Rhetorik-Signale:\n"
@@ -77,12 +94,13 @@ def _build_synthesis_prompt(
         "Rohe Keyword-Cluster-Namen (falls vorhanden, übersetze in je einen kurzen deutschen Klartext-Titel max. 6 Wörter):\n"
         f"{narr_block}\n\n"
         "REGELN:\n"
-        "1. Schreibe ausschließlich auf sachlichem, journalistischem Deutsch.\n"
-        "2. Keine Account-Namen, keine URLs, keine wörtlichen Zitate — nur abstrahierte inhaltliche Einordnung.\n"
-        "3. Formuliere vorsichtig/heuristisch (z. B. 'auffällige Accounts betonen...', niemals 'bewiesene Bots').\n"
-        "4. Antworte ausschließlich als JSON-Objekt mit genau diesen Feldern:\n"
-        '   {"headline": "5-9 Wörter", "summary": "2-3 klare Sätze", '
-        '"key_theses": ["These 1", "These 2", "These 3"], '
+        "1. Schreibe ausschließlich auf sachlichem, journalistischem Deutsch — fokussiere dich auf KONKRETE INHALTE, Positionen und Streitlinien statt bloßer Prozent-Statistiken.\n"
+        "2. Arbeite klar heraus, WAS auffällige Accounts inhaltlich anders betonen als normale Nutzer.\n"
+        "3. Keine Account-Namen, keine URLs, keine wörtlichen Zitate — nur abstrahierte inhaltliche Einordnung.\n"
+        "4. Formuliere vorsichtig/heuristisch (z. B. 'auffällige Accounts betonen...', niemals 'bewiesene Bots').\n"
+        "5. Antworte ausschließlich als JSON-Objekt mit genau diesen Feldern:\n"
+        '   {"headline": "6-10 Wörter mit inhaltlichem Kern", "summary": "2-4 gehaltvolle, konkrete Sätze", '
+        '"key_theses": ["Inhaltliche These 1", "Inhaltliche These 2", "Inhaltliche These 3", "Inhaltliche These 4"], '
         '"narrative_titles": {"<Original-Cluster-Name>": "Deutscher Klartext-Titel"}}\n'
     )
 

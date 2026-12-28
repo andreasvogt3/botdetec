@@ -1329,6 +1329,142 @@ div[data-testid="stButtonGroup"] button[aria-pressed="true"] {
     color: #7DD3FC;
     margin-bottom: 0.22rem;
 }
+.bd-chip-lift {
+    border-color: rgba(56, 189, 248, 0.36);
+    background: rgba(56, 189, 248, 0.11);
+    color: #BAE6FD;
+}
+.bd-subpanel {
+    background: linear-gradient(155deg, rgba(12, 22, 42, 0.80) 0%, rgba(5, 11, 24, 0.84) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 14px;
+    padding: 0.88rem 1.02rem;
+    margin-bottom: 0.72rem;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.bd-subpanel-kicker {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #7DD3FC;
+    margin-bottom: 0.48rem;
+}
+.bd-subpanel-sub {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #94A3B8;
+    margin: -0.22rem 0 0.45rem 0;
+}
+.bd-subpanel-subhead {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.64rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #A78BFA;
+    margin: 0.48rem 0 0.32rem 0;
+}
+.bd-axis-list, .bd-trigger-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.56rem;
+}
+.bd-axis-row, .bd-trigger-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+}
+.bd-axis-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+.bd-axis-label {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: #F1F5F9;
+}
+.bd-axis-nums {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: #E2E8F0;
+    white-space: nowrap;
+}
+.bd-axis-base {
+    color: #64748B;
+    font-weight: 500;
+}
+.bd-axis-delta {
+    display: inline-block;
+    padding: 0.04rem 0.38rem;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    margin-left: 0.2rem;
+}
+.bd-delta-pos {
+    background: rgba(239, 68, 68, 0.16);
+    color: #FCA5A5;
+}
+.bd-delta-neg {
+    background: rgba(20, 184, 166, 0.16);
+    color: #5EEAD4;
+}
+.bd-delta-flat {
+    background: rgba(148, 163, 184, 0.12);
+    color: #94A3B8;
+}
+.bd-axis-desc {
+    font-size: 0.73rem;
+    color: #94A3B8;
+    line-height: 1.38;
+}
+.bd-axis-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 0.1rem;
+}
+.bd-axis-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.12);
+    overflow: hidden;
+}
+.bd-axis-track > span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+}
+.bd-axis-track-base {
+    height: 3px;
+}
+.bd-axis-track-base > span {
+    background: rgba(148, 163, 184, 0.44);
+}
+.bd-trigger-top {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+.bd-trigger-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.79rem;
+    color: #E2E8F0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.bd-trigger-stat {
+    font-size: 0.72rem;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
 
 
 

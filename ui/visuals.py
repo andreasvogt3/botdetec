@@ -320,15 +320,23 @@ def build_narrative_pulse_cards_html(
 
 
 def build_content_insight_card_html(insight: Mapping[str, Any]) -> str:
-    """Build an obsidian-glass editorial Content & Framing insight card (100% PII-free)."""
-    is_llm = str(insight.get("mode") or "") == "hybrid_llm"
-    accent = "#A78BFA" if is_llm else "#38BDF8"
+    """Build an obsidian-glass editorial Content, Argumentation & Framing insight card (100% PII-free)."""
+    mode = str(insight.get("mode") or "deterministic")
+    is_llm = mode == "hybrid_llm"
+    is_meta = mode == "metadata_live"
+    accent = "#A78BFA" if is_llm else ("#14B8A6" if is_meta else "#38BDF8")
     model_lbl = str(insight.get("model_name") or "Gemini").split("/")[-1]
-    badge_txt = f"KI-Synthese · {model_lbl}" if is_llm else "Automatische Text- & Framing-Heuristik"
+    if is_llm:
+        badge_txt = f"KI-Synthese · {model_lbl}"
+    elif is_meta:
+        badge_txt = "Live-Themenanalyse · Titel, Hashtags & Cluster"
+    else:
+        badge_txt = "Inhalts- & Argumentationsanalyse"
     susp_cnt = int(insight.get("suspicious_posts") or 0)
     sample_cnt = int(insight.get("sample_posts") or 0)
     conf = str(insight.get("confidence") or "Gering")
-    meta_txt = f"Basis: {susp_cnt} auffällige / {sample_cnt} Texte · Konfidenz: {conf}"
+    unit_lbl = "Kontexte" if is_meta else "Texte"
+    meta_txt = f"Basis: {susp_cnt} auffällige / {sample_cnt} {unit_lbl} · Konfidenz: {conf}"
 
     headline = str(insight.get("headline") or "Inhaltliche Auswertung")
     summary = str(insight.get("summary") or "")
@@ -340,13 +348,24 @@ def build_content_insight_card_html(insight: Mapping[str, Any]) -> str:
         if theses
         else ""
     )
-    rhetoric = list(insight.get("rhetoric_signals") or ())[:4]
-    rh_chips = "".join(
-        f'<span class="bd-chip">{html.escape(str(r.get("label") or ""))} ({int(r.get("count") or 0)}x)</span>'
-        for r in rhetoric
-        if r.get("label")
+
+    chips: list[str] = []
+    for term_row in list(insight.get("distinctive_terms") or ())[:5]:
+        term = str(term_row.get("term") or "").strip()
+        lift = float(term_row.get("lift") or 1.0)
+        if term:
+            lift_txt = f" {lift:.1f}×" if lift >= 1.2 else ""
+            chips.append(f'<span class="bd-chip bd-chip-lift">#{html.escape(term)}{lift_txt}</span>')
+    for phrase_row in list(insight.get("key_phrases") or ())[:3]:
+        phrase = str(phrase_row.get("phrase") or "").strip()
+        if phrase:
+            chips.append(f'<span class="bd-chip">«{html.escape(phrase)}»</span>')
+    chips.extend(
+        f'<span class="bd-chip">{html.escape(str(rh["label"]))} ({int(rh.get("count") or 0)}×)</span>'
+        for rh in list(insight.get("rhetoric_signals") or ())[:3]
+        if rh.get("label")
     )
-    rh_row = f'<div class="bd-chip-row">{rh_chips}</div>' if rh_chips else ""
+    chip_row = f'<div class="bd-chip-row">{"".join(chips[:8])}</div>' if chips else ""
 
     return (
         f'<div class="bd-content-panel" style="--ci-accent:{accent};">'
@@ -357,8 +376,112 @@ def build_content_insight_card_html(insight: Mapping[str, Any]) -> str:
         f'  <div class="bd-content-headline">{html.escape(headline)}</div>'
         f'  <div class="bd-content-summary">{html.escape(summary)}</div>'
         f"  {theses_html}"
-        f"  {rh_row}"
+        f"  {chip_row}"
         f"</div>"
+    )
+
+
+def build_topic_context_brief_html(topic_brief: Mapping[str, Any] | None) -> str:
+    """Build a calm editorial context card explaining the topic's 2026 background and OSINT vectors."""
+    if not topic_brief or not str(topic_brief.get("overview") or "").strip():
+        return ""
+    subtitle = str(topic_brief.get("subtitle") or "").strip()
+    overview = str(topic_brief.get("overview") or "").strip()
+    vectors = [str(v).strip() for v in (topic_brief.get("disinfo_vectors") or ()) if str(v).strip()][:3]
+    vec_html = (
+        '<div class="bd-subpanel-subhead">Typische Manipulations- &amp; Narrativ-Vektoren</div>'
+        '<ul class="bd-content-theses">'
+        + "".join(f"<li>{html.escape(v)}</li>" for v in vectors)
+        + "</ul>"
+        if vectors
+        else ""
+    )
+    sub_html = f'<div class="bd-subpanel-sub">{html.escape(subtitle)}</div>' if subtitle else ""
+    return (
+        '<div class="bd-subpanel">'
+        '  <div class="bd-subpanel-kicker">Themen-Einordnung &amp; Kontext</div>'
+        f"  {sub_html}"
+        f'  <div class="bd-content-summary" style="margin-bottom:0.5rem;">{html.escape(overview)}</div>'
+        f"  {vec_html}"
+        "</div>"
+    )
+
+
+def build_argument_axes_card_html(argument_profile: Sequence[Mapping[str, Any]]) -> str:
+    """Build a visual breakdown of substantive topic argumentation lines (suspicious vs. baseline)."""
+    if not argument_profile:
+        return ""
+    rows_html: list[str] = []
+    for axis in list(argument_profile)[:5]:
+        label = str(axis.get("label") or "").strip()
+        if not label:
+            continue
+        desc = str(axis.get("description") or "").strip()
+        color = str(axis.get("color") or "#38BDF8")
+        s_pct = float(axis.get("suspicious_pct") or 0.0)
+        b_pct = float(axis.get("baseline_pct") or 0.0)
+        delta = float(axis.get("delta_pp") or 0.0)
+        s_cnt = int(axis.get("suspicious_count") or 0)
+        b_cnt = int(axis.get("baseline_count") or 0)
+        delta_cls = "bd-delta-pos" if delta >= 4.0 else ("bd-delta-neg" if delta <= -4.0 else "bd-delta-flat")
+        delta_txt = f"{delta:+.1f} Pp." if (s_cnt > 0 or b_cnt > 0) else "keine Treffer"
+        rows_html.append(
+            '<div class="bd-axis-row">'
+            '  <div class="bd-axis-head">'
+            f'    <span class="bd-axis-label">{html.escape(label)}</span>'
+            f'    <span class="bd-axis-nums mono">{s_pct:.0f}% <span class="bd-axis-base">vs. {b_pct:.0f}%</span> '
+            f'      <span class="bd-axis-delta {delta_cls}">{html.escape(delta_txt)}</span></span>'
+            "  </div>"
+            f'  <div class="bd-axis-desc">{html.escape(desc)}</div>'
+            '  <div class="bd-axis-bars">'
+            f'    <div class="bd-axis-track"><span style="width:{min(100.0, s_pct):.1f}%; background:{color};"></span></div>'
+            f'    <div class="bd-axis-track bd-axis-track-base"><span style="width:{min(100.0, b_pct):.1f}%;"></span></div>'
+            "  </div>"
+            "</div>"
+        )
+    if not rows_html:
+        return ""
+    return (
+        '<div class="bd-subpanel">'
+        '  <div class="bd-subpanel-kicker">Inhaltliche Stoßrichtungen (Auffällig vs. Baseline)</div>'
+        f'  <div class="bd-axis-list">{"".join(rows_html)}</div>'
+        "</div>"
+    )
+
+
+def build_discussed_triggers_card_html(discussed_contexts: Sequence[Mapping[str, Any]]) -> str:
+    """Build a compact card listing the concrete public news videos / Reddit threads driving activity."""
+    if not discussed_contexts:
+        return ""
+    items_html: list[str] = []
+    for row in list(discussed_contexts)[:5]:
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        plat = str(row.get("platform") or "").lower()
+        plat_cls = "bd-plat-yt" if plat == "youtube" else ("bd-plat-rd" if plat == "reddit" else "bd-plat-x")
+        plat_lbl = "YT" if plat == "youtube" else ("RD" if plat == "reddit" else ("X" if plat == "x" else "SRC"))
+        susp_p = int(row.get("suspicious_posts") or 0)
+        tot_p = int(row.get("total_posts") or 0)
+        share = float(row.get("suspicious_share_pct") or 0.0)
+        accent = topic_rate_accent(share)
+        items_html.append(
+            '<div class="bd-trigger-row">'
+            '  <div class="bd-trigger-top">'
+            f'    <span class="bd-plat {plat_cls}">{plat_lbl}</span>'
+            f'    <span class="bd-trigger-title" title="{html.escape(title)}">{html.escape(title)}</span>'
+            f'    <span class="bd-trigger-stat mono" style="color:{accent};">{susp_p}/{tot_p}</span>'
+            "  </div>"
+            f'  <div class="bd-axis-track"><span style="width:{min(100.0, share):.1f}%; background:{accent};"></span></div>'
+            "</div>"
+        )
+    if not items_html:
+        return ""
+    return (
+        '<div class="bd-subpanel">'
+        '  <div class="bd-subpanel-kicker">Meistdiskutierte Auslöser (Videos &amp; Threads · auffällige/ges. Posts)</div>'
+        f'  <div class="bd-trigger-list">{"".join(items_html)}</div>'
+        "</div>"
     )
 
 

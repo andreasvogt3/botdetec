@@ -12,6 +12,7 @@ import streamlit as st
 
 from core.intelligence import (
     build_deterministic_content_insight,
+    enrich_insight_with_live_context,
     render_intelligence_markdown,
 )
 from ui.cache import CORE_CACHE_TTL_SECONDS, register_derived_cache
@@ -22,7 +23,13 @@ from ui.theme import (
     render_html,
     style_risk_cell,
 )
-from ui.visuals import build_content_insight_card_html, topic_rate_accent
+from ui.visuals import (
+    build_argument_axes_card_html,
+    build_content_insight_card_html,
+    build_discussed_triggers_card_html,
+    build_topic_context_brief_html,
+    topic_rate_accent,
+)
 
 _UTC_TICK_VALS: list[int] = list(range(0, 24, 2))
 _UTC_TICK_TEXT: list[str] = [f"{h:02d}:00" for h in _UTC_TICK_VALS]
@@ -570,12 +577,18 @@ def resolve_scoped_content_insight(
     campaigns_count: int = 0,
     narratives: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any] | None:
-    """Resolve stored hybrid DB insight first, falling back to live Layer 1 when texts exist."""
+    """Resolve stored hybrid DB insight (enriched with live context) or compute live Layer 1 insight."""
     stored = stored_insights.get((scope_type, scope_key))
     if stored and str(stored.get("summary") or "").strip():
-        return dict(stored)
-    has_text = any(str(p.get("text") or "").strip() for p in posts)
-    if not has_text:
+        return enrich_insight_with_live_context(
+            stored,
+            scope_type=scope_type,
+            scope_key=scope_key,
+            scope_label=scope_label,
+            posts=posts,
+            accounts_by_id=accounts_by_id,
+        )
+    if not posts and scope_type != "topic":
         return None
     return _compute_live_content_insight_cached(
         snapshot_version,
@@ -648,24 +661,48 @@ def render_content_insight_panel(
     scope_key: tuple[Any, ...],
     insight: Mapping[str, Any] | None,
 ) -> None:
-    """Render the calm 2-column Content & Framing evaluation block inside Konflikt-Dossier."""
+    """Render the substantive Content, Argumentation, Triggers & Framing evaluation inside a Dossier."""
     if not insight:
-        st.caption(
-            "Inhaltliche Auswertung wird beim nächsten automatischen Scan (`python3 main.py insights`) "
-            "PII-frei in der Datenbank aktualisiert."
-        )
         return
 
     framing = insight.get("framing_profile") or []
     fig_framing = build_framing_comparison_figure_cached(snapshot_version, scope_key, framing, height=255)
+    brief_html = build_topic_context_brief_html(insight.get("topic_brief"))
+    axes_html = build_argument_axes_card_html(insight.get("argument_profile") or ())
+    triggers_html = build_discussed_triggers_card_html(insight.get("discussed_contexts") or ())
+
+    # Row 1: Editorial Content Briefing + Framing Comparison (or Topic Context Brief when texts are omitted)
+    brief_shown_in_row1 = False
     if fig_framing is not None:
         text_col, chart_col = st.columns([1.25, 1.0])
         with text_col:
             render_html(build_content_insight_card_html(insight))
         with chart_col:
             st.plotly_chart(fig_framing, width="stretch", config=PLOTLY_CONFIG)
+    elif brief_html:
+        brief_shown_in_row1 = True
+        text_col, ctx_col = st.columns([1.22, 1.0])
+        with text_col:
+            render_html(build_content_insight_card_html(insight))
+        with ctx_col:
+            render_html(brief_html)
     else:
         render_html(build_content_insight_card_html(insight))
+
+    # Row 2: Concrete Argumentation Axes + Most-Discussed Triggers (+ Topic Brief if not yet shown)
+    right_blocks = [b for b in (triggers_html, "" if brief_shown_in_row1 else brief_html) if b]
+    if axes_html and right_blocks:
+        left_sub, right_sub = st.columns([1.12, 1.0])
+        with left_sub:
+            render_html(axes_html)
+        with right_sub:
+            for block in right_blocks:
+                render_html(block)
+    elif axes_html:
+        render_html(axes_html)
+    elif right_blocks:
+        for block in right_blocks:
+            render_html(block)
 
 
 def render_conflict_dossier_body(

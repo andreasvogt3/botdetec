@@ -254,6 +254,103 @@ class TestHybridContentInsights(unittest.TestCase):
         self.assertEqual(args.platform, "youtube")
         self.assertTrue(args.no_llm)
 
+    def test_substantive_argument_axes_triggers_and_privacy_metadata_fallback(self) -> None:
+        from core.intelligence.content import enrich_insight_with_live_context
+        from ui.visuals import (
+            build_argument_axes_card_html,
+            build_discussed_triggers_card_html,
+            build_topic_context_brief_html,
+        )
+
+        accounts_by_id = {
+            "s1": {"account_id": "s1", "platform": "youtube", "bot_score": 78.0},
+            "s2": {"account_id": "s2", "platform": "youtube", "bot_score": 64.0},
+            "h1": {"account_id": "h1", "platform": "youtube", "bot_score": 12.0},
+            "h2": {"account_id": "h2", "platform": "youtube", "bot_score": 18.0},
+        }
+        # Simulate Public Privacy Mode where raw post texts are omitted from RAM (text="")
+        privacy_posts = [
+            {
+                "post_id": "c1",
+                "account_id": "s1",
+                "platform": "youtube",
+                "target_context": "video:cub1",
+                "text": "",
+                "hashtags": ["Völkerrechtsbruch", "Havanna"],
+                "raw_metadata": {"video_title": "US-Luftschläge auf Havanna: Völkerrechtsbruch oder Abwehr?"},
+                "nlp_metrics": {"conflict_topic": "USA / Kuba & Venezuela", "narrative_keywords": ["Völkerrechtsbruch", "Ölblockade"]},
+            },
+            {
+                "post_id": "c2",
+                "account_id": "s2",
+                "platform": "youtube",
+                "target_context": "video:cub1",
+                "text": "",
+                "hashtags": ["Völkerrecht", "Kuba"],
+                "raw_metadata": {"video_title": "US-Luftschläge auf Havanna: Völkerrechtsbruch oder Abwehr?"},
+                "nlp_metrics": {"conflict_topic": "USA / Kuba & Venezuela", "narrative_keywords": ["Völkerrechtsbruch", "Souveränität"]},
+            },
+            {
+                "post_id": "c3",
+                "account_id": "h1",
+                "platform": "youtube",
+                "target_context": "video:cub2",
+                "text": "",
+                "hashtags": ["Kuba"],
+                "raw_metadata": {"video_title": "Stromausfälle und Ölblockade auf Kuba erklärt"},
+                "nlp_metrics": {"conflict_topic": "USA / Kuba & Venezuela"},
+            },
+            {
+                "post_id": "c4",
+                "account_id": "h2",
+                "platform": "youtube",
+                "target_context": "video:cub2",
+                "text": "",
+                "hashtags": ["Kuba"],
+                "raw_metadata": {"video_title": "Stromausfälle und Ölblockade auf Kuba erklärt"},
+                "nlp_metrics": {"conflict_topic": "USA / Kuba & Venezuela"},
+            },
+        ]
+
+        insight = build_deterministic_content_insight(
+            scope_type="topic",
+            scope_key="USA / Kuba & Venezuela",
+            scope_label="USA / Kuba & Venezuela",
+            posts=privacy_posts,
+            accounts_by_id=accounts_by_id,
+        )
+        self.assertEqual(insight["mode"], "metadata_live")
+        self.assertIsNotNone(insight["topic_brief"])
+        self.assertIn("Havanna", insight["topic_brief"]["overview"])
+        self.assertGreaterEqual(len(insight["argument_profile"]), 3)
+        self.assertEqual(insight["argument_profile"][0]["key"], "sovereignty_intlaw")
+        self.assertGreater(insight["argument_profile"][0]["suspicious_pct"], 50.0)
+        self.assertEqual(insight["discussed_contexts"][0]["suspicious_posts"], 2)
+        self.assertIn("Havanna", insight["discussed_contexts"][0]["title"])
+        self.assertTrue(insight["distinctive_terms"])
+
+        # Enriching a legacy stored DB insight attaches topic_brief, argument_profile, and triggers
+        enriched = enrich_insight_with_live_context(
+            {"scope_type": "topic", "scope_key": "USA / Kuba & Venezuela", "summary": "Stored summary"},
+            scope_type="topic",
+            scope_key="USA / Kuba & Venezuela",
+            scope_label="USA / Kuba & Venezuela",
+            posts=privacy_posts,
+            accounts_by_id=accounts_by_id,
+        )
+        self.assertIsNotNone(enriched["topic_brief"])
+        self.assertTrue(enriched["argument_profile"])
+        self.assertTrue(enriched["discussed_contexts"])
+
+        # Verify XSS-safe HTML card rendering for all three substantive dossier cards
+        self.assertIn("Themen-Einordnung", build_topic_context_brief_html(insight["topic_brief"]))
+        self.assertIn("Inhaltliche Stoßrichtungen", build_argument_axes_card_html(insight["argument_profile"]))
+        trig_html = build_discussed_triggers_card_html(
+            [{**insight["discussed_contexts"][0], "title": "Test <script>x()</script>"}]
+        )
+        self.assertNotIn("<script>x()</script>", trig_html)
+        self.assertIn("&lt;script&gt;x()&lt;/script&gt;", trig_html)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

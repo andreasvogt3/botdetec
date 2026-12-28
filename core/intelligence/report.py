@@ -65,6 +65,25 @@ def _append_content_insight_section(lines: list[str], insight: Mapping[str, Any]
         ]
     )
     lines.extend(f"  - {thesis}" for thesis in (insight.get("key_theses") or ())[:4])
+    args = [
+        a
+        for a in (insight.get("argument_profile") or ())
+        if int(a.get("suspicious_count") or 0) > 0 or int(a.get("baseline_count") or 0) > 0
+    ]
+    if args:
+        lines.extend(["", "| Inhaltliche Stoßrichtung | Auffällig (≥ 40) | Baseline (< 40) | Delta |", "|---|---:|---:|---:|"])
+        lines.extend(
+            f"| {row['label']} | {float(row['suspicious_pct']):.1f} % | {float(row['baseline_pct']):.1f} % | {float(row['delta_pp']):+.1f} Pp. |"
+            for row in args[:5]
+        )
+    triggers = list(insight.get("discussed_contexts") or ())[:4]
+    if triggers:
+        lines.extend(["", "### Meistdiskutierte Auslöser (Videos & Threads)", ""])
+        lines.extend(
+            f"- **{t['title']}** ({str(t.get('platform') or '').upper()}): "
+            f"{int(t['suspicious_posts'])}/{int(t['total_posts'])} auffällige Posts ({float(t['suspicious_share_pct']):.1f} %)"
+            for t in triggers
+        )
     framing = [
         r
         for r in (insight.get("framing_profile") or ())

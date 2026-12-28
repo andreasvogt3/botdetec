@@ -15,7 +15,19 @@ from datetime import datetime, timezone
 from typing import Any
 
 from core.constants import RISK_WARNING_THRESHOLD
-from core.text_signals import extract_topic_keywords, normalize_conflict_topic, normalize_text_fingerprint
+from core.intelligence.topic_briefs import (
+    compute_topic_argument_profile,
+    extract_post_metadata_blob,
+    get_topic_brief,
+)
+from core.text import strip_trailing_video_id
+from core.text_signals import (
+    _TOKEN_RE,
+    _TOPIC_STOPWORDS,
+    extract_topic_keywords,
+    normalize_conflict_topic,
+    normalize_text_fingerprint,
+)
 
 FRAMING_META: tuple[tuple[str, str, str], ...] = (
     ("escalation_fear", "Eskalation & Bedrohung", "#EF4444"),
@@ -303,71 +315,365 @@ def _build_deterministic_narrative_titles(
     return titles
 
 
-def _compose_deterministic_briefing(
-    *,
+def _extract_clean_tokens(blob: str, skip_words: set[str]) -> list[str]:
+    """Extract normalized, PII-free content tokens from an anonymized text or metadata blob."""
+    cleaned = anonymize_text_for_llm(blob, max_chars=600)
+    cleaned = cleaned.replace("[Account]", " ").replace("[Link]", " ")
+    tokens: list[str] = []
+    for tok in _TOKEN_RE.findall(cleaned):
+        low = tok.lower().strip("-")
+        if len(low) < 4 or low.isdigit() or low in _TOPIC_STOPWORDS or low in skip_words:
+            continue
+        tokens.append(tok.strip("-"))
+    return tokens
+
+
+def _count_doc_terms(
+    blobs: Sequence[str],
+    skip_words: set[str],
+) -> tuple[Counter[str], dict[str, Counter[str]]]:
+    """Count document frequency and best surface form for normalized tokens across blobs."""
+    doc_counts: Counter[str] = Counter()
+    surface: dict[str, Counter[str]] = defaultdict(Counter)
+    for blob in blobs:
+        seen_in_doc: set[str] = set()
+        for tok in _extract_clean_tokens(blob, skip_words):
+            low = tok.lower()
+            surface[low][tok] += 1
+            if low not in seen_in_doc:
+                seen_in_doc.add(low)
+                doc_counts[low] += 1
+    return doc_counts, surface
+
+
+def _compute_distinctive_terms(
+    susp_blobs: Sequence[str],
+    base_blobs: Sequence[str],
     scope_label: str,
-    susp_posts: Sequence[Mapping[str, Any]],
-    base_posts: Sequence[Mapping[str, Any]],
-    framing_profile: Sequence[Mapping[str, Any]],
-    rhetoric_signals: Sequence[Mapping[str, Any]],
-    top_keywords: Sequence[str],
-    campaigns_count: int,
-) -> tuple[str, str, list[str]]:
-    """Compose a calm, journalistic, PII-free German headline, summary, and bullet theses."""
-    if not susp_posts:
-        headline = f"{scope_label}: Keine auffälligen Textmuster"
-        summary = (
-            f"Im Bereich {scope_label} liegen aktuell keine Beiträge auffälliger Accounts "
-            f"(Score >= {int(RISK_WARNING_THRESHOLD)}) mit auswertbarem Text vor. "
-            f"Die organische Vergleichsbasis umfasst {len(base_posts)} Beiträge."
+    *,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """Find terms over-represented among suspicious posts compared to the organic baseline."""
+    if not susp_blobs:
+        return []
+    scope_skip = {tok.lower() for tok in _TOKEN_RE.findall(scope_label)} | _PROSE_SKIP_TOKENS
+    susp_doc_counts, surface = _count_doc_terms(susp_blobs, scope_skip)
+    base_doc_counts, _ = _count_doc_terms(base_blobs, scope_skip)
+
+    min_hits = 2 if len(susp_blobs) >= 4 else 1
+    n_susp = max(1, len(susp_blobs))
+    n_base = max(1, len(base_blobs))
+    scored: list[tuple[float, int, str]] = []
+    for low, s_cnt in susp_doc_counts.items():
+        if s_cnt < min_hits:
+            continue
+        b_cnt = base_doc_counts.get(low, 0)
+        s_rate = (s_cnt + 0.5) / (n_susp + 2.0)
+        b_rate = (b_cnt + 0.5) / (n_base + 2.0)
+        lift = round(s_rate / b_rate, 1) if base_blobs else 1.0
+        if base_blobs and lift < 1.2:
+            continue
+        best_surface = surface[low].most_common(1)[0][0]
+        scored.append((lift, s_cnt, best_surface))
+
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2].lower()))
+    return [
+        {"term": term, "suspicious_count": cnt, "lift": lift}
+        for lift, cnt, term in scored[:limit]
+    ]
+
+
+def _extract_key_phrases(susp_texts: Sequence[str], *, limit: int = 5) -> list[dict[str, Any]]:
+    """Extract PII-free recurring 2-word content phrases from suspicious texts."""
+    if not susp_texts:
+        return []
+    phrase_counts: Counter[str] = Counter()
+    phrase_surface: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for raw in susp_texts[:160]:
+        tokens = _extract_clean_tokens(raw, set(_PROSE_SKIP_TOKENS))
+        seen_doc: set[str] = set()
+        for idx in range(len(tokens) - 1):
+            a, b = tokens[idx], tokens[idx + 1]
+            if a.lower() == b.lower():
+                continue
+            key = f"{a.lower()} {b.lower()}"
+            phrase_surface[key][f"{a} {b}"] += 1
+            if key not in seen_doc:
+                seen_doc.add(key)
+                phrase_counts[key] += 1
+
+    min_hits = 2 if len(susp_texts) >= 4 else 1
+    out: list[dict[str, Any]] = []
+    for key, cnt in phrase_counts.most_common(limit * 2):
+        if cnt < min_hits:
+            break
+        out.append({"phrase": phrase_surface[key].most_common(1)[0][0], "count": cnt})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _resolve_public_context_title(post: Mapping[str, Any]) -> str:
+    """Resolve a readable public news video title, Reddit thread title, or hashtag (zero PII)."""
+    meta = post.get("raw_metadata")
+    if isinstance(meta, Mapping):
+        for key in ("video_title", "post_title"):
+            val = str(meta.get(key) or "").strip()
+            if val:
+                return strip_trailing_video_id(val)[:88]
+        sub = str(meta.get("subreddit") or "").strip()
+        if sub:
+            return sub if sub.startswith("r/") else f"r/{sub}"
+    ctx = str(post.get("target_context") or "").strip()
+    if ctx.startswith("hashtag:"):
+        tag = ctx.split(":", 1)[1].strip()
+        return tag if tag.startswith("#") else f"#{tag}"
+    if ctx.startswith("subreddit:"):
+        sub = ctx.split(":", 1)[1].strip()
+        return sub if sub.startswith("r/") else f"r/{sub}"
+    return ""
+
+
+def _compute_discussed_contexts(
+    posts: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    suspicious_cutoff: float = RISK_WARNING_THRESHOLD,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Aggregate the top public news videos / Reddit threads driving activity inside this scope."""
+    ctx_stats: dict[str, dict[str, Any]] = {}
+    for post in posts:
+        title = _resolve_public_context_title(post)
+        if not title:
+            continue
+        plat = str(post.get("platform") or "").lower()
+        aid = str(post.get("account_id") or "")
+        score = float((accounts_by_id.get(aid) or {}).get("bot_score") or 0.0)
+        entry = ctx_stats.setdefault(
+            title,
+            {"title": title, "platform": plat, "total_posts": 0, "susp_posts": 0, "susp_accs": set()},
         )
-        return headline, summary, []
+        entry["total_posts"] += 1
+        if score >= suspicious_cutoff:
+            entry["susp_posts"] += 1
+            if aid:
+                entry["susp_accs"].add(aid)
 
-    dom = _select_dominant_framing(framing_profile)
-    kw_phrase = _format_kw_phrase(top_keywords, limit=3)
-    dom_lbl = str(dom["label"]) if dom else "Gemischtes Framing"
+    ranked = sorted(
+        ctx_stats.values(),
+        key=lambda e: (-int(e["susp_posts"]), -len(e["susp_accs"]), -int(e["total_posts"]), e["title"]),
+    )
+    return [
+        {
+            "title": e["title"],
+            "platform": e["platform"],
+            "total_posts": int(e["total_posts"]),
+            "suspicious_posts": int(e["susp_posts"]),
+            "suspicious_accounts": len(e["susp_accs"]),
+            "suspicious_share_pct": round(int(e["susp_posts"]) / max(1, int(e["total_posts"])) * 100.0, 1),
+        }
+        for e in ranked[:limit]
+    ]
 
-    headline = (
-        f"{scope_label}: {dom_lbl} rund um {kw_phrase}"
-        if kw_phrase
-        else f"{scope_label}: Schwerpunkt auf {dom_lbl}"
-    )[:96]
 
+def _select_dominant_argument(argument_profile: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """Return the strongest substantive argumentation axis observed among suspicious posts."""
+    active = [a for a in argument_profile if int(a.get("suspicious_count") or 0) > 0]
+    if not active:
+        return next((a for a in argument_profile if int(a.get("baseline_count") or 0) > 0), None)
+    return max(active, key=lambda a: (float(a["delta_pp"]) > 0, float(a["suspicious_pct"]), int(a["suspicious_count"])))
+
+
+def _build_briefing_sentences(
+    *,
+    susp_count: int,
+    base_count: int,
+    dom_arg: Mapping[str, Any] | None,
+    dom_frame: Mapping[str, Any] | None,
+    discussed_contexts: Sequence[Mapping[str, Any]],
+    kw_phrase: str,
+    rhetoric_signals: Sequence[Mapping[str, Any]],
+    campaigns_count: int,
+    is_metadata_fallback: bool,
+) -> list[str]:
+    """Assemble 2–4 plain-German editorial summary sentences from substantive signals."""
     sentences: list[str] = []
-    if dom is not None:
-        s_pct = float(dom["suspicious_pct"])
-        b_pct = float(dom["baseline_pct"])
-        delta = float(dom["delta_pp"])
-        if len(base_posts) >= 3 and abs(delta) >= 4.0:
+    if dom_arg is not None and int(dom_arg.get("suspicious_count") or 0) > 0:
+        s_pct, b_pct, delta = float(dom_arg["suspicious_pct"]), float(dom_arg["baseline_pct"]), float(dom_arg["delta_pp"])
+        source_lbl = "Beitrags- und Themenkontexten" if is_metadata_fallback else "Beiträgen"
+        if base_count >= 3 and abs(delta) >= 4.0:
             dir_word = "häufiger" if delta > 0 else "seltener"
             sentences.append(
-                f"In {len(susp_posts)} Beiträgen auffälliger Accounts dominiert «{dom_lbl}» ({s_pct:.0f} %) — "
-                f"damit {abs(delta):.1f} Prozentpunkte {dir_word} als in der organischen Diskussion ({b_pct:.0f} %)."
+                f"Inhaltschwerpunkt der {susp_count} auffälligen {source_lbl} ist «{dom_arg['label']}» "
+                f"({s_pct:.0f} % — {abs(delta):.1f} Prozentpunkte {dir_word} als in der organischen Debatte mit {b_pct:.0f} %)."
             )
         else:
             sentences.append(
-                f"In {len(susp_posts)} Beiträgen auffälliger Accounts prägt vor allem «{dom_lbl}» ({s_pct:.0f} %) den Ton."
+                f"Die {susp_count} auffälligen {source_lbl} konzentrieren sich inhaltlich vor allem auf «{dom_arg['label']}» ({s_pct:.0f} %)."
             )
-    if kw_phrase:
-        sentences.append(f"Inhaltliche Schwerpunkte kreisen wiederkehrend um {kw_phrase}.")
-    if rhetoric_signals:
-        top_rh = str(rhetoric_signals[0]["label"])
-        sentences.append(f"Als häufigstes Stilmittel fällt «{top_rh}» auf.")
-    elif campaigns_count > 0:
-        sentences.append(f"Die Muster treten im Umfeld von {campaigns_count} erkannten koordinierten Kampagne(n) auf.")
+    elif dom_frame is not None:
+        sentences.append(
+            f"In {susp_count} Beiträgen auffälliger Accounts dominiert stilistisch «{dom_frame['label']}» ({float(dom_frame['suspicious_pct']):.0f} %)."
+        )
 
-    theses: list[str] = []
-    if dom is not None and dom["key"] != "neutral_analytical":
-        theses.append(
-            f"Dominantes Framing: {dom_lbl} ({dom['suspicious_pct']:.0f} % auffällig vs. {dom['baseline_pct']:.0f} % Baseline)."
+    if discussed_contexts and int(discussed_contexts[0].get("suspicious_posts") or 0) > 0:
+        top_c = discussed_contexts[0]
+        sentences.append(
+            f"Stärkster Einzel-Auslöser ist «{top_c['title']}» ({top_c['suspicious_posts']} auffällige von {top_c['total_posts']} Posts)."
         )
     if kw_phrase:
-        theses.append(f"Wiederkehrende Begriffs-Anker der auffälligen Accounts: {kw_phrase}.")
-    theses.extend(f"Rhetorik-Signal: {rh['label']} ({rh['count']}x beobachtet)." for rh in list(rhetoric_signals)[:2])
-    if campaigns_count > 0:
-        theses.append(f"Koordinationskontext: {campaigns_count} zugeordnete Kampagne(n) im Fokus.")
+        sentences.append(f"Überproportional genutzte Begriffs-Trigger sind {kw_phrase}.")
+    if rhetoric_signals:
+        sentences.append(f"Rhetorisch fällt besonders «{rhetoric_signals[0]['label']}» auf.")
+    elif campaigns_count > 0:
+        sentences.append(f"Die Aktivität tritt im Umfeld von {campaigns_count} erkannten koordinierten Kampagne(n) auf.")
+    return sentences
 
-    return headline, " ".join(sentences), theses[:4]
+
+def _build_briefing_theses(
+    *,
+    dom_arg: Mapping[str, Any] | None,
+    dom_frame: Mapping[str, Any] | None,
+    distinctive_terms: Sequence[Mapping[str, Any]],
+    discussed_contexts: Sequence[Mapping[str, Any]],
+    kw_phrase: str,
+    rhetoric_signals: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Assemble up to 4 substantive bullet theses for the editorial content card."""
+    theses: list[str] = []
+    if dom_arg is not None and int(dom_arg.get("suspicious_count") or 0) > 0:
+        theses.append(
+            f"Dominante Argumentationslinie: {dom_arg['label']} ({dom_arg['suspicious_pct']:.0f} % auffällig vs. {dom_arg['baseline_pct']:.0f} % Baseline) — {dom_arg['description']}"
+        )
+    if dom_frame is not None and dom_frame["key"] != "neutral_analytical":
+        theses.append(
+            f"Tonalität & Framing: {dom_frame['label']} ({dom_frame['suspicious_pct']:.0f} % vs. {dom_frame['baseline_pct']:.0f} % Baseline)."
+        )
+    if distinctive_terms:
+        term_str = ", ".join(f"{t['term']} ({t['lift']}×)" for t in distinctive_terms[:4])
+        theses.append(f"Spezifische Begriffs-Trigger auffälliger Accounts: {term_str}.")
+    elif kw_phrase:
+        theses.append(f"Wiederkehrende Begriffs-Anker: {kw_phrase}.")
+    if discussed_contexts and int(discussed_contexts[0].get("suspicious_posts") or 0) > 0:
+        top_c = discussed_contexts[0]
+        theses.append(
+            f"Meistbetroffener Auslöser: «{top_c['title']}» ({top_c['suspicious_share_pct']:.1f} % auffällige Posts)."
+        )
+    elif rhetoric_signals:
+        theses.append(f"Rhetorik-Signal: {rhetoric_signals[0]['label']} ({rhetoric_signals[0]['count']}× beobachtet).")
+    return theses[:4]
+
+
+def _compose_deterministic_briefing(
+    *,
+    scope_label: str,
+    susp_count: int,
+    base_count: int,
+    framing_profile: Sequence[Mapping[str, Any]],
+    argument_profile: Sequence[Mapping[str, Any]],
+    rhetoric_signals: Sequence[Mapping[str, Any]],
+    distinctive_terms: Sequence[Mapping[str, Any]],
+    discussed_contexts: Sequence[Mapping[str, Any]],
+    top_keywords: Sequence[str],
+    campaigns_count: int,
+    is_metadata_fallback: bool = False,
+) -> tuple[str, str, list[str]]:
+    """Compose a substantive, journalistic, PII-free German headline, summary, and key theses."""
+    dom_arg = _select_dominant_argument(argument_profile)
+    dom_frame = _select_dominant_framing(framing_profile)
+    lift_words = [str(t["term"]) for t in distinctive_terms[:3]]
+    kw_phrase = _format_kw_phrase(lift_words or top_keywords, limit=3)
+
+    if susp_count == 0:
+        top_ctx = str(discussed_contexts[0]["title"]) if discussed_contexts else ""
+        headline = (
+            f"{scope_label}: {dom_arg['label']}" if dom_arg else f"{scope_label}: Aktuelle Themenlage (ohne Auffälligkeiten)"
+        )[:96]
+        parts = [
+            f"Im Bereich {scope_label} zeigen sich aktuell keine auffälligen Accounts (Score >= {int(RISK_WARNING_THRESHOLD)})."
+        ]
+        if top_ctx:
+            parts.append(f"Die normale Diskussion ({base_count} Beiträge) konzentriert sich u. a. auf «{top_ctx}».")
+        elif base_count > 0:
+            parts.append(f"Die organische Vergleichsbasis umfasst {base_count} Beiträge.")
+        return headline, " ".join(parts), []
+
+    dom_lbl = str(dom_arg["label"]) if dom_arg else (str(dom_frame["label"]) if dom_frame else "Schwerpunkt-Debatte")
+    headline = (
+        f"{scope_label}: {dom_lbl} ({kw_phrase})"
+        if kw_phrase and len(f"{scope_label}: {dom_lbl} ({kw_phrase})") <= 96
+        else f"{scope_label}: {dom_lbl}"
+    )[:96]
+    sentences = _build_briefing_sentences(
+        susp_count=susp_count,
+        base_count=base_count,
+        dom_arg=dom_arg,
+        dom_frame=dom_frame,
+        discussed_contexts=discussed_contexts,
+        kw_phrase=kw_phrase,
+        rhetoric_signals=rhetoric_signals,
+        campaigns_count=campaigns_count,
+        is_metadata_fallback=is_metadata_fallback,
+    )
+    theses = _build_briefing_theses(
+        dom_arg=dom_arg,
+        dom_frame=dom_frame,
+        distinctive_terms=distinctive_terms,
+        discussed_contexts=discussed_contexts,
+        kw_phrase=kw_phrase,
+        rhetoric_signals=rhetoric_signals,
+    )
+    return headline, " ".join(sentences), theses
+
+
+def _partition_scope_posts(
+    posts: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    suspicious_cutoff: float,
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]], list[str], list[str], bool]:
+    """Partition posts into suspicious vs. baseline, falling back to public metadata if texts are omitted."""
+    text_posts = [p for p in posts if str(p.get("text") or "").strip()]
+    is_meta_fallback = not text_posts
+    source_posts = text_posts if text_posts else list(posts)
+
+    susp_posts: list[Mapping[str, Any]] = []
+    base_posts: list[Mapping[str, Any]] = []
+    susp_blobs: list[str] = []
+    base_blobs: list[str] = []
+
+    for post in source_posts:
+        blob = extract_post_metadata_blob(post) if is_meta_fallback else str(post.get("text") or "")
+        if is_meta_fallback and not blob.strip():
+            continue
+        aid = str(post.get("account_id") or "")
+        score = float((accounts_by_id.get(aid) or {}).get("bot_score") or 0.0)
+        if score >= suspicious_cutoff:
+            susp_posts.append(post)
+            susp_blobs.append(blob)
+        else:
+            base_posts.append(post)
+            base_blobs.append(blob)
+    return susp_posts, base_posts, susp_blobs, base_blobs, is_meta_fallback
+
+
+def _extract_scope_keywords(
+    susp_blobs: Sequence[str],
+    posts: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Extract top keywords from suspicious blobs, falling back to stored NLP cluster keywords."""
+    top_keywords = extract_topic_keywords(susp_blobs, top_n=5) if susp_blobs else []
+    if top_keywords:
+        return top_keywords
+    kw_counter: Counter[str] = Counter()
+    for post in posts:
+        nlp = post.get("nlp_metrics") or {}
+        if isinstance(nlp, Mapping):
+            for kw in nlp.get("narrative_keywords") or nlp.get("cluster_keywords") or ():
+                if str(kw).strip():
+                    kw_counter[str(kw).strip()] += 1
+    return [kw for kw, _ in kw_counter.most_common(5)]
 
 
 def build_deterministic_content_insight(
@@ -381,45 +687,37 @@ def build_deterministic_content_insight(
     narratives: Sequence[Mapping[str, Any]] = (),
     suspicious_cutoff: float = RISK_WARNING_THRESHOLD,
 ) -> dict[str, Any]:
-    """Compute a complete, PII-free deterministic content & framing insight for one scope."""
-    text_posts = [p for p in posts if str(p.get("text") or "").strip()]
-    susp_posts: list[Mapping[str, Any]] = []
-    base_posts: list[Mapping[str, Any]] = []
+    """Compute a complete, PII-free substantive content, argumentation & framing insight."""
+    susp_posts, base_posts, susp_blobs, base_blobs, is_meta_fallback = _partition_scope_posts(
+        posts, accounts_by_id, suspicious_cutoff
+    )
+    topic_name = scope_key if scope_type == "topic" else scope_label
+    topic_brief = get_topic_brief(topic_name) if scope_type == "topic" else None
+    argument_profile = compute_topic_argument_profile(topic_name, susp_blobs, base_blobs)
+    distinctive_terms = _compute_distinctive_terms(susp_blobs, base_blobs, scope_label)
+    discussed_contexts = _compute_discussed_contexts(posts, accounts_by_id, suspicious_cutoff=suspicious_cutoff)
+    key_phrases = [] if is_meta_fallback else _extract_key_phrases(susp_blobs)
 
-    for post in text_posts:
-        aid = str(post.get("account_id") or "")
-        score = float((accounts_by_id.get(aid) or {}).get("bot_score") or 0.0)
-        if score >= suspicious_cutoff:
-            susp_posts.append(post)
-        else:
-            base_posts.append(post)
-
-    framing_profile = _compute_framing_profile(susp_posts, base_posts)
-    rhetoric_signals = _compute_rhetoric_signals(susp_posts)
-
-    susp_texts = [str(p.get("text") or "") for p in susp_posts]
-    top_keywords = extract_topic_keywords(susp_texts, top_n=5) if susp_texts else []
-    if not top_keywords:
-        kw_counter: Counter[str] = Counter()
-        for post in posts:
-            nlp = post.get("nlp_metrics") or {}
-            if isinstance(nlp, Mapping):
-                for kw in nlp.get("narrative_keywords") or nlp.get("cluster_keywords") or ():
-                    if str(kw).strip():
-                        kw_counter[str(kw).strip()] += 1
-        top_keywords = [kw for kw, _ in kw_counter.most_common(5)]
+    framing_profile = [] if is_meta_fallback else _compute_framing_profile(susp_posts, base_posts)
+    rhetoric_signals = [] if is_meta_fallback else _compute_rhetoric_signals(susp_posts)
+    top_keywords = _extract_scope_keywords(susp_blobs, posts)
 
     headline, summary, key_theses = _compose_deterministic_briefing(
         scope_label=scope_label,
-        susp_posts=susp_posts,
-        base_posts=base_posts,
+        susp_count=len(susp_posts),
+        base_count=len(base_posts),
         framing_profile=framing_profile,
+        argument_profile=argument_profile,
         rhetoric_signals=rhetoric_signals,
+        distinctive_terms=distinctive_terms,
+        discussed_contexts=discussed_contexts,
         top_keywords=top_keywords,
         campaigns_count=campaigns_count,
+        is_metadata_fallback=is_meta_fallback,
     )
     dom = _select_dominant_framing(framing_profile)
     narrative_titles = _build_deterministic_narrative_titles(narratives, dom)
+    sample_cnt = len(susp_posts) + len(base_posts)
 
     return {
         "scope_type": scope_type,
@@ -427,17 +725,52 @@ def build_deterministic_content_insight(
         "headline": headline,
         "summary": summary,
         "key_theses": key_theses,
+        "topic_brief": topic_brief,
+        "argument_profile": argument_profile,
+        "distinctive_terms": distinctive_terms,
+        "discussed_contexts": discussed_contexts,
+        "key_phrases": key_phrases,
         "framing_profile": framing_profile,
         "rhetoric_signals": rhetoric_signals,
         "narrative_titles": narrative_titles,
-        "sample_posts": len(text_posts),
+        "sample_posts": sample_cnt,
         "suspicious_posts": len(susp_posts),
         "baseline_posts": len(base_posts),
-        "confidence": _confidence_label(len(susp_posts), len(text_posts)),
-        "mode": "deterministic",
+        "confidence": _confidence_label(len(susp_posts), sample_cnt),
+        "mode": "metadata_live" if is_meta_fallback else "deterministic",
         "model_name": None,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def enrich_insight_with_live_context(
+    insight: Mapping[str, Any],
+    *,
+    scope_type: str,
+    scope_key: str,
+    scope_label: str,
+    posts: Sequence[Mapping[str, Any]],
+    accounts_by_id: Mapping[str, Mapping[str, Any]],
+    suspicious_cutoff: float = RISK_WARNING_THRESHOLD,
+) -> dict[str, Any]:
+    """Attach live topic brief, argument axes, lift terms, and triggers to stored DB insights."""
+    enriched = dict(insight)
+    topic_name = scope_key if scope_type == "topic" else scope_label
+    if scope_type == "topic" and not enriched.get("topic_brief"):
+        enriched["topic_brief"] = get_topic_brief(topic_name)
+    if not enriched.get("discussed_contexts"):
+        enriched["discussed_contexts"] = _compute_discussed_contexts(
+            posts, accounts_by_id, suspicious_cutoff=suspicious_cutoff
+        )
+    if not enriched.get("argument_profile") or not enriched.get("distinctive_terms"):
+        _sp, _bp, susp_blobs, base_blobs, is_meta = _partition_scope_posts(posts, accounts_by_id, suspicious_cutoff)
+        if not enriched.get("argument_profile"):
+            enriched["argument_profile"] = compute_topic_argument_profile(topic_name, susp_blobs, base_blobs)
+        if not enriched.get("distinctive_terms"):
+            enriched["distinctive_terms"] = _compute_distinctive_terms(susp_blobs, base_blobs, scope_label)
+        if not is_meta and not enriched.get("key_phrases"):
+            enriched["key_phrases"] = _extract_key_phrases(susp_blobs)
+    return enriched
 
 
 def _collect_anonymized_samples(
