@@ -18,7 +18,7 @@ import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD, normalize_bot_type
 from core.intelligence import build_dataset_intelligence
-from core.text_signals import classify_conflict_topic, normalize_conflict_topic
+from core.text_signals import classify_conflict_topic, is_geopolitical_conflict, normalize_conflict_topic
 from database import DatabaseClient
 from ui.comparison import build_comparison_entities, build_comparison_summary_df
 from ui.dashboard_data import (
@@ -106,7 +106,10 @@ def _build_context_conflict_catalog(
         label_blob = " ".join([context_labels.get(ctx, ctx), *hints_by_ctx.get(ctx, ())])
         ctx_topics[ctx] = classify_conflict_topic(label_blob, (), tags_by_ctx.get(ctx, ()))
 
-    ordered_topics = sorted({t for t in ctx_topics.values() if t != "Sonstiges"})
+    ordered_topics = sorted(
+        {t for t in ctx_topics.values() if t != "Sonstiges"},
+        key=lambda t: (0 if is_geopolitical_conflict(t) else 1, t),
+    )
     if "Sonstiges" in ctx_topics.values():
         ordered_topics.append("Sonstiges")
     return ctx_topics, ordered_topics
@@ -119,7 +122,7 @@ def get_db_client() -> DatabaseClient:
 
 
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=2, show_spinner=False)
-def load_core_snapshot(*, omit_post_text: bool = False, _taxonomy_rev: int = 2) -> CoreSnapshot:
+def load_core_snapshot(*, omit_post_text: bool = False, _taxonomy_rev: int = 3) -> CoreSnapshot:
     """Load accounts, posts, and campaigns once in a single connection and build lookup tables."""
     del _taxonomy_rev
     db = get_db_client()

@@ -8,7 +8,13 @@ from typing import Any
 
 from core.constants import RISK_CRITICAL_THRESHOLD
 from core.text import parse_iso_datetime, strip_trailing_video_id
-from core.text_signals import classify_conflict_topic, extract_topic_keywords, normalize_conflict_topic
+from core.text_signals import (
+    CONFLICT_TOPIC_GROUPS,
+    classify_conflict_topic,
+    extract_topic_keywords,
+    is_geopolitical_conflict,
+    normalize_conflict_topic,
+)
 
 from .goals import classify_account_motive
 
@@ -400,9 +406,12 @@ def _assemble_conflict_breakdown(
             if tag not in kws:
                 kws.append(tag)
         camps = camp_counts.get(topic, 0)
+        is_conf = is_geopolitical_conflict(topic)
         rows.append(
             {
                 "topic": topic,
+                "topic_group": CONFLICT_TOPIC_GROUPS.get(topic, "Sonstiges"),
+                "is_conflict": is_conf,
                 "accounts": len(accs),
                 "suspicious": susp_cnt,
                 "high_risk": high_cnt,
@@ -419,7 +428,7 @@ def _assemble_conflict_breakdown(
         )
     rows.sort(
         key=lambda r: (
-            str(r["topic"]) == "Sonstiges",
+            0 if r["is_conflict"] else (1 if str(r["topic"]) != "Sonstiges" else 2),
             -int(r["suspicious"]),
             -float(r["bot_rate_pct"]),
             str(r["topic"]),
@@ -447,13 +456,18 @@ def compute_conflict_and_narrative_insights(
     active_narratives = _extract_active_narratives(
         posts, campaigns, accounts_by_id, context_labels, suspicious_cutoff
     )
+    active_conflicts = [row for row in conflict_breakdown if row.get("is_conflict") and int(row["suspicious"]) > 0]
     named_active = [
         row for row in conflict_breakdown if str(row["topic"]) != "Sonstiges" and int(row["suspicious"]) > 0
     ]
     dominant_conflict = (
-        named_active[0]
-        if named_active
-        else (conflict_breakdown[0] if (conflict_breakdown and int(conflict_breakdown[0]["suspicious"]) > 0) else None)
+        active_conflicts[0]
+        if active_conflicts
+        else (
+            named_active[0]
+            if named_active
+            else (conflict_breakdown[0] if (conflict_breakdown and int(conflict_breakdown[0]["suspicious"]) > 0) else None)
+        )
     )
     return {
         "conflict_breakdown": conflict_breakdown,

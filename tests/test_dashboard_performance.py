@@ -378,9 +378,9 @@ class TestStreamlitAppSmoke(unittest.TestCase):
             self.assertFalse(at.exception, f"Konflikt-Dossier failed: {at.exception}")
             self.assertNotEqual(at.session_state["gf_topic"], FILTER_ALL_TOPICS)
 
-            # Clicking ← Alle Konflikte returns cleanly to global Konflikt-Lagebild
-            back_buttons = [b for b in at.button if b.label == "← Alle Konflikte"]
-            self.assertTrue(back_buttons, "Expected ← Alle Konflikte button in Konflikt-Dossier")
+            # Clicking ← Zurück zum Lagebild returns cleanly to global Konflikt-Lagebild
+            back_buttons = [b for b in at.button if b.label == "← Zurück zum Lagebild"]
+            self.assertTrue(back_buttons, "Expected ← Zurück zum Lagebild button in Dossier")
             back_buttons[0].click().run()
             self.assertFalse(at.exception, f"Return to Alle Konflikte failed: {at.exception}")
             self.assertEqual(at.session_state["gf_topic"], FILTER_ALL_TOPICS)

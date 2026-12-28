@@ -12,7 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD
-from core.text_signals import normalize_conflict_topic
+from core.text_signals import CONFLICT_TOPIC_GROUPS, normalize_conflict_topic
 from ui.access import is_privacy_mode
 from ui.cache import (
     CORE_CACHE_TTL_SECONDS,
@@ -42,6 +42,21 @@ _PLATFORM_PILL_LABELS: dict[str, str] = {
     "reddit": "RD",
     "x": "X",
 }
+
+
+def _format_sidebar_topic_option(topic: str) -> str:
+    """Display clear group prefixes separating geopolitical conflicts from non-conflict themes."""
+    if topic == FILTER_ALL_TOPICS:
+        return topic
+    norm = normalize_conflict_topic(topic)
+    if norm == "Sonstiges":
+        return "Sonstiges (kein Konflikt)"
+    grp = CONFLICT_TOPIC_GROUPS.get(norm)
+    if grp == "Konflikt":
+        return f"Konflikt · {norm}"
+    if grp == "Politik":
+        return f"Politik · {norm}"
+    return norm
 
 _FILTER_SESSION_KEYS = (
     "gf_platform",
@@ -318,9 +333,10 @@ def render_sidebar(data: DashboardData) -> FilterState:
         )
         topic_options = [FILTER_ALL_TOPICS, *data.available_conflict_topics]
         selected_conflict_topic = st.selectbox(
-            "Themen-/Konfliktfeld",
+            "Konflikt / Thema",
             options=topic_options,
             index=0,
+            format_func=_format_sidebar_topic_option,
             key="gf_topic",
         )
         selected_yt_channel, selected_context, min_score, selected_bot_types = _render_advanced_filters(

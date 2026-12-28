@@ -19,6 +19,7 @@ from core.constants import (
     RISK_CRITICAL_THRESHOLD,
     RISK_WARNING_THRESHOLD,
 )
+from core.text_signals import is_geopolitical_conflict
 from ui.access import format_public_handle, is_privacy_mode
 from ui.cache import (
     CORE_CACHE_TTL_SECONDS,
@@ -223,11 +224,12 @@ def _render_compact_top_bar(
     )
     logo_uri = get_logo_data_uri()
     logo_html = f'<img src="{logo_uri}" class="bd-header-logo" alt="Bot Detector" />' if logo_uri else ""
-    heading = (
-        "Konflikt-Lagebild"
-        if filters.selected_conflict_topic == FILTER_ALL_TOPICS
-        else f"Konflikt-Dossier · {filters.selected_conflict_topic}"
-    )
+    if filters.selected_conflict_topic == FILTER_ALL_TOPICS:
+        heading = "Konflikt-Lagebild"
+    elif is_geopolitical_conflict(filters.selected_conflict_topic):
+        heading = f"Konflikt-Dossier · {filters.selected_conflict_topic}"
+    else:
+        heading = f"Themen-Dossier · {filters.selected_conflict_topic}"
 
     head_col, btn_col = st.columns([4.8, 1.2])
     with head_col:
@@ -396,24 +398,39 @@ def _render_conflict_brennpunkt_deck(
     available_topics: Sequence[str],
     briefing: Mapping[str, Any],
 ) -> None:
-    """Render the Conflict Brennpunkt glass card stack with 1-click Dossier focus."""
-    top_conflicts = [c for c in conflicts if str(c.get("topic") or "") != "Sonstiges"][:4]
-    if not top_conflicts:
-        top_conflicts = list(conflicts)[:4]
-    if not top_conflicts:
+    """Render geopolitical Conflict Brennpunkte and a separated section for non-conflict themes."""
+    geo_conflicts = [c for c in conflicts if is_geopolitical_conflict(str(c.get("topic") or ""))][:4]
+    other_topics = [c for c in conflicts if not is_geopolitical_conflict(str(c.get("topic") or ""))][:4]
+    if not geo_conflicts and not other_topics:
         render_hero_insights_column(briefing)
         return
 
     avail_set = set(available_topics)
-    for idx, row in enumerate(top_conflicts):
-        topic = str(row.get("topic") or "")
-        card_col, btn_col = st.columns([4.6, 1.05])
-        with card_col:
-            render_html(build_conflict_card_html(row, card_idx=idx))
-        with btn_col:
-            st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
-            if topic in avail_set and st.button("Fokus →", key=f"ov_focus_topic_{idx}", width="stretch"):
-                select_conflict_topic(topic)
+    if geo_conflicts:
+        st.caption("KONFLIKT-BRENNPUNKTE")
+        for idx, row in enumerate(geo_conflicts):
+            topic = str(row.get("topic") or "")
+            card_col, btn_col = st.columns([4.6, 1.05])
+            with card_col:
+                render_html(build_conflict_card_html(row, card_idx=idx))
+            with btn_col:
+                st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
+                if topic in avail_set and st.button("Fokus →", key=f"ov_focus_topic_{idx}", width="stretch"):
+                    select_conflict_topic(topic)
+
+    if other_topics:
+        if geo_conflicts:
+            st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+        st.caption("WEITERE THEMEN (KEIN KONFLIKT)")
+        for idx, row in enumerate(other_topics):
+            topic = str(row.get("topic") or "")
+            card_col, btn_col = st.columns([4.6, 1.05])
+            with card_col:
+                render_html(build_conflict_card_html(row, card_idx=100 + idx))
+            with btn_col:
+                st.markdown("<div style='height:20px;'></div>", unsafe_allow_html=True)
+                if topic in avail_set and st.button("Fokus →", key=f"ov_focus_other_{idx}", width="stretch"):
+                    select_conflict_topic(topic)
 
 
 def _render_conflicts_and_trends_tab(
@@ -508,7 +525,7 @@ def _render_conflict_theater_dossier(
 
     back_col, _ = st.columns([1.35, 4.65])
     with back_col:
-        if st.button("← Alle Konflikte", key="ov_back_all_topics", width="stretch"):
+        if st.button("← Zurück zum Lagebild", key="ov_back_all_topics", width="stretch"):
             select_conflict_topic(FILTER_ALL_TOPICS)
 
     render_html(
@@ -522,9 +539,10 @@ def _render_conflict_theater_dossier(
     render_content_insight_panel(data.snapshot_version, scoped.scope_key, content_insight)
     render_conflict_dossier_body(data.snapshot_version, scoped.scope_key, briefing)
     title_overrides = (content_insight or {}).get("narrative_titles") if isinstance(content_insight, Mapping) else None
+    field_lbl = "Konfliktfeld" if is_geopolitical_conflict(topic) else "Themenfeld"
     _render_narrative_pulse_section(
         briefing,
-        heading=f"Top-Narrative im Konfliktfeld: {topic}",
+        heading=f"Top-Narrative im {field_lbl}: {topic}",
         title_overrides=title_overrides if isinstance(title_overrides, Mapping) else None,
     )
 

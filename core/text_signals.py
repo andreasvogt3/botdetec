@@ -260,12 +260,12 @@ CONFLICT_TOPIC_GROUPS: dict[str, str] = {spec.name: spec.group for spec in CONFL
 CONFLICT_GLOBE_ANCHORS: dict[str, tuple[float, float, str, int, int]] = {
     spec.name: (spec.lat, spec.lon, spec.short_label, spec.label_dx, spec.label_dy)
     for spec in CONFLICT_TOPIC_CATALOG
-    if spec.lat is not None and spec.lon is not None
+    if spec.group == "Konflikt" and spec.lat is not None and spec.lon is not None
 }
 CONFLICT_GEO_ANCHORS: dict[str, tuple[float, float]] = {
     spec.name: (spec.lat, spec.lon)
     for spec in CONFLICT_TOPIC_CATALOG
-    if spec.lat is not None and spec.lon is not None
+    if spec.group == "Konflikt" and spec.lat is not None and spec.lon is not None
 }
 
 
@@ -297,6 +297,11 @@ def normalize_conflict_topic(topic: str | None) -> str:
 def get_conflict_topic_spec(topic: str | None) -> ConflictTopicSpec | None:
     """Return the catalog specification for a canonical or legacy conflict topic name."""
     return _TOPIC_BY_NAME.get(normalize_conflict_topic(topic))
+
+
+def is_geopolitical_conflict(topic: str | None) -> bool:
+    """Return True only for active geopolitical conflict theaters (not domestic politics or Sonstiges)."""
+    return CONFLICT_TOPIC_GROUPS.get(normalize_conflict_topic(topic)) == "Konflikt"
 
 
 def extract_hashtags(text: str) -> list[str]:

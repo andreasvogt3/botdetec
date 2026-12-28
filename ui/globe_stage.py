@@ -18,6 +18,7 @@ from typing import Any
 from core.text_signals import (
     CONFLICT_GLOBE_ANCHORS,
     CONFLICT_TOPIC_SHORT_LABELS,
+    is_geopolitical_conflict,
     normalize_conflict_topic,
 )
 from ui.dashboard_data import (
@@ -158,14 +159,15 @@ def build_globe_stage_payload(
     geo_conflicts = [
         c
         for c in raw_conflicts
-        if normalize_conflict_topic(str(c.get("topic") or "")) in _CONFLICT_ANCHORS
+        if is_geopolitical_conflict(str(c.get("topic") or ""))
+        and normalize_conflict_topic(str(c.get("topic") or "")) in _CONFLICT_ANCHORS
     ]
-    ordered_conflicts = geo_conflicts or [
-        c for c in raw_conflicts if normalize_conflict_topic(str(c.get("topic") or "")) != "Sonstiges"
-    ] or raw_conflicts
+    non_conflict_rows = [
+        c for c in raw_conflicts if not is_geopolitical_conflict(str(c.get("topic") or ""))
+    ]
 
     conflicts: list[dict[str, Any]] = []
-    for row in ordered_conflicts[:7]:
+    for row in geo_conflicts[:5]:
         topic = normalize_conflict_topic(str(row.get("topic") or "Sonstiges"))
         lat, lon, short_lbl, ldx, ldy = _CONFLICT_ANCHORS.get(topic, (48.0, 15.0, topic[:14], 0, -14))
         bot_rate = float(row.get("bot_rate_pct") or 0.0)
@@ -194,6 +196,25 @@ def build_globe_stage_payload(
             }
         )
 
+    non_conflicts: list[dict[str, Any]] = []
+    seen_non_conf: set[str] = set()
+    for row in non_conflict_rows:
+        topic = normalize_conflict_topic(str(row.get("topic") or "Sonstiges"))
+        if topic in seen_non_conf:
+            continue
+        seen_non_conf.add(topic)
+        bot_rate = float(row.get("bot_rate_pct") or 0.0)
+        non_conflicts.append(
+            {
+                "topic": topic,
+                "shortLabel": _TOPIC_SHORT_LABELS.get(topic, topic[:14]),
+                "botRate": round(bot_rate, 1),
+                "suspicious": int(row.get("suspicious") or 0),
+                "accounts": int(row.get("accounts") or 0),
+                "color": topic_rate_accent(bot_rate),
+            }
+        )
+
     plat_short = {"youtube": "YT", "reddit": "RD", "x": "X"}
     narratives: list[dict[str, Any]] = []
     for item in list(narr.get("active_narratives") or ())[:3]:
@@ -219,17 +240,17 @@ def build_globe_stage_payload(
     if int(summary.get("suspicious_count") or 0) == 0:
         threat_index = 0.0
 
-    # Order top pills by active conflict priority first, then remaining normalized topics (excluding Sonstiges)
-    norm_available: list[str] = []
+    # Keep top globe pill bar strictly focused on geopolitical conflicts; non-conflict themes live in nonConflicts
+    norm_available_conflicts: list[str] = []
     for raw_t in available_topics:
         nt = normalize_conflict_topic(raw_t)
-        if nt != "Sonstiges" and nt not in norm_available:
-            norm_available.append(nt)
-    prioritized_topics: list[str] = [str(c["topic"]) for c in conflicts if c["topic"] in norm_available]
-    for topic in norm_available:
+        if is_geopolitical_conflict(nt) and nt not in norm_available_conflicts:
+            norm_available_conflicts.append(nt)
+    prioritized_topics: list[str] = [str(c["topic"]) for c in conflicts if c["topic"] in norm_available_conflicts]
+    for topic in norm_available_conflicts:
         if topic not in prioritized_topics:
             prioritized_topics.append(topic)
-    topic_pills = [FILTER_ALL_TOPICS, *prioritized_topics[:7]]
+    topic_pills = [FILTER_ALL_TOPICS, *prioritized_topics[:6]]
     topic_pill_items = [
         {"topic": t, "short": _TOPIC_SHORT_LABELS.get(t, t[:13])}
         for t in topic_pills
@@ -254,6 +275,7 @@ def build_globe_stage_payload(
         "topicPills": topic_pills,
         "topicPillItems": topic_pill_items,
         "conflicts": conflicts,
+        "nonConflicts": non_conflicts,
         "arcs": _build_globe_arcs(conflicts, origin_hotspots),
         "narratives": narratives,
     }

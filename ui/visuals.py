@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from core.constants import RISK_CRITICAL_THRESHOLD, RISK_WARNING_THRESHOLD
+from core.text_signals import is_geopolitical_conflict
 
 _PLAT_BAR_SPEC: tuple[tuple[str, str, str], ...] = (
     ("youtube", "YT", "#38BDF8"),
@@ -393,10 +394,11 @@ def build_theater_hero_banner_html(
     kw_chips = "".join(f'<span class="bd-chip">#{html.escape(str(k))}</span>' for k in kws[:4])
     kw_row = f'<div class="bd-chip-row" style="margin-top:0.55rem;">{kw_chips}</div>' if kw_chips else ""
 
+    eyebrow = "KONFLIKTFELD-DOSSIER" if is_geopolitical_conflict(topic) else "THEMEN-DOSSIER · KEIN KONFLIKT"
     return (
         f'<div class="bd-theater-hero" style="--sev:{accent};">'
         f'  <div class="bd-theater-lead">'
-        f'    <div class="bd-theater-eyebrow"><span class="bd-pulse-dot" style="--dot:{accent};"></span>KONFLIKTFELD-DOSSIER</div>'
+        f'    <div class="bd-theater-eyebrow"><span class="bd-pulse-dot" style="--dot:{accent};"></span>{eyebrow}</div>'
         f'    <div class="bd-theater-title">{html.escape(topic)}</div>'
         f'    <div class="bd-theater-sub">Koordinierte Bot-Aktivität, Narrativ-Flüsse &amp; zeitliche Signaturen im Fokus</div>'
         f"    {kw_row}"

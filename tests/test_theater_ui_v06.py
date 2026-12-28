@@ -370,14 +370,16 @@ class TestGlobeAndConstellationStages(unittest.TestCase):
         safe_html = build_globe_command_stage_html(payload)
         self.assertNotIn("</script><script>alert(1)", safe_html)
 
-    def test_3d_globe_pins_cuba_and_strips_retired_krypto_topic(self) -> None:
+    def test_3d_globe_pins_cuba_and_separates_non_conflict_topics(self) -> None:
         from ui.globe_stage import build_globe_stage_payload
+        from ui.visuals import build_theater_hero_banner_html
 
         fake_briefing = {
-            "summary": {"suspicious_count": 10, "suspicious_rate_pct": 25.0, "high_risk_rate_pct": 10.0},
+            "summary": {"suspicious_count": 14, "suspicious_rate_pct": 25.0, "high_risk_rate_pct": 10.0},
             "narratives": {
                 "conflict_breakdown": [
                     {"topic": "USA / Kuba & Venezuela", "bot_rate_pct": 42.0, "suspicious": 6, "accounts": 14},
+                    {"topic": "Deutschland & Europa", "bot_rate_pct": 12.0, "suspicious": 4, "accounts": 33},
                     {"topic": "Krypto / Finanzen", "bot_rate_pct": 88.0, "suspicious": 4, "accounts": 5},
                 ],
                 "active_narratives": [],
@@ -387,16 +389,30 @@ class TestGlobeAndConstellationStages(unittest.TestCase):
         }
         payload = build_globe_stage_payload(
             briefing=fake_briefing,
-            total_accounts_all=19,
-            total_posts_all=40,
-            available_topics=["USA / Kuba & Venezuela", "Krypto / Finanzen", "Iran"],
+            total_accounts_all=52,
+            total_posts_all=90,
+            available_topics=["USA / Kuba & Venezuela", "Deutschland & Europa", "Krypto / Finanzen", "Iran"],
         )
         pinned_topics = [c["topic"] for c in payload["conflicts"]]
         self.assertEqual(pinned_topics, ["USA / Kuba & Venezuela"])
         self.assertAlmostEqual(payload["conflicts"][0]["lat"], 23.1, places=1)
-        self.assertNotIn("Krypto / Finanzen", payload["topicPills"])
-        self.assertNotIn("Krypto & Finanz-Spam", payload["topicPills"])
+        # Top pill bar contains geopolitical conflicts only
         self.assertIn("Iran / Persischer Golf", payload["topicPills"])
+        self.assertNotIn("Deutschland & Europa", payload["topicPills"])
+        self.assertNotIn("Krypto / Finanzen", payload["topicPills"])
+        # Non-conflict themes live in their own separated nonConflicts bucket
+        non_conf_topics = [c["topic"] for c in payload["nonConflicts"]]
+        self.assertIn("Deutschland & Europa", non_conf_topics)
+        self.assertIn("Sonstiges", non_conf_topics)
+        # Theater hero banner distinguishes conflict vs non-conflict eyebrow
+        self.assertIn(
+            "THEMEN-DOSSIER · KEIN KONFLIKT",
+            build_theater_hero_banner_html("Deutschland & Europa", {}, None, {}),
+        )
+        self.assertIn(
+            "KONFLIKTFELD-DOSSIER",
+            build_theater_hero_banner_html("USA / Kuba & Venezuela", {}, None, {}),
+        )
 
     def test_live_physics_constellation_payload_and_html(self) -> None:
         from ui.constellation_stage import build_constellation_payload, build_constellation_stage_html
