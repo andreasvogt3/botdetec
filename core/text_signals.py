@@ -11,6 +11,7 @@ import hashlib
 import re
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from core.constants import URL_SHORTENERS
 
@@ -103,67 +104,210 @@ _TOPIC_STOPWORDS: frozenset[str] = (
     )
 )
 
-_CONFLICT_TOPIC_RULES: tuple[tuple[str, frozenset[str]], ...] = (
-    (
-        "Ukraine / Russland",
-        frozenset(
-            {
-                "ukraine", "ukrain", "kyiv", "kiew", "selenskyj", "zelensky", "zelenskyy", "putin",
-                "russland", "russia", "russian", "russisch", "kreml", "kremlin", "donbas", "donbass",
-                "krim", "crimea", "novorossiya", "taurus", "nato", "moskau", "moscow", "bachmut",
-                "kharkiv", "charkiw", "ukrainewarvideoreport",
-            }
+
+@dataclass(frozen=True)
+class ConflictTopicSpec:
+    """Single-source-of-truth specification for a geopolitical conflict or thematic OSINT category."""
+
+    name: str
+    short_label: str
+    group: str  # "Konflikt", "Politik", or "Spam"
+    lat: float | None = None
+    lon: float | None = None
+    label_dx: int = 0
+    label_dy: int = -14
+    exact_markers: tuple[str, ...] = ()
+    prefix_markers: tuple[str, ...] = ()
+    legacy_aliases: tuple[str, ...] = ()
+
+
+# Ordered by priority on exact score ties: specific active geopolitical conflicts first,
+# then broader political arenas, then commercial spam networks.
+CONFLICT_TOPIC_CATALOG: tuple[ConflictTopicSpec, ...] = (
+    ConflictTopicSpec(
+        name="Ukraine / Russland",
+        short_label="Ukraine / RU",
+        group="Konflikt",
+        lat=49.4,
+        lon=31.4,
+        label_dx=16,
+        label_dy=-12,
+        exact_markers=(
+            "kyiv", "kiew", "selenskyj", "zelensky", "zelenskyy", "putin", "kreml", "kremlin",
+            "donbas", "donbass", "krim", "crimea", "krimbrücke", "crimean bridge", "novorossiya",
+            "taurus", "nato", "moskau", "moscow", "bachmut", "bakhmut", "kharkiv", "charkiw",
+            "odessa", "odesa", "kursk", "ukrainewarvideoreport", "standwithukraine",
+            "kyivindependent", "kyiv independent",
         ),
+        prefix_markers=("ukrain", "russland", "russia", "russisch"),
     ),
-    (
-        "Nahost / Israel-Gaza",
-        frozenset(
-            {
-                "israel", "gaza", "palestine", "palästina", "hamas", "idf", "netanjahu", "netanyahu",
-                "hisbollah", "hezbollah", "libanon", "lebanon", "rafah", "telaviv", "jerusalem",
-                "nahost", "westbank", "westjordanland", "israelpalestine", "i24news", "freepalestine",
-                "istandwithisrael", "zionis", "siedler",
-            }
+    ConflictTopicSpec(
+        name="Nahost / Israel-Gaza",
+        short_label="Nahost",
+        group="Konflikt",
+        lat=31.5,
+        lon=34.8,
+        label_dx=-8,
+        label_dy=16,
+        exact_markers=(
+            "hamas", "idf", "netanjahu", "netanyahu", "hisbollah", "hezbollah",
+            "libanon", "lebanon", "beirut", "rafah", "telaviv", "tel aviv", "jerusalem",
+            "westbank", "west bank", "westjordanland", "israelpalestine", "i24news",
+            "freepalestine", "istandwithisrael", "siedler", "syria", "syrien", "damaskus",
         ),
+        prefix_markers=("israel", "gaza", "nahost", "palästin", "palestin", "zionis"),
     ),
-    (
-        "Iran",
-        frozenset(
-            {
-                "iran", "teheran", "tehran", "khamenei", "chamenei", "mullah", "irgc", "revolutionsgarde",
-                "presstv", "persisch", "persian", "hormus", "hormuz", "atomabkommen", "natanz",
-            }
+    ConflictTopicSpec(
+        name="Iran / Persischer Golf",
+        short_label="Iran / Golf",
+        group="Konflikt",
+        lat=32.4,
+        lon=53.6,
+        label_dx=16,
+        label_dy=4,
+        exact_markers=(
+            "teheran", "tehran", "khamenei", "chamenei", "mullah", "mullahs", "irgc",
+            "revolutionsgarde", "presstv", "press tv", "hormus", "hormuz", "strait of hormuz",
+            "straße von hormus", "atomabkommen", "natanz", "fordow", "isfahan", "iaea",
+            "huthi", "houthi", "houthis", "jemen", "yemen", "persischer golf", "persian gulf",
         ),
+        prefix_markers=("iran", "persisch", "persian"),
+        legacy_aliases=("Iran",),
     ),
-    (
-        "Taiwan / China",
-        frozenset(
-            {
-                "taiwan", "taipeh", "taipei", "china", "chines", "peking", "beijing", "xi", "jinping",
-                "ccp", "kpch", "cgtn", "taiwanplus", "südchinesisch", "indopazifik", "tsmc",
-            }
+    ConflictTopicSpec(
+        name="USA / Kuba & Venezuela",
+        short_label="USA / Kuba",
+        group="Konflikt",
+        lat=23.1,
+        lon=-82.4,
+        label_dx=-8,
+        label_dy=14,
+        exact_markers=(
+            "havanna", "havana", "díaz-canel", "diaz-canel", "guantanamo",
+            "guantánamo", "karibik", "caribbean", "schweinebucht", "bay of pigs", "ölblockade",
+            "fuel blockade", "oil blockade", "southcom", "southern command",
+            "caracas", "maduro", "castro", "latinamerica", "lateinamerika", "exilkubaner",
         ),
+        prefix_markers=("kuba", "cuba", "venezuel"),
+        legacy_aliases=("USA / Kuba",),
     ),
-    (
-        "Krypto / Finanzen",
-        frozenset(
-            {
-                "crypto", "krypto", "bitcoin", "btc", "eth", "ethereum", "usdt", "solana", "airdrop",
-                "wallet", "trading", "forex", "whatsapp", "telegram", "payout", "nft", "token",
-            }
+    ConflictTopicSpec(
+        name="Taiwan / Indopazifik",
+        short_label="Indopazifik",
+        group="Konflikt",
+        lat=23.7,
+        lon=121.0,
+        label_dx=0,
+        label_dy=-14,
+        exact_markers=(
+            "taipeh", "taipei", "china", "peking", "beijing", "xi jinping", "jinping",
+            "ccp", "kpch", "cgtn", "taiwanplus", "tsmc", "indopazifik", "indo-pacific",
+            "südchinesisches meer", "south china sea", "nordkorea", "north korea",
+            "pyongyang", "pjöngjang", "senkaku", "diaoyu",
         ),
+        prefix_markers=("taiwan", "chines", "südchinesisch"),
+        legacy_aliases=("Taiwan / China",),
     ),
-    (
-        "Innenpolitik & Medien",
-        frozenset(
-            {
-                "bundestag", "bundesregierung", "afd", "cdu", "spd", "grüne", "fdp", "bsw", "linke",
-                "merz", "scholz", "habeck", "weidel", "ampel", "migration", "energie", "steuern",
-                "öffentlich-rechtlich", "gez", "tagesschau", "zdfheute", "nius", "spiegel",
-            }
+    ConflictTopicSpec(
+        name="US-Politik & Transatlantik",
+        short_label="US-Politik",
+        group="Politik",
+        lat=38.9,
+        lon=-77.0,
+        label_dx=-10,
+        label_dy=-14,
+        exact_markers=(
+            "trump", "maga", "rubio", "hegseth", "pentagon", "white house", "weißes haus",
+            "capitol", "kapitol", "us-kongress", "us congress", "war powers", "truth social",
+            "mar-a-lago", "strafzölle", "tariffs", "handelskrieg", "trade war", "grönland",
+            "greenland", "midterms", "democrats", "republicans", "republikaner", "us-politik",
+            "us-regierung", "washington",
         ),
+        prefix_markers=("transatlant", "us-präsident", "us-zöll"),
+    ),
+    ConflictTopicSpec(
+        name="Deutschland & Europa",
+        short_label="DE & Europa",
+        group="Politik",
+        lat=51.2,
+        lon=10.4,
+        label_dx=-18,
+        label_dy=-10,
+        exact_markers=(
+            "bundestag", "bundesregierung", "bundeskanzler", "bundeswehr", "schuldenbremse",
+            "afd", "cdu", "csu", "spd", "grüne", "fdp", "bsw", "linke", "merz", "scholz",
+            "habeck", "weidel", "wagenknecht", "ampel", "groko", "asylpolitik", "migrationspolitik",
+            "gez", "rundfunkbeitrag", "öffentlich-rechtlich", "brüssel", "eu-kommission",
+            "europaparlament", "von der leyen", "europawahl", "innenpolitik",
+        ),
+        prefix_markers=("bundestag", "bundesregier", "migrationsdebatte", "eu-politik"),
+        legacy_aliases=("Innenpolitik & Medien",),
+    ),
+    ConflictTopicSpec(
+        name="Krypto & Finanz-Spam",
+        short_label="Krypto-Spam",
+        group="Spam",
+        lat=None,
+        lon=None,
+        exact_markers=(
+            "bitcoin", "btc", "eth", "ethereum", "usdt", "tether", "solana", "sol", "xrp",
+            "airdrop", "seed phrase", "forex", "payout", "nft", "memecoin",
+            "altcoin", "binance", "coinbase", "trading bot", "passives einkommen",
+        ),
+        prefix_markers=("krypto", "crypto", "blockchain"),
+        legacy_aliases=("Krypto / Finanzen",),
     ),
 )
+
+_TOPIC_BY_NAME: dict[str, ConflictTopicSpec] = {spec.name: spec for spec in CONFLICT_TOPIC_CATALOG}
+_TOPIC_ALIAS_MAP: dict[str, str] = {}
+for _spec in CONFLICT_TOPIC_CATALOG:
+    _TOPIC_ALIAS_MAP[_spec.name.lower()] = _spec.name
+    for _alias in _spec.legacy_aliases:
+        _TOPIC_ALIAS_MAP[_alias.lower()] = _spec.name
+
+CONFLICT_TOPIC_SHORT_LABELS: dict[str, str] = {spec.name: spec.short_label for spec in CONFLICT_TOPIC_CATALOG}
+CONFLICT_TOPIC_GROUPS: dict[str, str] = {spec.name: spec.group for spec in CONFLICT_TOPIC_CATALOG}
+CONFLICT_GLOBE_ANCHORS: dict[str, tuple[float, float, str, int, int]] = {
+    spec.name: (spec.lat, spec.lon, spec.short_label, spec.label_dx, spec.label_dy)
+    for spec in CONFLICT_TOPIC_CATALOG
+    if spec.lat is not None and spec.lon is not None
+}
+CONFLICT_GEO_ANCHORS: dict[str, tuple[float, float]] = {
+    spec.name: (spec.lat, spec.lon)
+    for spec in CONFLICT_TOPIC_CATALOG
+    if spec.lat is not None and spec.lon is not None
+}
+
+
+def _compile_topic_pattern(spec: ConflictTopicSpec) -> re.Pattern[str]:
+    """Compile a word-boundary regex for exact markers and prefix markers."""
+    parts: list[str] = []
+    if spec.exact_markers:
+        exact_alt = "|".join(re.escape(m) for m in sorted(spec.exact_markers, key=len, reverse=True))
+        parts.append(rf"(?<!\w)(?:{exact_alt})(?!\w)")
+    if spec.prefix_markers:
+        prefix_alt = "|".join(re.escape(m) for m in sorted(spec.prefix_markers, key=len, reverse=True))
+        parts.append(rf"(?<!\w)(?:{prefix_alt})")
+    return re.compile("|".join(parts), re.IGNORECASE | re.UNICODE)
+
+
+_COMPILED_TOPIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (spec.name, _compile_topic_pattern(spec)) for spec in CONFLICT_TOPIC_CATALOG
+)
+
+
+def normalize_conflict_topic(topic: str | None) -> str:
+    """Normalize canonical and legacy conflict topic names to the active catalog."""
+    raw = str(topic or "").strip()
+    if not raw or raw.lower() == "sonstiges":
+        return "Sonstiges"
+    return _TOPIC_ALIAS_MAP.get(raw.lower(), raw)
+
+
+def get_conflict_topic_spec(topic: str | None) -> ConflictTopicSpec | None:
+    """Return the catalog specification for a canonical or legacy conflict topic name."""
+    return _TOPIC_BY_NAME.get(normalize_conflict_topic(topic))
 
 
 def extract_hashtags(text: str) -> list[str]:
@@ -268,16 +412,25 @@ def classify_conflict_topic(
     texts: Sequence[str] = (),
     hashtags: Sequence[str] = (),
 ) -> str:
-    """Classify a context/cluster/campaign into a geopolitical or thematic focus area."""
-    parts = [str(context_label or ""), " ".join(str(h) for h in hashtags), " ".join(str(t) for t in texts[:30])]
-    blob = " ".join(parts).lower()
-    if not blob.strip():
+    """Classify a context/cluster/campaign into a geopolitical or thematic focus area.
+
+    Uses word-boundary regexes (preventing substring false positives such as ``eth`` in
+    ``whether`` or ``xi`` in ``exist``) and weights explicit context titles / hashtags 3x
+    higher than individual comment texts.
+    """
+    primary_blob = " ".join(part for part in (str(context_label or ""), " ".join(str(h) for h in hashtags)) if part)
+    body_blob = " ".join(str(t) for t in texts[:30] if t)
+    if not primary_blob.strip() and not body_blob.strip():
         return "Sonstiges"
 
     best_topic = "Sonstiges"
     best_score = 0
-    for topic, markers in _CONFLICT_TOPIC_RULES:
-        score = sum(blob.count(marker) for marker in markers if marker in blob)
+    for topic, pattern in _COMPILED_TOPIC_PATTERNS:
+        score = 0
+        if primary_blob:
+            score += len(pattern.findall(primary_blob)) * 3
+        if body_blob:
+            score += len(pattern.findall(body_blob))
         if score > best_score:
             best_score = score
             best_topic = topic

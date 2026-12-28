@@ -10,6 +10,7 @@ import streamlit as st
 
 from core.constants import METHODOLOGY_DISCLAIMER
 from core.text import strip_trailing_video_id
+from core.text_signals import normalize_conflict_topic
 from ui.access import format_public_handle, is_privacy_mode
 from ui.cache import get_campaign_network_cached, get_intelligence_briefing_cached
 from ui.constellation_stage import build_constellation_payload, render_constellation_component
@@ -81,7 +82,8 @@ def _format_topic_chips_html(
     fallback_topic: str,
 ) -> str:
     """Build compact HTML chips for the campaign's conflict topic and narrative keywords."""
-    topic = str(coord_sig.get("conflict_topic") or fallback_topic or "").strip()
+    raw_topic = str(coord_sig.get("conflict_topic") or fallback_topic or "").strip()
+    topic = normalize_conflict_topic(raw_topic) if raw_topic else ""
     keywords = [str(k).strip() for k in (coord_sig.get("topic_keywords") or ()) if str(k).strip()][:5]
     chips: list[str] = []
     if topic and topic != "Sonstiges":

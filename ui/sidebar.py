@@ -12,6 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD
+from core.text_signals import normalize_conflict_topic
 from ui.access import is_privacy_mode
 from ui.cache import (
     CORE_CACHE_TTL_SECONDS,
@@ -368,8 +369,13 @@ def _campaign_matches_scope(
     shared = set(coord_sig.get("shared_targets") or ())
 
     if filters.selected_conflict_topic != FILTER_ALL_TOPICS:
-        camp_topic = str(coord_sig.get("conflict_topic") or context_conflict_topics.get(ctx) or "")
-        shared_topics = {context_conflict_topics.get(c, "") for c in shared}
+        raw_camp_topic = str(coord_sig.get("conflict_topic") or context_conflict_topics.get(ctx) or "")
+        camp_topic = normalize_conflict_topic(raw_camp_topic) if raw_camp_topic else ""
+        shared_topics = {
+            normalize_conflict_topic(context_conflict_topics.get(c, ""))
+            for c in shared
+            if context_conflict_topics.get(c)
+        }
         if camp_topic != filters.selected_conflict_topic and filters.selected_conflict_topic not in shared_topics:
             return False
 
@@ -395,7 +401,8 @@ def _post_matches_filters(
         return False
     ctx = str(post.get("target_context") or "")
     if filters.selected_conflict_topic != FILTER_ALL_TOPICS:
-        post_topic = (post.get("nlp_metrics") or {}).get("conflict_topic") or context_conflict_topics.get(ctx)
+        raw_post_topic = (post.get("nlp_metrics") or {}).get("conflict_topic") or context_conflict_topics.get(ctx)
+        post_topic = normalize_conflict_topic(str(raw_post_topic)) if raw_post_topic else ""
         if post_topic != filters.selected_conflict_topic:
             return False
     if (

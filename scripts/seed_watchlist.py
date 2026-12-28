@@ -1,4 +1,4 @@
-"""Seed the conflict-monitoring watchlist (Iran · Israel/Gaza · Ukraine · Taiwan) into Neon.
+"""Seed the conflict-monitoring watchlist (Ukraine · Nahost · Iran · USA/Kuba & Venezuela · Indopazifik) into Neon.
 
 Idempotent: existing targets are left untouched (so UI edits / deactivations survive)
 unless ``--update`` is passed, which overwrites their config (tier/interval/limits).
@@ -72,9 +72,12 @@ SEED: list[tuple[str, str, int, str]] = [
     ("reddit", "r/UkraineWarVideoReport", 1, "r/UkraineWarVideoReport"),
     ("reddit", "r/ukraine", 1, "r/ukraine"),
     ("reddit", "r/IsraelPalestine", 1, "r/IsraelPalestine"),
+    ("reddit", "r/cuba", 1, "r/cuba"),
     ("reddit", "r/CombatFootage", 2, "r/CombatFootage"),
     ("reddit", "r/geopolitics", 2, "r/geopolitics"),
     ("reddit", "r/iran", 2, "r/iran"),
+    ("reddit", "r/venezuela", 2, "r/venezuela"),
+    ("reddit", "r/LatinAmerica", 2, "r/LatinAmerica"),
     ("reddit", "r/Palestine", 2, "r/Palestine"),
     ("reddit", "r/Israel", 2, "r/Israel"),
     ("reddit", "r/taiwan", 3, "r/taiwan"),
@@ -85,8 +88,12 @@ SEED: list[tuple[str, str, int, str]] = [
     ("x", "#Iran", 1, "#Iran"),
     ("x", "#Gaza", 1, "#Gaza"),
     ("x", "#Ukraine", 1, "#Ukraine"),
+    ("x", "#Cuba", 1, "#Cuba"),
     ("x", "#Israel", 2, "#Israel"),
     ("x", "#Taiwan", 2, "#Taiwan"),
+    ("x", "#Havana", 2, "#Havana"),
+    ("x", "#Kuba", 2, "#Kuba"),
+    ("x", "#Venezuela", 2, "#Venezuela"),
     ("x", "#WW3", 2, "#WW3"),
     ("x", "#IStandWithIsrael", 3, "#IStandWithIsrael"),
     ("x", "#FreePalestine", 3, "#FreePalestine"),

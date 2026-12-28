@@ -15,6 +15,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from core.text_signals import (
+    CONFLICT_GLOBE_ANCHORS,
+    CONFLICT_TOPIC_SHORT_LABELS,
+    normalize_conflict_topic,
+)
 from ui.dashboard_data import (
     FILTER_ALL_TOPICS,
     VIEW_OVERVIEW,
@@ -24,24 +29,10 @@ from ui.visuals import severity_accent_color, topic_rate_accent
 
 _COMPONENT_DIR = Path(__file__).resolve().parent / "components" / "globe_command"
 
-# (lat, lon, short_label, label_dx, label_dy) — screen-space nudges prevent Europe/MENA overlap
-_CONFLICT_ANCHORS: dict[str, tuple[float, float, str, int, int]] = {
-    "Ukraine / Russland": (49.4, 31.4, "Ukraine / RU", 16, -12),
-    "Nahost / Israel-Gaza": (31.5, 34.8, "Nahost", -4, 18),
-    "Iran": (33.2, 52.8, "Iran", 14, 4),
-    "Taiwan / China": (23.7, 121.0, "Taiwan / CN", 0, -14),
-    "Innenpolitik & Medien": (51.2, 10.4, "Innenpolitik", -18, -10),
-    "Krypto / Finanzen": (40.7, -74.0, "Krypto", 0, -14),
-}
-
+_CONFLICT_ANCHORS: dict[str, tuple[float, float, str, int, int]] = CONFLICT_GLOBE_ANCHORS
 _TOPIC_SHORT_LABELS: dict[str, str] = {
     FILTER_ALL_TOPICS: "Alle",
-    "Ukraine / Russland": "Ukraine / RU",
-    "Nahost / Israel-Gaza": "Nahost",
-    "Iran": "Iran",
-    "Taiwan / China": "Taiwan / CN",
-    "Innenpolitik & Medien": "Innenpolitik",
-    "Krypto / Finanzen": "Krypto",
+    **CONFLICT_TOPIC_SHORT_LABELS,
 }
 
 _ORIGIN_HUBS: dict[str, tuple[float, float]] = {
@@ -54,6 +45,8 @@ _ORIGIN_HUBS: dict[str, tuple[float, float]] = {
     "IL": (31.5, 34.8),
     "IR": (32.8, 53.5),
     "CN": (35.0, 104.0),
+    "CU": (23.1, -82.4),
+    "VE": (10.5, -66.9),
     "TR": (39.0, 35.2),
     "PL": (52.1, 19.1),
     "NL": (52.2, 5.3),
@@ -162,13 +155,18 @@ def build_globe_stage_payload(
     origin_hotspots = (briefing.get("origin") or {}).get("country_hotspots") or []
 
     raw_conflicts = list(narr.get("conflict_breakdown") or ())
-    ordered_conflicts = [c for c in raw_conflicts if str(c.get("topic") or "") != "Sonstiges"]
-    if not ordered_conflicts:
-        ordered_conflicts = raw_conflicts
+    geo_conflicts = [
+        c
+        for c in raw_conflicts
+        if normalize_conflict_topic(str(c.get("topic") or "")) in _CONFLICT_ANCHORS
+    ]
+    ordered_conflicts = geo_conflicts or [
+        c for c in raw_conflicts if normalize_conflict_topic(str(c.get("topic") or "")) != "Sonstiges"
+    ] or raw_conflicts
 
     conflicts: list[dict[str, Any]] = []
-    for row in ordered_conflicts[:6]:
-        topic = str(row.get("topic") or "Sonstiges")
+    for row in ordered_conflicts[:7]:
+        topic = normalize_conflict_topic(str(row.get("topic") or "Sonstiges"))
         lat, lon, short_lbl, ldx, ldy = _CONFLICT_ANCHORS.get(topic, (48.0, 15.0, topic[:14], 0, -14))
         bot_rate = float(row.get("bot_rate_pct") or 0.0)
         conflicts.append(
@@ -204,7 +202,7 @@ def build_globe_stage_payload(
         narratives.append(
             {
                 "label": str(item.get("label") or "-")[:34],
-                "topic": str(item.get("conflict_topic") or "Sonstiges"),
+                "topic": normalize_conflict_topic(str(item.get("conflict_topic") or "Sonstiges")),
                 "platform": plat_short.get(raw_plat, raw_plat.upper()[:2]),
                 "accounts": int(item.get("accounts") or 0),
                 "posts": int(item.get("posts") or 0),
@@ -226,7 +224,7 @@ def build_globe_stage_payload(
     for topic in available_topics:
         if topic != "Sonstiges" and topic not in prioritized_topics:
             prioritized_topics.append(topic)
-    topic_pills = [FILTER_ALL_TOPICS, *prioritized_topics[:6]]
+    topic_pills = [FILTER_ALL_TOPICS, *prioritized_topics[:7]]
     topic_pill_items = [
         {"topic": t, "short": _TOPIC_SHORT_LABELS.get(t, t[:13])}
         for t in topic_pills

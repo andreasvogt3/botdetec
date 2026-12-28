@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from core.constants import RISK_WARNING_THRESHOLD
-from core.text_signals import extract_topic_keywords, normalize_text_fingerprint
+from core.text_signals import extract_topic_keywords, normalize_conflict_topic, normalize_text_fingerprint
 
 FRAMING_META: tuple[tuple[str, str, str], ...] = (
     ("escalation_fear", "Eskalation & Bedrohung", "#EF4444"),
@@ -543,7 +543,8 @@ def _build_campaign_content_insights(
             if is_cross or str(p.get("target_context") or "") == ctx
         ]
         sig = camp.get("coordination_signals") or {}
-        camp_topic = str((sig.get("conflict_topic") if isinstance(sig, Mapping) else None) or context_labels.get(ctx, ctx))
+        raw_camp_topic = str((sig.get("conflict_topic") if isinstance(sig, Mapping) else None) or "").strip()
+        camp_topic = normalize_conflict_topic(raw_camp_topic) if raw_camp_topic else str(context_labels.get(ctx, ctx))
         items.append(
             _build_and_optionally_enrich_insight(
                 scope_type="campaign",
@@ -586,13 +587,15 @@ def build_all_content_insights(
     posts_by_topic: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for post in posts:
         nlp = post.get("nlp_metrics") or {}
-        topic = str((nlp.get("conflict_topic") if isinstance(nlp, Mapping) else None) or "Sonstiges")
+        raw_topic = nlp.get("conflict_topic") if isinstance(nlp, Mapping) else None
+        topic = normalize_conflict_topic(str(raw_topic)) if raw_topic else "Sonstiges"
         posts_by_topic[topic].append(post)
 
     camps_by_topic: Counter[str] = Counter()
     for camp in campaigns:
         sig = camp.get("coordination_signals") or {}
-        t = str((sig.get("conflict_topic") if isinstance(sig, Mapping) else None) or "Sonstiges")
+        raw_t = sig.get("conflict_topic") if isinstance(sig, Mapping) else None
+        t = normalize_conflict_topic(str(raw_t)) if raw_t else "Sonstiges"
         camps_by_topic[t] += 1
 
     results: list[dict[str, Any]] = [
@@ -612,7 +615,11 @@ def build_all_content_insights(
     for topic, topic_posts in sorted(posts_by_topic.items()):
         if not topic_posts:
             continue
-        topic_narrs = [n for n in active_narratives if str(n.get("conflict_topic") or "") == topic]
+        topic_narrs = [
+            n
+            for n in active_narratives
+            if normalize_conflict_topic(str(n.get("conflict_topic") or "")) == topic
+        ]
         results.append(
             _build_and_optionally_enrich_insight(
                 scope_type="topic",

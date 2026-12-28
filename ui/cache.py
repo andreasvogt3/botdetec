@@ -18,7 +18,7 @@ import streamlit as st
 
 from core.constants import BOT_TYPE_BENIGN, RISK_CRITICAL_THRESHOLD, normalize_bot_type
 from core.intelligence import build_dataset_intelligence
-from core.text_signals import classify_conflict_topic
+from core.text_signals import classify_conflict_topic, normalize_conflict_topic
 from database import DatabaseClient
 from ui.comparison import build_comparison_entities, build_comparison_summary_df
 from ui.dashboard_data import (
@@ -79,7 +79,7 @@ def _collect_context_topic_signals(
             continue
         nlp = post.get("nlp_metrics")
         if ctx not in stored_by_ctx and isinstance(nlp, Mapping) and nlp.get("conflict_topic"):
-            stored_by_ctx[ctx] = str(nlp["conflict_topic"])
+            stored_by_ctx[ctx] = normalize_conflict_topic(str(nlp["conflict_topic"]))
         meta = post.get("raw_metadata")
         if len(hints_by_ctx[ctx]) < 6 and isinstance(meta, Mapping):
             hints_by_ctx[ctx].extend(
@@ -101,7 +101,7 @@ def _build_context_conflict_catalog(
     for ctx in set(context_labels) | set(hints_by_ctx) | set(stored_by_ctx):
         stored = stored_by_ctx.get(ctx)
         if stored and stored != "Sonstiges":
-            ctx_topics[ctx] = stored
+            ctx_topics[ctx] = normalize_conflict_topic(stored)
             continue
         label_blob = " ".join([context_labels.get(ctx, ctx), *hints_by_ctx.get(ctx, ())])
         ctx_topics[ctx] = classify_conflict_topic(label_blob, (), tags_by_ctx.get(ctx, ()))
@@ -192,11 +192,15 @@ def load_content_insights_cached() -> dict[tuple[str, str], dict[str, Any]]:
         rows = db.run_read_with_retry(db.list_content_insights)
     except Exception:
         return {}
-    return {
-        (str(r["scope_type"]), str(r["scope_key"])): dict(r)
-        for r in rows
-        if isinstance(r, Mapping) and r.get("scope_type") and r.get("scope_key")
-    }
+    result: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, Mapping) or not row.get("scope_type") or not row.get("scope_key"):
+            continue
+        scope_type = str(row["scope_type"])
+        raw_key = str(row["scope_key"])
+        norm_key = normalize_conflict_topic(raw_key) if scope_type == "topic" else raw_key
+        result[(scope_type, norm_key)] = dict(row)
+    return result
 
 
 @register_derived_cache

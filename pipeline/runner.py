@@ -530,11 +530,30 @@ def run_analyze_files(
     }
 
 
+def _collect_group_context_hints(grp: Sequence[Mapping[str, Any]]) -> tuple[str, list[str]]:
+    """Collect context title hints and hashtags from a post group for topic classification."""
+    hints: list[str] = []
+    tags: list[str] = []
+    for post in grp[:12]:
+        ctx = str(post.get("target_context") or "").strip()
+        if ctx and ctx not in hints:
+            hints.append(ctx)
+        meta = post.get("raw_metadata")
+        if isinstance(meta, Mapping):
+            hints.extend(
+                str(meta[k])
+                for k in ("video_title", "post_title", "source_channel_title", "subreddit")
+                if meta.get(k) and str(meta[k]) not in hints
+            )
+        tags.extend(str(tag) for tag in (post.get("hashtags") or ()) if tag)
+    return " ".join(hints), tags[:24]
+
+
 def _backfill_cluster_keywords(
     posts: Sequence[dict[str, Any]],
     nlp_by_post: dict[str, dict[str, Any]],
 ) -> None:
-    """Populate PII-free keywords and conflict_topic for existing clustered posts without PyTorch."""
+    """Populate PII-free keywords and refresh conflict_topic for existing clustered posts without PyTorch."""
     by_cluster: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_narrative: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for post in posts:
@@ -550,11 +569,12 @@ def _backfill_cluster_keywords(
         if not texts:
             continue
         kws = extract_topic_keywords(texts, top_n=5)
-        topic = classify_conflict_topic(str(grp[0].get("target_context") or ""), texts)
+        ctx_blob, tags = _collect_group_context_hints(grp)
+        topic = classify_conflict_topic(ctx_blob, texts, tags)
         for p in grp:
             m = nlp_by_post.setdefault(str(p["post_id"]), {})
             m.setdefault("cluster_keywords", kws)
-            m.setdefault("conflict_topic", topic)
+            m["conflict_topic"] = topic
             p["nlp_metrics"] = m
 
     for grp in by_narrative.values():
@@ -562,11 +582,12 @@ def _backfill_cluster_keywords(
         if not texts:
             continue
         kws = extract_topic_keywords(texts, top_n=5)
-        topic = classify_conflict_topic("", texts)
+        ctx_blob, tags = _collect_group_context_hints(grp)
+        topic = classify_conflict_topic(ctx_blob, texts, tags)
         for p in grp:
             m = nlp_by_post.setdefault(str(p["post_id"]), {})
             m.setdefault("narrative_keywords", kws)
-            m.setdefault("conflict_topic", topic)
+            m["conflict_topic"] = topic
             p["nlp_metrics"] = m
 
 

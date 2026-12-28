@@ -20,6 +20,7 @@ from core.geo_codes import (
     LOCATION_KEYWORD_TO_ISO2,
     normalize_country_code,
 )
+from core.text_signals import CONFLICT_GEO_ANCHORS, normalize_conflict_topic
 
 from .visuals import topic_rate_accent
 
@@ -191,14 +192,7 @@ WORLD_MAP_METRIC_CONFIG: dict[str, tuple[str, list[list[Any]], float | None, flo
 }
 
 
-_CONFLICT_GEO_ANCHORS: dict[str, tuple[float, float]] = {
-    "Ukraine / Russland": (49.4, 31.4),
-    "Nahost / Israel-Gaza": (31.5, 34.8),
-    "Iran": (33.2, 52.8),
-    "Taiwan / China": (23.7, 121.0),
-    "Innenpolitik & Medien": (51.2, 10.4),
-    "Krypto / Finanzen": (40.7, -74.0),
-}
+_CONFLICT_GEO_ANCHORS: dict[str, tuple[float, float]] = CONFLICT_GEO_ANCHORS
 
 _ORIGIN_CENTROIDS: dict[str, tuple[float, float]] = {
     "DE": (51.2, 10.4),
@@ -210,6 +204,8 @@ _ORIGIN_CENTROIDS: dict[str, tuple[float, float]] = {
     "IL": (31.5, 34.8),
     "IR": (32.8, 53.5),
     "CN": (35.0, 104.0),
+    "CU": (23.1, -82.4),
+    "VE": (10.5, -66.9),
     "TR": (39.0, 35.2),
     "PL": (52.1, 19.1),
     "NL": (52.2, 5.3),
@@ -261,7 +257,7 @@ def _build_conflict_radar_traces(
     labels: list[str] = []
 
     for row in conflict_hotspots:
-        topic = str(row.get("topic") or "")
+        topic = normalize_conflict_topic(str(row.get("topic") or ""))
         coords = _CONFLICT_GEO_ANCHORS.get(topic)
         susp = int(row.get("suspicious") or 0)
         if not coords or susp <= 0:

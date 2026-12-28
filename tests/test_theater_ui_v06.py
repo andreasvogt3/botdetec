@@ -370,6 +370,32 @@ class TestGlobeAndConstellationStages(unittest.TestCase):
         safe_html = build_globe_command_stage_html(payload)
         self.assertNotIn("</script><script>alert(1)", safe_html)
 
+    def test_3d_globe_pins_cuba_and_omits_non_geo_spam_pin_while_keeping_pill(self) -> None:
+        from ui.globe_stage import build_globe_stage_payload
+
+        fake_briefing = {
+            "summary": {"suspicious_count": 10, "suspicious_rate_pct": 25.0, "high_risk_rate_pct": 10.0},
+            "narratives": {
+                "conflict_breakdown": [
+                    {"topic": "USA / Kuba & Venezuela", "bot_rate_pct": 42.0, "suspicious": 6, "accounts": 14},
+                    {"topic": "Krypto & Finanz-Spam", "bot_rate_pct": 88.0, "suspicious": 4, "accounts": 5},
+                ],
+                "active_narratives": [],
+            },
+            "trends": {"direction": "Steigend", "delta_pp": 4.2},
+            "origin": {"country_hotspots": [{"iso2": "US"}]},
+        }
+        payload = build_globe_stage_payload(
+            briefing=fake_briefing,
+            total_accounts_all=19,
+            total_posts_all=40,
+            available_topics=["USA / Kuba & Venezuela", "Krypto & Finanz-Spam"],
+        )
+        pinned_topics = [c["topic"] for c in payload["conflicts"]]
+        self.assertEqual(pinned_topics, ["USA / Kuba & Venezuela"])
+        self.assertAlmostEqual(payload["conflicts"][0]["lat"], 23.1, places=1)
+        self.assertIn("Krypto & Finanz-Spam", payload["topicPills"])
+
     def test_live_physics_constellation_payload_and_html(self) -> None:
         from ui.constellation_stage import build_constellation_payload, build_constellation_stage_html
 

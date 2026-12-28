@@ -8,7 +8,7 @@ from typing import Any
 
 from core.constants import RISK_CRITICAL_THRESHOLD
 from core.text import parse_iso_datetime, strip_trailing_video_id
-from core.text_signals import classify_conflict_topic, extract_topic_keywords
+from core.text_signals import classify_conflict_topic, extract_topic_keywords, normalize_conflict_topic
 
 from .goals import classify_account_motive
 
@@ -107,7 +107,7 @@ def _infer_post_conflict_topic(
 ) -> str:
     nlp = post.get("nlp_metrics") or {}
     if isinstance(nlp, Mapping) and nlp.get("conflict_topic"):
-        return str(nlp["conflict_topic"])
+        return normalize_conflict_topic(str(nlp["conflict_topic"]))
     ctx = str(post.get("target_context") or "")
     raw_meta = post.get("raw_metadata") or {}
     hints = [context_labels.get(ctx, ctx)]
@@ -148,8 +148,10 @@ def _count_campaigns_per_topic(
     topic_kws: dict[str, list[str]] = defaultdict(list)
     for camp in campaigns:
         sig = camp.get("coordination_signals") or {}
-        topic = str(sig.get("conflict_topic") or "").strip()
-        if not topic:
+        raw_topic = str(sig.get("conflict_topic") or "").strip()
+        if raw_topic:
+            topic = normalize_conflict_topic(raw_topic)
+        else:
             ctx = str(camp.get("target_context") or "")
             topic = classify_conflict_topic(context_labels.get(ctx, ctx), (), ())
         camp_counts[topic] += 1
@@ -536,7 +538,7 @@ def _build_campaign_narrative_item(
     """Build one PII-free narrative entry with a plain-German summary from a detected campaign."""
     sig = camp.get("coordination_signals") or {}
     keywords = list(sig.get("topic_keywords") or [])
-    topic = str(sig.get("conflict_topic") or "Sonstiges")
+    topic = normalize_conflict_topic(str(sig.get("conflict_topic") or "Sonstiges"))
     ctx = str(camp.get("target_context") or "")
     plat = str(camp.get("platform") or "")
     plat_lbl = _platform_display_name(plat)
@@ -590,7 +592,7 @@ def _build_cluster_narrative_item(
     plat = str(grp[0].get("platform") or "")
     plat_lbl = _platform_display_name(plat)
     ctx_short = _summarize_cluster_context(grp, context_labels)
-    topic = str(sample_nlp.get("conflict_topic") or "Sonstiges")
+    topic = normalize_conflict_topic(str(sample_nlp.get("conflict_topic") or "Sonstiges"))
     if ctx_short.startswith(("r/", "#")):
         where_txt = f" in {ctx_short}"
     elif ctx_short.startswith("einem "):

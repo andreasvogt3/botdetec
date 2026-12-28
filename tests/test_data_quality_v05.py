@@ -56,8 +56,49 @@ class TestTextSignals(unittest.TestCase):
         self.assertNotIn("user1", [k.lower() for k in kws])
         self.assertEqual(classify_conflict_topic("Tagesschau: Lage in Kiew", texts), "Ukraine / Russland")
         self.assertEqual(classify_conflict_topic("r/IsraelPalestine", ["Gaza Rafah IDF"]), "Nahost / Israel-Gaza")
-        self.assertEqual(classify_conflict_topic("Press TV", ["Teheran Iran Revolutionsgarde"]), "Iran")
-        self.assertEqual(classify_conflict_topic("TaiwanPlus", ["Taipei Taiwan China"]), "Taiwan / China")
+        self.assertEqual(classify_conflict_topic("Press TV", ["Teheran Iran Revolutionsgarde"]), "Iran / Persischer Golf")
+        self.assertEqual(classify_conflict_topic("TaiwanPlus", ["Taipei Taiwan China"]), "Taiwan / Indopazifik")
+        self.assertEqual(
+            classify_conflict_topic(
+                "Tagesschau: Explosionen in Havanna nach US-Angriff auf Kuba",
+                ["Die Ölblockade und die Kubakrise eskalieren weiter"],
+            ),
+            "USA / Kuba & Venezuela",
+        )
+        self.assertEqual(
+            classify_conflict_topic("r/worldnews", ["US Congress debates Trump tariffs and War Powers"]),
+            "US-Politik & Transatlantik",
+        )
+        self.assertEqual(
+            classify_conflict_topic("Bundestag Debatte", ["CDU, SPD und AfD streiten über Schuldenbremse"]),
+            "Deutschland & Europa",
+        )
+        self.assertEqual(
+            classify_conflict_topic("Free Bitcoin Airdrop", ["Send ETH or BTC to claim your Solana payout"]),
+            "Krypto & Finanz-Spam",
+        )
+
+    def test_conflict_classification_avoids_substring_false_positives_and_normalizes_legacy(self) -> None:
+        from core.text_signals import normalize_conflict_topic
+
+        # Previously 'eth' matched whether/together/method and 'xi' matched exist/six/mexico
+        self.assertEqual(
+            classify_conflict_topic(
+                "General discussion",
+                ["Whether we work together on this method or ethics, six people exit Mexico next week."],
+            ),
+            "Sonstiges",
+        )
+        # News outlet title alone must not pull world news into Deutschland & Europa
+        self.assertEqual(
+            classify_conflict_topic("Tagesschau: Maduro in Caracas und Lage in Venezuela", []),
+            "USA / Kuba & Venezuela",
+        )
+        self.assertEqual(normalize_conflict_topic("Iran"), "Iran / Persischer Golf")
+        self.assertEqual(normalize_conflict_topic("Taiwan / China"), "Taiwan / Indopazifik")
+        self.assertEqual(normalize_conflict_topic("Innenpolitik & Medien"), "Deutschland & Europa")
+        self.assertEqual(normalize_conflict_topic("Krypto / Finanzen"), "Krypto & Finanz-Spam")
+        self.assertEqual(normalize_conflict_topic("USA / Kuba"), "USA / Kuba & Venezuela")
 
     def test_normalize_text_fingerprint_ignores_handles_and_urls(self) -> None:
         fp1 = normalize_text_fingerprint("@bot1 Genau dieselbe koordinierte Botschaft über das Thema! https://a.xyz/1")
