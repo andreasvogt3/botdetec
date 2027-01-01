@@ -21,13 +21,14 @@
     border-radius: 18px;
     overflow: hidden;
     background:
-      radial-gradient(circle at 38% 52%, rgba(14, 55, 102, 0.34) 0%, rgba(5, 13, 30, 0.92) 48%, #030711 100%);
-    border: 1px solid rgba(56, 189, 248, 0.20);
+      radial-gradient(circle at 38% 52%, rgba(14, 55, 102, 0.36) 0%, rgba(5, 13, 30, 0.92) 48%, #030711 100%);
+    border: 1px solid rgba(56, 189, 248, 0.22);
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), inset 0 0 80px rgba(3,7,17,0.82);
   }
   #globeCanvas {
     position: absolute; inset: 0; width: 100%; height: 100%;
     cursor: grab;
+    touch-action: none;
   }
   #globeCanvas:active { cursor: grabbing; }
 
@@ -40,7 +41,7 @@
   .top-hud > * { pointer-events: auto; }
   .brand-pill {
     display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap;
-    background: rgba(6, 13, 28, 0.78);
+    background: rgba(6, 13, 28, 0.80);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     border: 1px solid rgba(56, 189, 248, 0.22);
     border-radius: 999px;
@@ -76,7 +77,7 @@
 
   .topic-bar {
     display: flex; align-items: center; gap: 2px;
-    background: rgba(6, 13, 28, 0.78);
+    background: rgba(6, 13, 28, 0.80);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 999px; padding: 3px;
@@ -100,24 +101,30 @@
     box-shadow: 0 0 14px rgba(56, 189, 248, 0.25);
   }
 
-  /* Single Clean Right Floating Conflict Brennpunkte Panel */
+  /* Context-Sensitive Right Floating HUD (Global Brennpunkte / Sector Inspector / Country Inspector) */
   .right-hud {
-    position: absolute; right: 18px; top: 72px; width: 312px;
+    position: absolute; right: 18px; top: 68px; width: 316px;
+    max-height: calc(100% - 84px);
+    overflow-y: auto; scrollbar-width: thin;
+    scrollbar-color: rgba(56, 189, 248, 0.28) transparent;
     z-index: 10;
-    background: linear-gradient(165deg, rgba(9, 17, 34, 0.76) 0%, rgba(5, 10, 22, 0.72) 100%);
+    background: linear-gradient(165deg, rgba(9, 17, 34, 0.80) 0%, rgba(5, 10, 22, 0.78) 100%);
     backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(56, 189, 248, 0.18);
-    border-radius: 16px; padding: 14px;
-    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255,255,255,0.06);
+    border: 1px solid rgba(56, 189, 248, 0.20);
+    border-radius: 16px; padding: 13px 14px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255,255,255,0.06);
   }
+  .right-hud::-webkit-scrollbar { width: 4px; }
+  .right-hud::-webkit-scrollbar-thumb { background: rgba(56, 189, 248, 0.28); border-radius: 99px; }
+
   .hud-kicker {
     font-size: 10px; font-weight: 700; letter-spacing: 0.10em;
     text-transform: uppercase; color: #7DD3FC; margin-bottom: 10px;
-    display: flex; justify-content: space-between; align-items: center;
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
   }
   .conflict-stack { display: flex; flex-direction: column; gap: 7px; }
   .c-card {
-    background: linear-gradient(145deg, rgba(12, 22, 42, 0.78) 0%, rgba(5, 11, 24, 0.76) 100%);
+    background: linear-gradient(145deg, rgba(12, 22, 42, 0.80) 0%, rgba(5, 11, 24, 0.78) 100%);
     border: 1px solid rgba(148, 163, 184, 0.14);
     border-left: 3px solid var(--sev, #38BDF8);
     border-radius: 12px; padding: 8px 10px;
@@ -130,9 +137,9 @@
     transform: translateY(-1px);
   }
   .c-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
-  .c-title { font-size: 12.2px; font-weight: 700; color: #F8FAFC; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .c-rate { font-size: 12.2px; font-weight: 700; color: var(--sev, #38BDF8); flex-shrink: 0; }
-  .c-spark { margin: 4px 0 3px 0; display: block; width: 100%; height: 24px; }
+  .c-title { font-size: 12px; font-weight: 700; color: #F8FAFC; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .c-rate { font-size: 12px; font-weight: 700; color: var(--sev, #38BDF8); flex-shrink: 0; }
+  .c-spark { margin: 4px 0 3px 0; display: block; width: 100%; height: 22px; }
   .c-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 10px; color: #94A3B8; }
   .c-plats { display: flex; gap: 7px; align-items: center; }
   .c-plat { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
@@ -165,30 +172,169 @@
   }
   .other-pill-rate { color: #A78BFA; font-size: 10px; font-weight: 700; }
 
+  /* Sector & Country Inspector Styles inside Right HUD */
+  .inspector-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-bottom: 8px;
+  }
+  .back-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    color: #7DD3FC; font-size: 10px; font-weight: 700;
+    border-radius: 999px; padding: 3px 9px; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .back-chip:hover { background: rgba(56, 189, 248, 0.24); color: #F8FAFC; }
+  .inspector-title-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 9px;
+  }
+  .inspector-title { font-size: 14.5px; font-weight: 800; color: #F8FAFC; letter-spacing: -0.01em; }
+  .iso-badge {
+    font-size: 10px; font-weight: 700; color: #7DD3FC;
+    background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.38);
+    border-radius: 6px; padding: 2px 6px; flex-shrink: 0;
+  }
+  .lift-badge {
+    font-size: 9.5px; font-weight: 700; color: #FBBF24;
+    background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.42);
+    border-radius: 999px; padding: 2px 7px; white-space: nowrap;
+  }
+  .kpi-mini-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    margin-bottom: 10px;
+  }
+  .kpi-mini {
+    background: rgba(12, 22, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 10px; padding: 7px 8px;
+  }
+  .kpi-mini-lbl { font-size: 9px; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.06em; }
+  .kpi-mini-val { font-size: 13.5px; font-weight: 800; color: #F8FAFC; margin-top: 2px; }
+  .sec-subhead {
+    font-size: 9.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: #94A3B8; margin: 9px 0 6px 0;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .country-list { display: flex; flex-direction: column; gap: 5px; }
+  .country-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    background: rgba(12, 22, 42, 0.68);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    border-left: 2.5px solid var(--sev, #38BDF8);
+    border-radius: 9px; padding: 6px 8px;
+    cursor: pointer; transition: all 0.15s ease;
+  }
+  .country-row:hover, .country-row.active {
+    border-color: var(--sev, #38BDF8);
+    background: rgba(17, 32, 58, 0.88);
+    transform: translateX(2px);
+  }
+  .country-row-name { font-size: 11.2px; font-weight: 600; color: #F1F5F9; display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .country-row-name span.cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .country-row-meta { font-size: 10.2px; color: #94A3B8; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+  .narr-mini {
+    background: rgba(12, 22, 42, 0.64);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 9px; padding: 6px 8px; margin-bottom: 5px;
+  }
+  .narr-mini-title { font-size: 10.8px; font-weight: 600; color: #E2E8F0; line-height: 1.3; }
+  .narr-mini-meta { font-size: 9.5px; color: #94A3B8; margin-top: 2px; }
+  .empty-sector-note {
+    font-size: 10.8px; color: #94A3B8; line-height: 1.45;
+    background: rgba(15, 23, 42, 0.55); border: 1px dashed rgba(148, 163, 184, 0.22);
+    border-radius: 10px; padding: 9px 10px;
+  }
+
+  /* Bottom Tactical Controls: Sector Bar + Zoom Pill */
+  .bottom-hud {
+    position: absolute; bottom: 14px; left: 16px;
+    max-width: calc(100% - 354px);
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    z-index: 11; pointer-events: none;
+  }
+  .bottom-hud > * { pointer-events: auto; }
+  .zoom-pill {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: rgba(6, 13, 28, 0.84);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(56, 189, 248, 0.26);
+    border-radius: 999px; padding: 3px 5px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.50);
+  }
+  .z-btn {
+    border: none; background: transparent; color: #CBD5E1;
+    width: 24px; height: 24px; border-radius: 50%;
+    font-size: 13px; font-weight: 700; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: all 0.14s ease;
+  }
+  .z-btn:hover { background: rgba(56, 189, 248, 0.20); color: #F8FAFC; }
+  .z-readout {
+    font-size: 9.8px; font-weight: 700; color: #7DD3FC;
+    padding: 0 6px; letter-spacing: 0.04em; white-space: nowrap;
+  }
+
+  .sector-bar {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: rgba(6, 13, 28, 0.84);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 999px; padding: 3px;
+    overflow-x: auto; max-width: 100%; scrollbar-width: none;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.50);
+  }
+  .sector-bar::-webkit-scrollbar { display: none; }
+  .sector-pill {
+    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+    border: 1px solid transparent; background: transparent;
+    color: #94A3B8; font-size: 10.3px; font-weight: 600;
+    padding: 4px 9px; border-radius: 999px; cursor: pointer;
+    white-space: nowrap; transition: all 0.16s ease;
+  }
+  .sector-pill:hover { color: #F8FAFC; background: rgba(56, 189, 248, 0.12); }
+  .sector-pill.active {
+    color: #F8FAFC;
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.54);
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.24);
+  }
+  .s-dot {
+    width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0;
+    background: var(--sd, #64748B);
+  }
+
   /* Floating Focus Callout Banner (appears smoothly when a conflict is focused) */
   .focus-banner {
-    position: absolute; bottom: 20px; left: 38%; transform: translateX(-50%);
-    z-index: 12; display: none; align-items: center; gap: 12px;
-    background: rgba(7, 15, 32, 0.90);
+    position: absolute; bottom: 56px; left: 37%; transform: translateX(-50%);
+    z-index: 12; display: none; align-items: center; gap: 10px;
+    background: rgba(7, 15, 32, 0.92);
     backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(56, 189, 248, 0.48);
-    border-radius: 999px; padding: 7px 10px 7px 16px;
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.60), 0 0 24px rgba(56, 189, 248, 0.22);
+    border: 1px solid rgba(56, 189, 248, 0.50);
+    border-radius: 999px; padding: 6px 8px 6px 14px;
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.64), 0 0 24px rgba(56, 189, 248, 0.24);
     white-space: nowrap;
   }
   .focus-banner.visible { display: inline-flex; }
   .focus-cta {
     background: linear-gradient(135deg, #38BDF8 0%, #3B82F6 100%);
-    color: #030711; font-weight: 700; font-size: 11.5px;
-    border: none; border-radius: 999px; padding: 5px 13px;
+    color: #030711; font-weight: 700; font-size: 11px;
+    border: none; border-radius: 999px; padding: 5px 12px;
     cursor: pointer; transition: filter 0.15s ease, transform 0.12s ease;
   }
   .focus-cta:hover { filter: brightness(1.14); transform: translateY(-1px); }
   .focus-cta:active { transform: translateY(0); }
+  .focus-close {
+    border: none; background: rgba(148, 163, 184, 0.14); color: #CBD5E1;
+    width: 22px; height: 22px; border-radius: 50%; cursor: pointer;
+    font-size: 12px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .focus-close:hover { background: rgba(148, 163, 184, 0.28); color: #F8FAFC; }
 
   .hint-foot {
-    position: absolute; bottom: 16px; left: 18px; z-index: 9;
-    font-size: 10px; letter-spacing: 0.05em; color: rgba(148, 163, 184, 0.56);
+    position: absolute; top: 56px; left: 18px; z-index: 9;
+    font-size: 9.5px; letter-spacing: 0.04em; color: rgba(148, 163, 184, 0.56);
     pointer-events: none;
   }
 
@@ -197,20 +343,22 @@
     position: absolute; z-index: 20; pointer-events: none; display: none;
     background: rgba(5, 11, 24, 0.94);
     backdrop-filter: blur(12px);
-    border: 1px solid rgba(56, 189, 248, 0.42);
-    border-radius: 11px; padding: 9px 12px; min-width: 190px;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+    border: 1px solid rgba(56, 189, 248, 0.44);
+    border-radius: 11px; padding: 8px 11px; min-width: 180px; max-width: 240px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.68);
   }
   .globe-tip.visible { display: block; }
 
   @media (max-width: 1020px) {
     .count-meta { display: none; }
-    .right-hud { width: 252px; padding: 11px; }
+    .right-hud { width: 256px; padding: 11px; }
+    .bottom-hud { max-width: calc(100% - 290px); }
   }
   @media (max-width: 740px) {
-    .right-hud { width: 215px; top: 64px; }
+    .right-hud { width: 215px; top: 62px; }
     .focus-banner { left: 50%; }
     .hint-foot { display: none; }
+    .bottom-hud { max-width: calc(100% - 32px); }
   }
 </style>
 </head>
@@ -228,25 +376,40 @@
     <div class="topic-bar" id="topicBar"></div>
   </div>
 
-  <div class="right-hud">
-    <div class="hud-kicker">
-      <span>Konflikt-Brennpunkte</span>
-      <span class="mono" style="color:#94A3B8; font-size:9px;" title="Prozent = Anteil auffälliger Accounts (Bot-Score >= 40) im Konfliktfeld">% = AUFFÄLLIG</span>
+  <div class="hint-foot mono" id="hintFoot">Region anklicken oder Mausrad zum Zoomen · Ziehen zum Drehen · ESC = Global</div>
+
+  <div class="right-hud" id="rightHud">
+    <div id="globalHudView">
+      <div class="hud-kicker">
+        <span>Konflikt-Brennpunkte</span>
+        <span class="mono" style="color:#94A3B8; font-size:9px;" title="Prozent = Anteil auffälliger Accounts (Bot-Score >= 40) im Konfliktfeld">% = AUFFÄLLIG</span>
+      </div>
+      <div class="conflict-stack" id="conflictStack"></div>
+      <div class="other-topics-wrap" id="otherTopicsWrap" style="display:none;">
+        <div class="other-kicker">Weitere Themen (kein Konflikt)</div>
+        <div class="other-pills" id="otherTopicsList"></div>
+      </div>
     </div>
-    <div class="conflict-stack" id="conflictStack"></div>
-    <div class="other-topics-wrap" id="otherTopicsWrap" style="display:none;">
-      <div class="other-kicker">Weitere Themen (kein Konflikt)</div>
-      <div class="other-pills" id="otherTopicsList"></div>
-    </div>
+    <div id="inspectorHudView" style="display:none;"></div>
   </div>
 
   <div class="focus-banner" id="focusBanner">
     <span class="pulse-dot" id="focusDot"></span>
-    <span id="focusText" style="font-size:12px; font-weight:600; color:#F8FAFC;"></span>
+    <span id="focusText" style="font-size:11.5px; font-weight:600; color:#F8FAFC;"></span>
     <button class="focus-cta" id="focusDossierBtn" type="button">Themen-Dossier öffnen →</button>
+    <button class="focus-close" id="focusCloseBtn" type="button" title="Fokus schließen (ESC)">×</button>
   </div>
 
-  <div class="hint-foot mono">Ziehen zum Drehen · Hotspot oder Karte klicken für Dossier</div>
+  <div class="bottom-hud">
+    <div class="zoom-pill" id="zoomControls">
+      <button type="button" class="z-btn" id="zoomOutBtn" title="Herauszoomen (−)">−</button>
+      <span class="z-readout mono" id="zoomReadout">1.0× · ORBIT</span>
+      <button type="button" class="z-btn" id="zoomInBtn" title="Heranzoomen (+)">+</button>
+      <button type="button" class="z-btn" id="zoomResetBtn" title="Zurück zum Global Orbit (ESC)">⌖</button>
+    </div>
+    <div class="sector-bar" id="sectorBar"></div>
+  </div>
+
   <div class="globe-tip" id="globeTip"></div>
 </div>
 <!-- STANDALONE_INJECT -->
@@ -285,16 +448,22 @@
   function fmtNum(n) {
     return String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   }
+  function fmtCoord(lat, lon) {
+    const ns = lat >= 0 ? "N" : "S";
+    const ew = lon >= 0 ? "E" : "W";
+    return `${Math.abs(lat).toFixed(1)}°${ns} · ${Math.abs(lon).toFixed(1)}°${ew}`;
+  }
   function esc(str) {
     return String(str || "").replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
   }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
   function latLonToVec(lat, lon) {
     const lr = lat * Math.PI / 180.0, nr = lon * Math.PI / 180.0, cl = Math.cos(lr);
     return { x: cl * Math.sin(nr), y: Math.sin(lr), z: cl * Math.cos(nr) };
   }
   function buildMiniSpark(vals, color, idx) {
     const pts = (vals && vals.length >= 2) ? vals : [0, 1, 0, 2, 1, 3];
-    const w = 264, h = 28, px = 3, py = 4;
+    const w = 264, h = 26, px = 3, py = 4;
     const maxV = Math.max(...pts, 1);
     const coords = pts.map((v, i) => [
       (px + (i / (pts.length - 1)) * (w - px * 2)).toFixed(1),
@@ -316,29 +485,49 @@
     </svg>`;
   }
 
+  const MIN_ZOOM = 1.0;
+  const MAX_ZOOM = 3.6;
+
   let DATA = null;
   let earthDots = [];
+  let coastlinePaths = [];
+  let countryBorderPaths = [];
   let cityPts = [];
   let conflictNodes = [];
+  let countryNodes = [];
+  let regionsList = [];
   let arcObjs = [];
   let dotsLoadedFor = null;
+  let vectorsLoadedFor = null;
   let engineStarted = false;
 
+  // Interactive Camera & Selection State
   let selectedTopic = "";
-  let rotLon = -30.0 * Math.PI / 180.0;
-  let rotLat = 26.0 * Math.PI / 180.0;
-  let targetLon = null, targetLat = null;
-  let velLon = 0.0016, dragging = false, lastX = 0, lastY = 0, dragDist = 0;
+  let selectedRegionId = null;
+  let selectedCountryIso = null;
   let hoveredConflict = null;
+  let hoveredCountry = null;
+  let hoveredRegion = null;
+
+  let rotLon = -26.0 * Math.PI / 180.0;
+  let rotLat = 28.0 * Math.PI / 180.0;
+  let zoom = 1.0;
+  let targetLon = null, targetLat = null, targetZoom = 1.0;
+  let velLon = 0.0014, dragging = false, lastX = 0, lastY = 0, dragDist = 0;
+  let lastZoomText = "";
 
   const canvas = document.getElementById("globeCanvas");
   const ctx = canvas.getContext("2d");
   const tipEl = document.getElementById("globeTip");
   const topicBar = document.getElementById("topicBar");
   const stackEl = document.getElementById("conflictStack");
+  const sectorBar = document.getElementById("sectorBar");
+  const globalHudView = document.getElementById("globalHudView");
+  const inspectorHudView = document.getElementById("inspectorHudView");
+  const zoomReadout = document.getElementById("zoomReadout");
   let W = 0, H = 0, CX = 0, CY = 0, R = 235;
 
-  const stars = Array.from({ length: 110 }, () => ({
+  const stars = Array.from({ length: 115 }, () => ({
     x: Math.random(), y: Math.random(),
     r: Math.random() * 1.15 + 0.3,
     a: Math.random() * 0.40 + 0.10,
@@ -366,6 +555,61 @@
     });
   }
 
+  function decodeVectorPaths(b64) {
+    if (!b64) return [];
+    const raw = atob(b64);
+    const paths = [];
+    let cur = null;
+    for (let i = 0; i + 2 < raw.length; i += 3) {
+      const v = (raw.charCodeAt(i) << 16) | (raw.charCodeAt(i + 1) << 8) | raw.charCodeAt(i + 2);
+      const move = (v >> 23) & 1;
+      const lat = ((v >> 12) & 0x7FF) * (180.0 / 2047.0) - 90.0;
+      const lon = (v & 0xFFF) * (360.0 / 4095.0) - 180.0;
+      const pt = latLonToVec(lat, lon);
+      if (move || !cur) {
+        cur = [pt];
+        paths.push(cur);
+      } else {
+        cur.push(pt);
+      }
+    }
+    return paths;
+  }
+
+  function decodeVectors(coastB64, borderB64) {
+    const key = (coastB64 ? coastB64.length : 0) + ":" + (borderB64 ? borderB64.length : 0);
+    if (vectorsLoadedFor === key) return;
+    vectorsLoadedFor = key;
+    coastlinePaths = decodeVectorPaths(coastB64);
+    countryBorderPaths = decodeVectorPaths(borderB64);
+  }
+
+  function findRegionAtLatLon(lat, lon) {
+    if (!regionsList || !regionsList.length) return null;
+    // Prioritize MENA in the Eastern Mediterranean overlap
+    const mena = regionsList.find(r => r.id === "mena");
+    if (mena && lat >= mena.bounds.latMin && lat <= mena.bounds.latMax &&
+        lon >= mena.bounds.lonMin && lon <= mena.bounds.lonMax &&
+        !(lat > 40.8 && lon < 39.0)) {
+      return mena;
+    }
+    for (const r of regionsList) {
+      if (r.id === "mena") continue;
+      if (lat >= r.bounds.latMin && lat <= r.bounds.latMax &&
+          lon >= r.bounds.lonMin && lon <= r.bounds.lonMax) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  function getRegionById(id) {
+    return (regionsList || []).find(r => r.id === id) || null;
+  }
+  function getCountryByIso(iso2) {
+    return (countryNodes || []).find(c => c.iso2 === iso2) || null;
+  }
+
   function updateActiveUI() {
     topicBar.querySelectorAll(".topic-pill").forEach(b =>
       b.classList.toggle("active", b.getAttribute("data-topic") === selectedTopic)
@@ -373,31 +617,282 @@
     stackEl.querySelectorAll(".c-card").forEach(c =>
       c.classList.toggle("active", c.getAttribute("data-topic") === selectedTopic)
     );
+    sectorBar.querySelectorAll(".sector-pill").forEach(b => {
+      const rid = b.getAttribute("data-region");
+      const isGlobal = rid === "global";
+      const active = isGlobal ? (!selectedRegionId && !selectedCountryIso) : (rid === selectedRegionId);
+      b.classList.toggle("active", active);
+    });
+    renderRightHudInspector();
   }
 
-  function flyToConflict(topic) {
-    selectedTopic = topic;
+  function renderRightHudInspector() {
+    if (!DATA) return;
+    if (!selectedRegionId && !selectedCountryIso) {
+      globalHudView.style.display = "block";
+      inspectorHudView.style.display = "none";
+      return;
+    }
+    globalHudView.style.display = "none";
+    inspectorHudView.style.display = "block";
+
+    // State A: Country Inspector
+    if (selectedCountryIso) {
+      const cn = getCountryByIso(selectedCountryIso);
+      if (!cn) {
+        selectedCountryIso = null;
+        renderRightHudInspector();
+        return;
+      }
+      const reg = getRegionById(cn.regionId);
+      const linkedArcs = arcObjs.filter(a => a.fromIso === cn.iso2);
+      const linkedTopics = [];
+      const seenT = new Set();
+      for (const a of linkedArcs) {
+        if (a.topic && !seenT.has(a.topic)) {
+          seenT.add(a.topic);
+          const cf = conflictNodes.find(c => c.topic === a.topic);
+          if (cf) linkedTopics.push(cf);
+        }
+      }
+      const liftBadge = cn.isOverrepresented
+        ? `<span class="lift-badge mono">⚠ Lift ${Number(cn.lift || 0).toFixed(2)}×</span>`
+        : `<span class="mono" style="font-size:10px; color:#94A3B8;">Lift ${Number(cn.lift || 0).toFixed(2)}×</span>`;
+
+      inspectorHudView.innerHTML = `
+        <div class="inspector-head">
+          <button type="button" class="back-chip" data-nav="region" data-region="${esc(cn.regionId)}">← ${esc(reg ? reg.shortLabel : "Sektor")}</button>
+          <button type="button" class="back-chip" data-nav="global">⌖ Global</button>
+        </div>
+        <div class="inspector-title-row">
+          <div style="min-width:0;">
+            <div style="font-size:9.5px; letter-spacing:0.08em; text-transform:uppercase; color:#7DD3FC; font-weight:700;">Länder-Inspektor</div>
+            <div class="inspector-title">${esc(cn.country)}</div>
+          </div>
+          <span class="iso-badge mono">${esc(cn.iso2)}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:9px;">
+          <span class="mono" style="font-size:10px; color:#94A3B8;">${fmtCoord(cn.lat, cn.lon)}</span>
+          ${liftBadge}
+        </div>
+        <div class="kpi-mini-grid">
+          <div class="kpi-mini">
+            <div class="kpi-mini-lbl">Accounts</div>
+            <div class="kpi-mini-val mono">${fmtNum(cn.accounts)}</div>
+          </div>
+          <div class="kpi-mini">
+            <div class="kpi-mini-lbl">Auffällig</div>
+            <div class="kpi-mini-val mono" style="color:${cn.color};">${fmtNum(cn.suspicious)}</div>
+          </div>
+          <div class="kpi-mini">
+            <div class="kpi-mini-lbl">Bot-Rate</div>
+            <div class="kpi-mini-val mono" style="color:${cn.color};">${cn.botRate.toFixed(1)}%</div>
+          </div>
+          <div class="kpi-mini">
+            <div class="kpi-mini-lbl">Hochverd.</div>
+            <div class="kpi-mini-val mono" style="color:${cn.highRisk > 0 ? '#EF4444' : '#CBD5E1'};">${fmtNum(cn.highRisk)}</div>
+          </div>
+          <div class="kpi-mini">
+            <div class="kpi-mini-lbl">Ø Score</div>
+            <div class="kpi-mini-val mono">${Number(cn.avgScore || 0).toFixed(1)}</div>
+          </div>
+          <div class="kpi-mini">
+            <div class="kpi-mini-lbl">Lift</div>
+            <div class="kpi-mini-val mono" style="color:${cn.isOverrepresented ? '#FBBF24' : '#CBD5E1'};">${Number(cn.lift || 0).toFixed(2)}×</div>
+          </div>
+        </div>
+        <div class="sec-subhead">
+          <span>Telemetrie-Ziele (${linkedTopics.length})</span>
+          <span class="mono" style="font-size:9px; color:#64748B;">AUSGEHEND</span>
+        </div>
+        ${linkedTopics.length ? `
+          <div class="conflict-stack">
+            ${linkedTopics.map(cf => `
+              <div class="c-card" style="--sev:${cf.color};" data-insp-topic="${esc(cf.topic)}">
+                <div class="c-head">
+                  <div class="c-title">${esc(cf.topic)}</div>
+                  <div class="c-rate mono">${cf.botRate.toFixed(1)}%</div>
+                </div>
+                <div class="c-foot mono" style="margin-top:4px;">
+                  <span>${cf.suspicious}/${cf.accounts} auffällig · ${cf.campaigns} Kamp.</span>
+                  <span class="c-open">Dossier →</span>
+                </div>
+              </div>`).join("")}
+          </div>
+        ` : `<div class="empty-sector-note">Keine direkten Telemetrie-Bögen von ${esc(cn.country)} zu den Top-Konflikt-Hotspots.</div>`}
+      `;
+      return;
+    }
+
+    // State B: Region (Sector) Inspector
+    const reg = getRegionById(selectedRegionId);
+    if (!reg) return;
+    const regConflicts = conflictNodes.filter(c => c.regionId === reg.id);
+    const regCountries = countryNodes.filter(c => c.regionId === reg.id);
+    const regNarratives = (DATA.narratives || []).filter(n => n.regionId === reg.id).slice(0, 2);
+
+    inspectorHudView.innerHTML = `
+      <div class="inspector-head">
+        <button type="button" class="back-chip" data-nav="global">← Global Orbit</button>
+        <span class="mono" style="font-size:9.5px; color:#7DD3FC;">SEKTOR // ${esc(reg.shortLabel).toUpperCase()}</span>
+      </div>
+      <div class="inspector-title-row">
+        <div class="inspector-title">${esc(reg.name)}</div>
+        <span class="pulse-dot" style="--dot:${reg.accent};"></span>
+      </div>
+      <div class="kpi-mini-grid">
+        <div class="kpi-mini">
+          <div class="kpi-mini-lbl">Accounts</div>
+          <div class="kpi-mini-val mono">${fmtNum(reg.accounts)}</div>
+        </div>
+        <div class="kpi-mini">
+          <div class="kpi-mini-lbl">Auffällig</div>
+          <div class="kpi-mini-val mono" style="color:${reg.accent};">${fmtNum(reg.suspicious)}</div>
+        </div>
+        <div class="kpi-mini">
+          <div class="kpi-mini-lbl">Bot-Rate</div>
+          <div class="kpi-mini-val mono" style="color:${reg.accent};">${Number(reg.botRate || 0).toFixed(1)}%</div>
+        </div>
+      </div>
+
+      ${regConflicts.length ? `
+        <div class="sec-subhead">
+          <span>Konflikte im Sektor (${regConflicts.length})</span>
+          <span class="mono" style="font-size:9px; color:#64748B;">KLICK = DOSSIER</span>
+        </div>
+        <div class="conflict-stack">
+          ${regConflicts.map(cf => `
+            <div class="c-card ${cf.topic === selectedTopic ? 'active' : ''}" style="--sev:${cf.color};" data-insp-topic="${esc(cf.topic)}">
+              <div class="c-head">
+                <div class="c-title">${esc(cf.topic)}</div>
+                <div class="c-rate mono">${cf.botRate.toFixed(1)}%</div>
+              </div>
+              <div class="c-foot mono" style="margin-top:4px;">
+                <div class="c-plats">
+                  <span class="c-plat" style="color:#38BDF8;"><i style="background:#38BDF8;"></i>YT ${cf.platforms.youtube}</span>
+                  <span class="c-plat" style="color:#A78BFA;"><i style="background:#A78BFA;"></i>X ${cf.platforms.x}</span>
+                  <span class="c-plat" style="color:#F472B6;"><i style="background:#F472B6;"></i>RD ${cf.platforms.reddit}</span>
+                </div>
+                <span class="c-open">Dossier →</span>
+              </div>
+            </div>`).join("")}
+        </div>
+      ` : ""}
+
+      <div class="sec-subhead">
+        <span>Herkunftsländer (${regCountries.length})</span>
+        <span class="mono" style="font-size:9px; color:#64748B;">KLICK = ZOOM</span>
+      </div>
+      ${regCountries.length ? `
+        <div class="country-list">
+          ${regCountries.slice(0, 6).map(cn => `
+            <div class="country-row" style="--sev:${cn.color};" data-insp-country="${esc(cn.iso2)}">
+              <div class="country-row-name">
+                <span class="mono" style="font-size:10px; color:#7DD3FC; font-weight:700;">${esc(cn.iso2)}</span>
+                <span class="cname">${esc(cn.country)}</span>
+              </div>
+              <div class="country-row-meta mono">
+                <span>${cn.suspicious}/${cn.accounts}</span>
+                <span style="color:${cn.color}; font-weight:700;">${cn.botRate.toFixed(0)}%</span>
+              </div>
+            </div>`).join("")}
+        </div>
+      ` : `<div class="empty-sector-note">Noch keine öffentlichen Länder-Profile in diesem Sektor erfasst.</div>`}
+
+      ${regNarratives.length ? `
+        <div class="sec-subhead"><span>Top-Narrative im Sektor</span></div>
+        ${regNarratives.map(n => `
+          <div class="narr-mini">
+            <div class="narr-mini-title">${esc(n.label)}</div>
+            <div class="narr-mini-meta mono">${esc(n.platform)} · ${n.accounts} Acc · Ø Score ${Math.round(n.avgScore)}</div>
+          </div>`).join("")}
+      ` : ""}
+    `;
+  }
+
+  function resetToGlobalOrbit(emitReset) {
+    selectedRegionId = null;
+    selectedCountryIso = null;
+    if (DATA) selectedTopic = DATA.allTopicsLabel;
+    targetLon = null;
+    targetLat = null;
+    targetZoom = 1.0;
+    velLon = 0.0014;
+    document.getElementById("focusBanner").classList.remove("visible");
     updateActiveUI();
+    if (emitReset && DATA && DATA.activeTopic !== DATA.allTopicsLabel) {
+      emitStreamlitAction("topic", DATA.allTopicsLabel);
+    }
+  }
+
+  function flyToRegion(regionId) {
+    const reg = getRegionById(regionId);
+    if (!reg) {
+      resetToGlobalOrbit(false);
+      return;
+    }
+    selectedRegionId = reg.id;
+    selectedCountryIso = null;
+    if (DATA) {
+      // Clear conflict selection if it belongs to a different region
+      const curCf = conflictNodes.find(c => c.topic === selectedTopic);
+      if (curCf && curCf.regionId !== reg.id) {
+        selectedTopic = DATA.allTopicsLabel;
+        document.getElementById("focusBanner").classList.remove("visible");
+      }
+    }
+    targetLon = -reg.lon * Math.PI / 180.0;
+    targetLat = clamp(reg.lat * Math.PI / 180.0, -1.05, 1.05);
+    targetZoom = clamp(Number(reg.zoom) || 2.25, 1.6, MAX_ZOOM);
+    velLon = 0;
+    updateActiveUI();
+  }
+
+  function flyToCountry(iso2) {
+    const cn = getCountryByIso(iso2);
+    if (!cn) return;
+    selectedCountryIso = cn.iso2;
+    selectedRegionId = cn.regionId;
+    targetLon = -cn.lon * Math.PI / 180.0;
+    targetLat = clamp(cn.lat * Math.PI / 180.0, -1.05, 1.05);
+    targetZoom = 2.85;
+    velLon = 0;
+    document.getElementById("focusBanner").classList.remove("visible");
+    updateActiveUI();
+  }
+
+  function flyToConflict(topic, opts) {
+    const shouldZoom = !opts || opts.zoom !== false;
+    selectedTopic = topic;
+    selectedCountryIso = null;
     const match = (DATA && DATA.conflicts || []).find(c => c.topic === topic);
     const banner = document.getElementById("focusBanner");
     if (match) {
+      if (shouldZoom) {
+        selectedRegionId = match.regionId || selectedRegionId;
+        targetZoom = Math.max(targetZoom, 2.55);
+      }
       targetLon = -match.lon * Math.PI / 180.0;
-      targetLat = Math.max(-0.9, Math.min(1.05, match.lat * Math.PI / 180.0));
+      targetLat = clamp(match.lat * Math.PI / 180.0, -0.95, 1.05);
       velLon = 0;
       document.getElementById("focusDot").style.setProperty("--dot", match.color);
       document.getElementById("focusText").textContent =
         `${match.topic} · ${match.botRate.toFixed(1)}% auffällig · ${match.suspicious}/${match.accounts} Acc`;
       banner.classList.add("visible");
     } else {
-      targetLon = null; targetLat = null; velLon = 0.0016;
+      selectedRegionId = null;
+      targetLon = null; targetLat = null; targetZoom = 1.0; velLon = 0.0014;
       banner.classList.remove("visible");
     }
+    updateActiveUI();
   }
 
   function applyData(args) {
     if (!args || !args.payload) return;
     DATA = args.payload;
     decodeEarth(args.earthDotsB64, args.cityHubs);
+    decodeVectors(args.coastlinePathsB64, args.countryBordersB64);
+
     const frameH = Number(args.height) || 580;
     document.documentElement.style.height = `${frameH}px`;
     document.body.style.height = `${frameH}px`;
@@ -454,12 +949,25 @@
       }
     }
 
+    regionsList = DATA.regions || [];
+    sectorBar.innerHTML = [
+      `<button type="button" class="sector-pill active" data-region="global"><span class="s-dot" style="--sd:#38BDF8;"></span>Global</button>`,
+      ...regionsList.map(r =>
+        `<button type="button" class="sector-pill" data-region="${esc(r.id)}" title="${esc(r.name)} · ${r.suspicious} auffällig"><span class="s-dot" style="--sd:${r.accent};"></span>${esc(r.shortLabel)}</button>`
+      )
+    ].join("");
+
     conflictNodes = (DATA.conflicts || []).map(c => ({
       ...c, vec: latLonToVec(c.lat, c.lon), sx: 0, sy: 0, z: -1
+    }));
+    countryNodes = (DATA.countryNodes || []).map(cn => ({
+      ...cn, vec: latLonToVec(cn.lat, cn.lon), sx: 0, sy: 0, z: -1, visible: false
     }));
     arcObjs = (DATA.arcs || []).map(a => ({
       ...a, v0: latLonToVec(a.fromLat, a.fromLon), v1: latLonToVec(a.toLat, a.toLon)
     }));
+
+    updateActiveUI();
 
     if (!engineStarted) {
       engineStarted = true;
@@ -468,29 +976,58 @@
     }
   }
 
+  // Event Listeners for HUD Controls
   document.getElementById("focusDossierBtn").addEventListener("click", () => {
     if (DATA && selectedTopic && selectedTopic !== DATA.allTopicsLabel) {
       emitStreamlitAction("topic", selectedTopic);
     }
   });
+  document.getElementById("focusCloseBtn").addEventListener("click", () => {
+    if (DATA) selectedTopic = DATA.allTopicsLabel;
+    document.getElementById("focusBanner").classList.remove("visible");
+    updateActiveUI();
+  });
+  document.getElementById("zoomInBtn").addEventListener("click", () => {
+    targetZoom = clamp(targetZoom + 0.55, MIN_ZOOM, MAX_ZOOM);
+    velLon = 0;
+  });
+  document.getElementById("zoomOutBtn").addEventListener("click", () => {
+    targetZoom = clamp(targetZoom - 0.55, MIN_ZOOM, MAX_ZOOM);
+    if (targetZoom <= 1.08) {
+      resetToGlobalOrbit(false);
+    }
+  });
+  document.getElementById("zoomResetBtn").addEventListener("click", () => {
+    resetToGlobalOrbit(false);
+  });
+
+  sectorBar.addEventListener("click", e => {
+    const btn = e.target.closest(".sector-pill");
+    if (!btn) return;
+    const rid = btn.getAttribute("data-region");
+    if (rid === "global") resetToGlobalOrbit(false);
+    else flyToRegion(rid);
+  });
+
   topicBar.addEventListener("click", e => {
     const btn = e.target.closest(".topic-pill");
     if (!btn || !DATA) return;
     const t = btn.getAttribute("data-topic");
     if (t === DATA.allTopicsLabel) {
-      flyToConflict(t);
-      if (DATA.activeTopic !== DATA.allTopicsLabel) emitStreamlitAction("topic", t);
+      resetToGlobalOrbit(true);
     } else if (t === selectedTopic) {
       emitStreamlitAction("topic", t);
     } else {
-      flyToConflict(t);
+      flyToConflict(t, { zoom: true });
     }
   });
+
   stackEl.addEventListener("mouseover", e => {
+    if (selectedRegionId || selectedCountryIso) return;
     const card = e.target.closest(".c-card");
     if (!card) return;
     const t = card.getAttribute("data-topic");
-    if (t && t !== selectedTopic) flyToConflict(t);
+    if (t && t !== selectedTopic) flyToConflict(t, { zoom: false });
   });
   stackEl.addEventListener("click", e => {
     const card = e.target.closest(".c-card");
@@ -498,6 +1035,27 @@
     const t = card.getAttribute("data-topic");
     if (t) emitStreamlitAction("topic", t);
   });
+
+  inspectorHudView.addEventListener("click", e => {
+    const navBtn = e.target.closest("[data-nav]");
+    if (navBtn) {
+      const nav = navBtn.getAttribute("data-nav");
+      if (nav === "global") resetToGlobalOrbit(false);
+      else if (nav === "region") flyToRegion(navBtn.getAttribute("data-region"));
+      return;
+    }
+    const cRow = e.target.closest("[data-insp-country]");
+    if (cRow) {
+      flyToCountry(cRow.getAttribute("data-insp-country"));
+      return;
+    }
+    const tCard = e.target.closest("[data-insp-topic]");
+    if (tCard) {
+      const topic = tCard.getAttribute("data-insp-topic");
+      if (topic) emitStreamlitAction("topic", topic);
+    }
+  });
+
   const otherListEl = document.getElementById("otherTopicsList");
   if (otherListEl) {
     otherListEl.addEventListener("click", e => {
@@ -508,6 +1066,15 @@
     });
   }
 
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") resetToGlobalOrbit(false);
+    else if (e.key === "+" || e.key === "=") { targetZoom = clamp(targetZoom + 0.45, MIN_ZOOM, MAX_ZOOM); velLon = 0; }
+    else if (e.key === "-") {
+      targetZoom = clamp(targetZoom - 0.45, MIN_ZOOM, MAX_ZOOM);
+      if (targetZoom <= 1.08) resetToGlobalOrbit(false);
+    }
+  });
+
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.parentElement.getBoundingClientRect();
@@ -515,24 +1082,44 @@
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    CX = W < 740 ? W * 0.42 : W * 0.37;
-    CY = H * 0.53;
-    R = Math.min(W * 0.285, H * 0.405);
-    if (W < 980) R = Math.min(W * 0.30, H * 0.36);
+    CX = W < 740 ? W * 0.42 : W * 0.365;
+    CY = H * 0.51;
+    R = Math.min(W * 0.285, H * 0.40);
+    if (W < 980) R = Math.min(W * 0.30, H * 0.355);
   }
   window.addEventListener("resize", resize);
 
   function project(vx, vy, vz, alt = 1.0) {
+    const curR = R * zoom;
     const cosL = Math.cos(rotLon), sinL = Math.sin(rotLon);
     const x1 = vx * cosL + vz * sinL;
     const z1 = -vx * sinL + vz * cosL;
     const cosA = Math.cos(rotLat), sinA = Math.sin(rotLat);
     const y2 = vy * cosA - z1 * sinA;
     const z2 = vy * sinA + z1 * cosA;
-    return { sx: CX + x1 * R * alt, sy: CY - y2 * R * alt, z: z2 };
+    return { sx: CX + x1 * curR * alt, sy: CY - y2 * curR * alt, z: z2 };
   }
+
+  function screenToLatLon(mx, my) {
+    const curR = R * zoom;
+    const x1 = (mx - CX) / curR;
+    const y2 = -(my - CY) / curR;
+    const r2 = x1 * x1 + y2 * y2;
+    if (r2 > 1.0) return null;
+    const z2 = Math.sqrt(Math.max(0, 1.0 - r2));
+    const cosA = Math.cos(rotLat), sinA = Math.sin(rotLat);
+    const vy = y2 * cosA + z2 * sinA;
+    const z1 = -y2 * sinA + z2 * cosA;
+    const cosL = Math.cos(rotLon), sinL = Math.sin(rotLon);
+    const vx = x1 * cosL - z1 * sinL;
+    const vz = x1 * sinL + z1 * cosL;
+    const lat = Math.asin(clamp(vy, -1, 1)) * 180.0 / Math.PI;
+    const lon = Math.atan2(vx, vz) * 180.0 / Math.PI;
+    return { lat, lon };
+  }
+
   function slerpVec(a, b, t) {
-    const dot = Math.max(-1, Math.min(1, a.x*b.x + a.y*b.y + a.z*b.z));
+    const dot = clamp(a.x*b.x + a.y*b.y + a.z*b.z, -1, 1);
     const omega = Math.acos(dot);
     if (omega < 0.001) return a;
     const so = Math.sin(omega);
@@ -540,96 +1127,331 @@
     return { x: s0*a.x + s1*b.x, y: s0*a.y + s1*b.y, z: s0*a.z + s1*b.z };
   }
 
+  // Wheel Zoom (smoothly keeps globe centered or glides toward hovered coordinate)
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    const delta = -Math.sign(e.deltaY) * 0.28;
+    const nextZ = clamp(targetZoom + delta, MIN_ZOOM, MAX_ZOOM);
+    if (delta > 0 && targetZoom < 1.35) {
+      const rect = canvas.getBoundingClientRect();
+      const ll = screenToLatLon(e.clientX - rect.left, e.clientY - rect.top);
+      if (ll) {
+        targetLon = -ll.lon * Math.PI / 180.0;
+        targetLat = clamp(ll.lat * Math.PI / 180.0, -1.08, 1.08);
+      }
+    }
+    targetZoom = nextZ;
+    velLon = 0;
+    if (targetZoom <= 1.05 && delta < 0) {
+      selectedCountryIso = null;
+      if (!selectedTopic || (DATA && selectedTopic === DATA.allTopicsLabel)) {
+        selectedRegionId = null;
+        updateActiveUI();
+      }
+    }
+  }, { passive: false });
+
   canvas.addEventListener("pointerdown", e => {
     dragging = true; dragDist = 0; targetLon = null; targetLat = null;
     lastX = e.clientX; lastY = e.clientY;
     canvas.setPointerCapture(e.pointerId);
   });
+
   canvas.addEventListener("pointermove", e => {
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left, my = e.clientY - rect.top;
     if (dragging) {
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       dragDist += Math.hypot(dx, dy);
-      rotLon += dx * 0.0065;
-      rotLat = Math.max(-1.15, Math.min(1.15, rotLat + dy * 0.0055));
-      velLon = dx * 0.0012;
+      const sens = 1.0 / Math.pow(zoom, 0.85);
+      rotLon += dx * 0.0065 * sens;
+      rotLat = clamp(rotLat + dy * 0.0055 * sens, -1.22, 1.22);
+      velLon = dx * 0.0010 * sens;
       lastX = e.clientX; lastY = e.clientY;
       tipEl.classList.remove("visible");
+      hoveredRegion = null;
       return;
     }
-    let found = null, bestD = 26;
+
+    // 1) Hit-test Conflict Hotspots
+    let foundCf = null, bestD = 26;
     for (const c of conflictNodes) {
       if (c.z < 0.05) continue;
       const d = Math.hypot(mx - c.sx, my - c.sy);
-      if (d < bestD) { bestD = d; found = c; }
+      if (d < bestD) { bestD = d; foundCf = c; }
     }
-    hoveredConflict = found;
-    if (found) {
+    hoveredConflict = foundCf;
+
+    // 2) Hit-test Origin Country Nodes (when zoomed in or clearly visible)
+    let foundCn = null;
+    if (!foundCf && zoom >= 1.25) {
+      let bestCnD = 20;
+      for (const cn of countryNodes) {
+        if (!cn.visible || cn.z < 0.14) continue;
+        const d = Math.hypot(mx - cn.sx, my - cn.sy);
+        if (d < bestCnD) { bestCnD = d; foundCn = cn; }
+      }
+    }
+    hoveredCountry = foundCn;
+
+    // 3) Detect hovered Macro-Region on sphere
+    const ll = screenToLatLon(mx, my);
+    hoveredRegion = (!foundCf && !foundCn && ll) ? findRegionAtLatLon(ll.lat, ll.lon) : null;
+
+    if (foundCf) {
+      canvas.style.cursor = "pointer";
+      const isAlreadyFocused = selectedTopic === foundCf.topic && zoom >= 1.8;
+      tipEl.innerHTML = `
+        <div style="font-size:12px; font-weight:700; color:#F8FAFC; margin-bottom:4px;">${esc(foundCf.topic)}</div>
+        <div class="mono" style="font-size:11px; color:${foundCf.color}; font-weight:700;">${foundCf.botRate.toFixed(1)}% auffällig · ${foundCf.suspicious}/${foundCf.accounts} Acc</div>
+        <div class="mono" style="font-size:10px; color:#94A3B8; margin-top:3px;">Kampagnen: ${foundCf.campaigns} · Hochverd.: ${foundCf.highRisk}</div>
+        <div style="font-size:10px; color:#7DD3FC; margin-top:4px;">${isAlreadyFocused ? "Erneut klicken → Konflikt-Dossier öffnen" : "Klicken → Heranzoomen & Inspizieren"}</div>`;
+      tipEl.style.left = Math.min(W - 250, mx + 16) + "px";
+      tipEl.style.top = Math.max(66, my - 18) + "px";
+      tipEl.classList.add("visible");
+    } else if (foundCn) {
       canvas.style.cursor = "pointer";
       tipEl.innerHTML = `
-        <div style="font-size:12px; font-weight:700; color:#F8FAFC; margin-bottom:4px;">${esc(found.topic)}</div>
-        <div class="mono" style="font-size:11px; color:${found.color}; font-weight:700;">${found.botRate.toFixed(1)}% auffällig · ${found.suspicious}/${found.accounts} Acc</div>
-        <div class="mono" style="font-size:10.5px; color:#94A3B8; margin-top:3px;">Kampagnen: ${found.campaigns} · Hochverd.: ${found.highRisk}</div>
-        <div style="font-size:10px; color:#7DD3FC; margin-top:4px;">Klicken für Konflikt-Dossier →</div>`;
-      tipEl.style.left = Math.min(W - 220, mx + 16) + "px";
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
+          <span style="font-size:12px; font-weight:700; color:#F8FAFC;">${esc(foundCn.country)}</span>
+          <span class="mono" style="font-size:10px; color:#7DD3FC; font-weight:700;">${esc(foundCn.iso2)}</span>
+        </div>
+        <div class="mono" style="font-size:11px; color:${foundCn.color}; font-weight:700;">${foundCn.botRate.toFixed(1)}% Bot-Anteil · ${foundCn.suspicious}/${foundCn.accounts} Acc</div>
+        <div class="mono" style="font-size:10px; color:#94A3B8; margin-top:2px;">Ø Score: ${Number(foundCn.avgScore || 0).toFixed(1)} · Lift: ${Number(foundCn.lift || 0).toFixed(2)}×</div>
+        <div style="font-size:10px; color:#7DD3FC; margin-top:4px;">Klicken → Länder-Inspektor</div>`;
+      tipEl.style.left = Math.min(W - 250, mx + 16) + "px";
+      tipEl.style.top = Math.max(66, my - 18) + "px";
+      tipEl.classList.add("visible");
+    } else if (hoveredRegion && zoom < 1.85) {
+      canvas.style.cursor = "pointer";
+      tipEl.innerHTML = `
+        <div style="font-size:9.5px; letter-spacing:0.08em; text-transform:uppercase; color:#7DD3FC; font-weight:700;">SEKTOR // ${esc(hoveredRegion.shortLabel)}</div>
+        <div style="font-size:12px; font-weight:700; color:#F8FAFC; margin:2px 0 3px 0;">${esc(hoveredRegion.name)}</div>
+        <div class="mono" style="font-size:10.5px; color:${hoveredRegion.accent}; font-weight:700;">${hoveredRegion.suspicious} auffällig · ${hoveredRegion.conflictCount} Konflikte · ${hoveredRegion.countryCount} Länder</div>
+        <div style="font-size:10px; color:#94A3B8; margin-top:3px;">Klicken zum Reinzoomen →</div>`;
+      tipEl.style.left = Math.min(W - 250, mx + 16) + "px";
       tipEl.style.top = Math.max(66, my - 18) + "px";
       tipEl.classList.add("visible");
     } else {
-      canvas.style.cursor = "grab";
+      canvas.style.cursor = ll ? "grab" : "default";
       tipEl.classList.remove("visible");
     }
   });
+
   canvas.addEventListener("pointerup", e => {
     if (dragging) { dragging = false; canvas.releasePointerCapture(e.pointerId); }
   });
-  canvas.addEventListener("click", () => {
-    if (dragDist < 6 && hoveredConflict) {
-      flyToConflict(hoveredConflict.topic);
-      emitStreamlitAction("topic", hoveredConflict.topic);
+
+  canvas.addEventListener("click", e => {
+    if (dragDist >= 6) return;
+    if (hoveredConflict) {
+      const alreadyLocked = selectedTopic === hoveredConflict.topic && zoom >= 1.8;
+      if (alreadyLocked) {
+        emitStreamlitAction("topic", hoveredConflict.topic);
+      } else {
+        flyToConflict(hoveredConflict.topic, { zoom: true });
+      }
+      return;
+    }
+    if (hoveredCountry) {
+      flyToCountry(hoveredCountry.iso2);
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const ll = screenToLatLon(e.clientX - rect.left, e.clientY - rect.top);
+    if (!ll) {
+      if (zoom > 1.15 || selectedRegionId || selectedCountryIso) resetToGlobalOrbit(false);
+      return;
+    }
+    const reg = findRegionAtLatLon(ll.lat, ll.lon);
+    if (reg) {
+      if (selectedRegionId === reg.id && !selectedCountryIso && zoom >= 1.8) {
+        // Fine-tune zoom onto clicked point inside the active sector
+        targetLon = -ll.lon * Math.PI / 180.0;
+        targetLat = clamp(ll.lat * Math.PI / 180.0, -1.08, 1.08);
+        targetZoom = clamp(Math.max(targetZoom, zoom + 0.55), 1.8, MAX_ZOOM);
+        velLon = 0;
+      } else {
+        flyToRegion(reg.id);
+      }
     }
   });
+
+  canvas.addEventListener("dblclick", e => {
+    const rect = canvas.getBoundingClientRect();
+    const ll = screenToLatLon(e.clientX - rect.left, e.clientY - rect.top);
+    if (!ll) {
+      resetToGlobalOrbit(false);
+      return;
+    }
+    const reg = findRegionAtLatLon(ll.lat, ll.lon);
+    if (reg) selectedRegionId = reg.id;
+    targetLon = -ll.lon * Math.PI / 180.0;
+    targetLat = clamp(ll.lat * Math.PI / 180.0, -1.08, 1.08);
+    targetZoom = clamp(targetZoom + 0.85, 1.8, MAX_ZOOM);
+    velLon = 0;
+    updateActiveUI();
+  });
+
+  function drawVectorPolylineSet(paths, strokeStyle, lineWidth) {
+    if (!paths || !paths.length) return;
+    const curR = R * zoom;
+    const maxSeg = curR * 0.55;
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    for (let pIdx = 0; pIdx < paths.length; pIdx++) {
+      const path = paths[pIdx];
+      let drawing = false;
+      let prevX = 0, prevY = 0;
+      for (let i = 0; i < path.length; i++) {
+        const v = path[i];
+        const p = project(v.x, v.y, v.z);
+        if (p.z > -0.02) {
+          if (!drawing || Math.abs(p.sx - prevX) + Math.abs(p.sy - prevY) > maxSeg) {
+            ctx.moveTo(p.sx, p.sy);
+            drawing = true;
+          } else {
+            ctx.lineTo(p.sx, p.sy);
+          }
+          prevX = p.sx; prevY = p.sy;
+        } else {
+          drawing = false;
+        }
+      }
+    }
+    ctx.stroke();
+  }
+
+  function drawRegionBoundsOnSphere(reg, isFocused) {
+    if (!reg || !reg.bounds) return;
+    const { latMin, latMax, lonMin, lonMax } = reg.bounds;
+    const steps = 20;
+    const edges = [];
+    const top = [], right = [], bottom = [], left = [];
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      top.push(latLonToVec(latMax, lonMin + (lonMax - lonMin) * f));
+      bottom.push(latLonToVec(latMin, lonMax - (lonMax - lonMin) * f));
+      right.push(latLonToVec(latMax - (latMax - latMin) * f, lonMax));
+      left.push(latLonToVec(latMin + (latMax - latMin) * f, lonMin));
+    }
+    edges.push(top, right, bottom, left);
+
+    ctx.save();
+    ctx.strokeStyle = isFocused ? "rgba(56, 189, 248, 0.52)" : "rgba(125, 211, 252, 0.36)";
+    ctx.lineWidth = isFocused ? 1.45 : 1.1;
+    ctx.setLineDash(isFocused ? [6, 5] : [4, 4]);
+    for (const edge of edges) {
+      ctx.beginPath();
+      let seg = false;
+      for (const v of edge) {
+        const p = project(v.x, v.y, v.z, 1.003);
+        if (p.z > 0.04) {
+          if (!seg) { ctx.moveTo(p.sx, p.sy); seg = true; }
+          else ctx.lineTo(p.sx, p.sy);
+        } else {
+          seg = false;
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTacticalReticle(sx, sy, color, t, radius) {
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(t * 0.65);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.globalAlpha = 0.78;
+    for (let k = 0; k < 4; k++) {
+      const a0 = k * (Math.PI / 2) + 0.18;
+      const a1 = a0 + 0.55;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, a0, a1);
+      ctx.stroke();
+    }
+    // Crosshair ticks
+    ctx.rotate(-t * 0.65);
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1.0;
+    const tick = 5;
+    ctx.beginPath();
+    ctx.moveTo(-radius - tick, 0); ctx.lineTo(-radius + 2, 0);
+    ctx.moveTo(radius - 2, 0); ctx.lineTo(radius + tick, 0);
+    ctx.moveTo(0, -radius - tick); ctx.lineTo(0, -radius + 2);
+    ctx.moveTo(0, radius - 2); ctx.lineTo(0, radius + tick);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function updateZoomReadout() {
+    const mode = zoom < 1.35 ? "ORBIT" : (zoom < 2.25 ? "THEATER" : "TACTICAL");
+    const txt = `${zoom.toFixed(1)}× · ${mode}`;
+    if (txt !== lastZoomText) {
+      lastZoomText = txt;
+      zoomReadout.textContent = txt;
+    }
+  }
 
   function drawFrame(now) {
     const t = now * 0.001;
     ctx.clearRect(0, 0, W, H);
+
+    // Smooth camera interpolation
+    zoom += (targetZoom - zoom) * 0.085;
+    if (Math.abs(targetZoom - zoom) < 0.002) zoom = targetZoom;
+    updateZoomReadout();
 
     if (!dragging) {
       if (targetLon !== null && targetLat !== null) {
         let dLon = targetLon - rotLon;
         while (dLon > Math.PI) dLon -= Math.PI * 2;
         while (dLon < -Math.PI) dLon += Math.PI * 2;
-        rotLon += dLon * 0.075;
-        rotLat += (targetLat - rotLat) * 0.075;
+        rotLon += dLon * 0.082;
+        rotLat += (targetLat - rotLat) * 0.082;
+      } else if (zoom <= 1.08 && !selectedRegionId && !selectedCountryIso) {
+        rotLon += velLon;
+        velLon += (0.0013 - velLon) * 0.03;
       } else {
         rotLon += velLon;
-        velLon += (0.0014 - velLon) * 0.03;
+        velLon *= 0.90;
       }
     }
 
+    const curR = R * zoom;
+
+    // 1) Deep Space Starfield
     for (const s of stars) {
       const alpha = s.a * (0.65 + 0.35 * Math.sin(t * 1.4 + s.tw));
       ctx.fillStyle = `rgba(186, 230, 253, ${alpha.toFixed(2)})`;
       ctx.beginPath(); ctx.arc(s.x * W, s.y * H, s.r, 0, Math.PI * 2); ctx.fill();
     }
 
-    const halo = ctx.createRadialGradient(CX, CY, R * 0.86, CX, CY, R * 1.24);
+    // 2) Atmospheric Halo
+    const halo = ctx.createRadialGradient(CX, CY, curR * 0.86, CX, CY, curR * 1.24);
     halo.addColorStop(0, "rgba(56, 189, 248, 0.24)");
     halo.addColorStop(0.45, "rgba(37, 99, 235, 0.11)");
     halo.addColorStop(1, "rgba(3, 7, 17, 0)");
     ctx.fillStyle = halo;
-    ctx.beginPath(); ctx.arc(CX, CY, R * 1.24, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(CX, CY, curR * 1.24, 0, Math.PI * 2); ctx.fill();
 
-    const sphereGrad = ctx.createRadialGradient(CX - R * 0.28, CY - R * 0.28, R * 0.12, CX, CY, R);
+    // 3) Obsidian Ocean Sphere
+    const sphereGrad = ctx.createRadialGradient(CX - curR * 0.28, CY - curR * 0.28, curR * 0.12, CX, CY, curR);
     sphereGrad.addColorStop(0, "#10284B");
     sphereGrad.addColorStop(0.58, "#07152D");
     sphereGrad.addColorStop(1, "#030918");
     ctx.fillStyle = sphereGrad;
-    ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(CX, CY, curR, 0, Math.PI * 2); ctx.fill();
 
+    // Clipped Surface Layers
     ctx.save();
-    ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.clip();
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.07)";
+    ctx.beginPath(); ctx.arc(CX, CY, curR, 0, Math.PI * 2); ctx.clip();
+
+    // 4) Graticule (30° global + 10° tactical sub-grid fading in on zoom)
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.075)";
     ctx.lineWidth = 0.8;
     for (let lat = -60; lat <= 60; lat += 30) {
       ctx.beginPath();
@@ -652,88 +1474,264 @@
       ctx.stroke();
     }
 
+    if (zoom > 1.32) {
+      const subAlpha = clamp((zoom - 1.32) / 0.9, 0, 1) * 0.065;
+      ctx.strokeStyle = `rgba(125, 211, 252, ${subAlpha.toFixed(3)})`;
+      ctx.lineWidth = 0.6;
+      for (let lat = -70; lat <= 70; lat += 10) {
+        if (lat % 30 === 0) continue;
+        ctx.beginPath();
+        let started = false;
+        for (let lon = -180; lon <= 180; lon += 5) {
+          const v = latLonToVec(lat, lon), p = project(v.x, v.y, v.z);
+          if (p.z > 0.05) { if (!started) { ctx.moveTo(p.sx, p.sy); started = true; } else ctx.lineTo(p.sx, p.sy); }
+          else started = false;
+        }
+        ctx.stroke();
+      }
+      for (let lon = -180; lon < 180; lon += 10) {
+        if (lon % 30 === 0) continue;
+        ctx.beginPath();
+        let started = false;
+        for (let lat = -80; lat <= 80; lat += 5) {
+          const v = latLonToVec(lat, lon), p = project(v.x, v.y, v.z);
+          if (p.z > 0.05) { if (!started) { ctx.moveTo(p.sx, p.sy); started = true; } else ctx.lineTo(p.sx, p.sy); }
+          else started = false;
+        }
+        ctx.stroke();
+      }
+    }
+
+    // 5) Fibonacci Land Dot-Matrix (luminous in Orbit, gently recedes as crisp vectors take over)
+    const dotFade = clamp(1.0 - Math.max(0, zoom - 1.15) * 0.34, 0.32, 1.0);
+    const coastDotR = clamp(1.55 + (zoom - 1.0) * 0.18, 1.55, 2.0);
+    const landDotR = clamp(1.25 + (zoom - 1.0) * 0.14, 1.25, 1.65);
     for (const d of earthDots) {
       const p = project(d.x, d.y, d.z);
       if (p.z < -0.15) {
-        ctx.fillStyle = "rgba(56, 189, 248, 0.05)";
-        ctx.fillRect(p.sx, p.sy, 1.3, 1.3);
+        if (zoom < 1.5) {
+          ctx.fillStyle = "rgba(56, 189, 248, 0.045)";
+          ctx.fillRect(p.sx, p.sy, 1.3, 1.3);
+        }
         continue;
       }
       if (p.z >= 0) {
-        const depth = 0.35 + 0.65 * p.z;
+        const depth = (0.35 + 0.65 * p.z) * dotFade;
         if (d.coast) {
-          ctx.fillStyle = `rgba(147, 229, 255, ${(0.86 * depth).toFixed(2)})`;
-          ctx.beginPath(); ctx.arc(p.sx, p.sy, 1.65, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = `rgba(147, 229, 255, ${(0.84 * depth).toFixed(2)})`;
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, coastDotR, 0, Math.PI * 2); ctx.fill();
         } else {
-          ctx.fillStyle = `rgba(74, 144, 206, ${(0.58 * depth).toFixed(2)})`;
-          ctx.beginPath(); ctx.arc(p.sx, p.sy, 1.3, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = `rgba(74, 144, 206, ${(0.56 * depth).toFixed(2)})`;
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, landDotR, 0, Math.PI * 2); ctx.fill();
         }
       }
     }
 
+    // 6) Semantic Zoom Vector Coastlines & Internal Country Borders (Zero-CDN Natural Earth 110m)
+    const coastAlpha = clamp(0.24 + Math.max(0, zoom - 1.0) * 0.36, 0.24, 0.84);
+    const coastWidth = clamp(0.75 + (zoom - 1.0) * 0.38, 0.75, 1.55);
+    drawVectorPolylineSet(coastlinePaths, `rgba(125, 211, 252, ${coastAlpha.toFixed(2)})`, coastWidth);
+
+    if (zoom > 1.15) {
+      const borderAlpha = clamp((zoom - 1.15) * 0.32, 0.0, 0.46);
+      drawVectorPolylineSet(countryBorderPaths, `rgba(56, 189, 248, ${borderAlpha.toFixed(2)})`, 0.85);
+    }
+
+    // 7) Subtle Night City Lights
     for (const c of cityPts) {
       const p = project(c.x, c.y, c.z);
       if (p.z > 0.12) {
-        ctx.fillStyle = `rgba(253, 224, 71, ${(0.42 * p.z).toFixed(2)})`;
-        ctx.beginPath(); ctx.arc(p.sx, p.sy, 2.0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = `rgba(253, 224, 71, ${(0.38 * p.z).toFixed(2)})`;
+        ctx.beginPath(); ctx.arc(p.sx, p.sy, 1.9, 0, Math.PI * 2); ctx.fill();
       }
     }
+
+    // 8) Active or Hovered Sector Frame directly on the curved sphere
+    const activeRegObj = selectedRegionId ? getRegionById(selectedRegionId) : null;
+    if (activeRegObj) {
+      drawRegionBoundsOnSphere(activeRegObj, true);
+    } else if (hoveredRegion && zoom < 1.85) {
+      drawRegionBoundsOnSphere(hoveredRegion, false);
+    }
+
     ctx.restore();
 
+    // 9) Crisp Outer Limb Rim
     ctx.strokeStyle = "rgba(125, 211, 252, 0.38)";
     ctx.lineWidth = 1.4;
-    ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(CX, CY, curR, 0, Math.PI * 2); ctx.stroke();
 
+    // 10) 3D Geodesic Telemetry Arcs (Context-aware filtering by Topic, Country, or Region)
+    const arcLiftScale = clamp(0.24 - (zoom - 1.0) * 0.055, 0.11, 0.24);
     for (const arc of arcObjs) {
-      const dimmed = DATA && selectedTopic !== DATA.allTopicsLabel && arc.topic !== selectedTopic;
+      let dimmed = false;
+      if (selectedCountryIso) {
+        dimmed = arc.fromIso !== selectedCountryIso;
+      } else if (DATA && selectedTopic && selectedTopic !== DATA.allTopicsLabel) {
+        dimmed = arc.topic !== selectedTopic;
+      } else if (selectedRegionId) {
+        dimmed = arc.fromRegion !== selectedRegionId && arc.toRegion !== selectedRegionId;
+      }
+
       const steps = 36, pts = [];
       for (let i = 0; i <= steps; i++) {
         const u = i / steps, v = slerpVec(arc.v0, arc.v1, u);
-        pts.push(project(v.x, v.y, v.z, 1.0 + Math.sin(Math.PI * u) * 0.24));
+        pts.push(project(v.x, v.y, v.z, 1.0 + Math.sin(Math.PI * u) * arcLiftScale));
       }
       ctx.beginPath();
       let seg = false;
       for (const p of pts) {
-        if (p.z > -0.18) { if (!seg) { ctx.moveTo(p.sx, p.sy); seg = true; } else ctx.lineTo(p.sx, p.sy); }
+        if (p.z > -0.15) { if (!seg) { ctx.moveTo(p.sx, p.sy); seg = true; } else ctx.lineTo(p.sx, p.sy); }
         else seg = false;
       }
       ctx.strokeStyle = arc.color;
-      ctx.globalAlpha = dimmed ? 0.12 : 0.44;
-      ctx.lineWidth = dimmed ? 1.0 : 1.75;
+      ctx.globalAlpha = dimmed ? 0.09 : 0.48;
+      ctx.lineWidth = dimmed ? 0.9 : 1.75;
       ctx.stroke();
 
       if (!dimmed) {
         const prog = (t * arc.speed + arc.phase) % 1.0;
         for (let k = 0; k < 8; k++) {
           const u = Math.max(0, prog - k * 0.022), v = slerpVec(arc.v0, arc.v1, u);
-          const pp = project(v.x, v.y, v.z, 1.0 + Math.sin(Math.PI * u) * 0.24);
-          if (pp.z <= -0.05) continue;
+          const pp = project(v.x, v.y, v.z, 1.0 + Math.sin(Math.PI * u) * arcLiftScale);
+          if (pp.z <= -0.04) continue;
           ctx.globalAlpha = (1.0 - k / 8) * 0.92;
           ctx.fillStyle = k === 0 ? "#FFFFFF" : arc.color;
-          ctx.beginPath(); ctx.arc(pp.sx, pp.sy, k === 0 ? 3.2 : 2.3 - k * 0.2, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(pp.sx, pp.sy, k === 0 ? 3.1 : 2.2 - k * 0.2, 0, Math.PI * 2); ctx.fill();
         }
       }
       ctx.globalAlpha = 1.0;
     }
 
+    // Pre-project conflict nodes so country badge collision checks use exact current-frame positions
+    for (const c of conflictNodes) {
+      const cp = project(c.vec.x, c.vec.y, c.vec.z, 1.006);
+      c.sx = cp.sx; c.sy = cp.sy; c.z = cp.z;
+    }
+
+    // 11) Semantic Zoom Origin Country Nodes (bloom smoothly when zoom >= 1.25)
+    const countryBloom = clamp((zoom - 1.22) / 0.55, 0, 1);
+    const placedBadges = [];
+    for (const cn of countryNodes) {
+      const p = project(cn.vec.x, cn.vec.y, cn.vec.z, 1.004);
+      cn.sx = p.sx; cn.sy = p.sy; cn.z = p.z;
+      cn.visible = false;
+      if (p.z < 0.12) continue;
+
+      const isSelC = selectedCountryIso === cn.iso2;
+      const inFocusRegion = !selectedRegionId || cn.regionId === selectedRegionId;
+
+      if (countryBloom <= 0.02) {
+        // Subtle surface beacon dot in Global Orbit for overrepresented origin countries
+        if (cn.isOverrepresented && p.z > 0.25) {
+          ctx.fillStyle = cn.color;
+          ctx.globalAlpha = 0.55 * p.z;
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, 2.3, 0, Math.PI * 2); ctx.fill();
+          ctx.globalAlpha = 1.0;
+        }
+        continue;
+      }
+
+      cn.visible = true;
+      const nodeAlpha = countryBloom * (inFocusRegion || isSelC ? 0.96 : 0.42) * clamp(p.z * 2.0, 0.2, 1.0);
+      const nr = (isSelC ? 5.8 : (cn.isOverrepresented ? 4.4 : 3.6));
+
+      ctx.save();
+      ctx.globalAlpha = nodeAlpha;
+      // Outer ring
+      ctx.strokeStyle = cn.color;
+      ctx.lineWidth = isSelC ? 2.0 : 1.3;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, nr + 2.6, 0, Math.PI * 2); ctx.stroke();
+
+      // Core dot
+      ctx.fillStyle = isSelC ? "#FFFFFF" : cn.color;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, nr * 0.68, 0, Math.PI * 2); ctx.fill();
+
+      // Label pill with conflict-aware & neighbor-aware collision avoidance
+      const showLabel = isSelC || (inFocusRegion && p.z > 0.26 && zoom >= 1.48);
+      if (showLabel) {
+        const badgeText = `${cn.iso2} ${cn.botRate.toFixed(0)}%`;
+        const bw = badgeText.length * 6.2 + 10;
+        const bh = 16;
+        // Build obstacle list from already-placed badges + visible conflict hotspot labels
+        const obstacles = placedBadges.slice();
+        for (const cf of conflictNodes) {
+          if (cf.z <= 0.15) continue;
+          const ldx = Number(cf.labelDx) || 0;
+          const ldy = Number(cf.labelDy) || 0;
+          const cw = (cf.shortLabel || "").length * 6.6 + 8;
+          obstacles.push({
+            x: cf.sx + ldx + (ldx < -8 ? -cw : (ldx > 8 ? 0 : -cw * 0.5)),
+            y: (ldy !== 0 ? cf.sy + ldy : cf.sy - 16) - 10,
+            w: cw,
+            h: 16,
+          });
+        }
+        const candidates = [
+          { x: p.sx + 9, y: p.sy - 8 },
+          { x: p.sx - bw - 9, y: p.sy - 8 },
+          { x: p.sx - bw * 0.5, y: p.sy + 11 },
+          { x: p.sx - bw * 0.5, y: p.sy - bh - 10 },
+        ];
+        let chosen = null;
+        for (const cand of candidates) {
+          let hit = false;
+          for (const ob of obstacles) {
+            const oh = ob.h || 17;
+            if (cand.x < ob.x + ob.w + 3 && cand.x + bw + 3 > ob.x &&
+                cand.y < ob.y + oh + 2 && cand.y + bh + 2 > ob.y) {
+              hit = true; break;
+            }
+          }
+          if (!hit) { chosen = cand; break; }
+        }
+        if (!chosen && isSelC) chosen = candidates[0];
+        if (chosen) {
+          const bx = chosen.x, by = chosen.y;
+          placedBadges.push({ x: bx, y: by, w: bw, h: bh });
+          ctx.fillStyle = isSelC ? "rgba(14, 116, 144, 0.92)" : "rgba(5, 11, 24, 0.86)";
+          ctx.strokeStyle = isSelC ? "#38BDF8" : cn.color;
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 5);
+          else ctx.rect(bx, by, bw, bh);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.font = "700 9.5px 'JetBrains Mono', monospace";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#F8FAFC";
+          ctx.fillText(badgeText, bx + 5, by + bh / 2 + 0.5);
+        }
+      }
+      ctx.restore();
+
+      if (isSelC) {
+        drawTacticalReticle(p.sx, p.sy, "#38BDF8", t, 18);
+      }
+    }
+
+    // 12) Pulsing Geopolitical Conflict Hotspots
     for (let i = 0; i < conflictNodes.length; i++) {
       const c = conflictNodes[i];
-      const p = project(c.vec.x, c.vec.y, c.vec.z, 1.005);
+      const p = project(c.vec.x, c.vec.y, c.vec.z, 1.006);
       c.sx = p.sx; c.sy = p.sy; c.z = p.z;
       if (p.z < 0.02) continue;
 
       const isSel = selectedTopic === c.topic;
+      const inRegion = !selectedRegionId || c.regionId === selectedRegionId;
       const baseR = Math.min(11, 5.2 + Math.sqrt(Math.max(1, c.suspicious)) * 0.55) * (isSel ? 1.25 : 1.0);
       const pulse1 = ((t * 0.72 + i * 0.27) % 1.0);
       const pulse2 = ((t * 0.72 + i * 0.27 + 0.5) % 1.0);
 
       for (const pr of [pulse1, pulse2]) {
         ctx.strokeStyle = c.color;
-        ctx.globalAlpha = (1 - pr) * 0.72 * Math.min(1, p.z * 2.2);
+        ctx.globalAlpha = (1 - pr) * (inRegion ? 0.72 : 0.28) * Math.min(1, p.z * 2.2);
         ctx.lineWidth = isSel ? 2.0 : 1.35;
         ctx.beginPath(); ctx.arc(p.sx, p.sy, baseR + pr * 24, 0, Math.PI * 2); ctx.stroke();
       }
-      ctx.globalAlpha = 1.0;
+      ctx.globalAlpha = inRegion ? 1.0 : 0.48;
 
       const glow = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, baseR * 2.4);
       glow.addColorStop(0, c.color);
@@ -744,19 +1742,25 @@
       ctx.fillStyle = "#FFFFFF";
       ctx.beginPath(); ctx.arc(p.sx, p.sy, Math.max(3.2, baseR * 0.48), 0, Math.PI * 2); ctx.fill();
 
-      if (p.z > 0.22) {
+      if (isSel && zoom >= 1.65) {
+        drawTacticalReticle(p.sx, p.sy, c.color, t, baseR + 14);
+      }
+
+      if (p.z > 0.20) {
         const ldx = Number(c.labelDx) || 0;
         const ldy = Number(c.labelDy) || 0;
         const lx = p.sx + ldx;
         const ly = ldy !== 0 ? (p.sy + ldy) : (p.sy - baseR - 7);
         ctx.font = "600 11px 'JetBrains Mono', monospace";
         ctx.textAlign = ldx < -8 ? "right" : (ldx > 8 ? "left" : "center");
+        ctx.textBaseline = "alphabetic";
         ctx.lineWidth = 3;
-        ctx.strokeStyle = "rgba(3, 7, 17, 0.85)";
+        ctx.strokeStyle = "rgba(3, 7, 17, 0.88)";
         ctx.strokeText(c.shortLabel, lx, ly);
         ctx.fillStyle = isSel ? "#FFFFFF" : "rgba(241, 245, 249, 0.94)";
         ctx.fillText(c.shortLabel, lx, ly);
       }
+      ctx.globalAlpha = 1.0;
     }
 
     requestAnimationFrame(drawFrame);

@@ -247,7 +247,7 @@ def get_country_stats_cached(
 
 
 @register_derived_cache
-@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=12, show_spinner=False)
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=16, show_spinner=False)
 def get_world_map_figure_cached(
     snapshot_version: int,
     scope_key: tuple[Any, ...],
@@ -256,10 +256,24 @@ def get_world_map_figure_cached(
     geo_scope: str,
     height: int,
     _country_df: pd.DataFrame,
+    region_preset: str | None = None,
+    focus_iso2: str | None = None,
+    show_conflicts: bool = False,
+    _conflict_hotspots: Sequence[Mapping[str, Any]] | None = None,
+    _origin_hotspots: Sequence[Mapping[str, Any]] | None = None,
 ) -> go.Figure:
-    """Build and cache the Plotly choropleth world map figure."""
+    """Build and cache the Plotly choropleth world map figure with region/country zoom."""
     del snapshot_version, scope_key, min_score
-    return build_world_map_figure(_country_df, metric=metric, scope=geo_scope, height=height)
+    return build_world_map_figure(
+        _country_df,
+        metric=metric,
+        scope=geo_scope,
+        height=height,
+        region_preset=region_preset,
+        focus_iso2=focus_iso2,
+        conflict_hotspots=_conflict_hotspots if show_conflicts else None,
+        origin_hotspots=_origin_hotspots if show_conflicts else None,
+    )
 
 
 @register_derived_cache
