@@ -569,8 +569,7 @@ def _render_focused_country_banner(
         bot_rate = float(row["Bot-Anteil (%)"])
         avg_score = float(row["Ø Bot-Score"])
         top_type = str(row["Top Bot-Typ"])
-    else:
-        assert hotspot_match is not None
+    elif hotspot_match is not None:
         land = str(hotspot_match.get("country") or focus_iso2)
         accounts = int(hotspot_match.get("accounts") or 0)
         suspicious = int(hotspot_match.get("suspicious") or 0)
@@ -578,6 +577,8 @@ def _render_focused_country_banner(
         bot_rate = float(hotspot_match.get("bot_rate_pct") or 0.0)
         avg_score = float(hotspot_match.get("avg_score") or 0.0)
         top_type = "-"
+    else:
+        return
 
     lift = float(hotspot_match.get("lift") or 0.0) if hotspot_match else 0.0
     is_over = bool(hotspot_match.get("is_overrepresented")) if hotspot_match else False
@@ -615,6 +616,7 @@ def _render_focused_country_banner(
         if st.button("× Zoom zurück", key="ov_geo_reset_country_zoom", width="stretch"):
             st.session_state["geo_map_focus_iso2"] = None
             st.session_state["_geo_map_last_click_iso2"] = None
+            st.session_state["geo_map_chart_nonce"] = int(st.session_state.get("geo_map_chart_nonce") or 0) + 1
             st.rerun()
 
 
@@ -634,6 +636,7 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
         st.session_state["_geo_map_last_region"] = geo_region
         st.session_state["geo_map_focus_iso2"] = None
         st.session_state["_geo_map_last_click_iso2"] = None
+        st.session_state["geo_map_chart_nonce"] = int(st.session_state.get("geo_map_chart_nonce") or 0) + 1
 
     min_s = (
         RISK_CRITICAL_THRESHOLD
@@ -663,6 +666,7 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
     focus_iso2 = st.session_state.get("geo_map_focus_iso2")
     origin_hotspots = (briefing.get("origin") or {}).get("country_hotspots") or []
     conflict_hotspots = (briefing.get("narratives") or {}).get("conflict_breakdown") or []
+    chart_nonce = int(st.session_state.get("geo_map_chart_nonce") or 0)
 
     if country_df.empty and filters.platform_choice == "reddit":
         st.caption(f"Reddit stellt kein öffentliches Länderfeld bereit ({active_cov['without_country']} Accounts).")
@@ -687,13 +691,15 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
             config=PLOTLY_CONFIG,
             on_select="rerun",
             selection_mode="points",
-            key="ov_world_map_chart",
+            key=f"ov_world_map_chart_{chart_nonce}",
         )
         clicked_iso2 = extract_selected_country_iso2(chart_event)
         if clicked_iso2 and clicked_iso2 != st.session_state.get("_geo_map_last_click_iso2"):
             st.session_state["_geo_map_last_click_iso2"] = clicked_iso2
             st.session_state["geo_map_focus_iso2"] = clicked_iso2
             st.rerun()
+        elif not clicked_iso2:
+            st.session_state["_geo_map_last_click_iso2"] = None
 
         if focus_iso2:
             _render_focused_country_banner(str(focus_iso2), country_df, origin_hotspots)

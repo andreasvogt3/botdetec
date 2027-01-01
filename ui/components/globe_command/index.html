@@ -1712,11 +1712,10 @@
       }
     }
 
-    // 12) Pulsing Geopolitical Conflict Hotspots
+    // 12) Pulsing Geopolitical Conflict Hotspots (reuse pre-projected screen coordinates)
     for (let i = 0; i < conflictNodes.length; i++) {
       const c = conflictNodes[i];
-      const p = project(c.vec.x, c.vec.y, c.vec.z, 1.006);
-      c.sx = p.sx; c.sy = p.sy; c.z = p.z;
+      const p = { sx: c.sx, sy: c.sy, z: c.z };
       if (p.z < 0.02) continue;
 
       const isSel = selectedTopic === c.topic;
