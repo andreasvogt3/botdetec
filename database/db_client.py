@@ -671,14 +671,23 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
             ORDER BY avg_bot_score DESC, account_count DESC;
         """
 
+        def _rows_to_dicts(cur: Any) -> list[dict[str, Any]]:
+            rows = cur.fetchall()
+            if not rows:
+                return []
+            if isinstance(rows[0], Mapping):
+                return [dict(r) for r in rows]
+            cols = [desc[0] for desc in (cur.description or ())]
+            return [dict(zip(cols, row)) for row in rows]
+
         def _fetch() -> dict[str, list[dict[str, Any]]]:
-            with self.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            with self.get_connection() as conn, conn.cursor() as cur:
                 cur.execute(accounts_sql)
-                accounts = [dict(row) for row in cur.fetchall()]
+                accounts = _rows_to_dicts(cur)
                 cur.execute(posts_sql)
-                posts = [dict(row) for row in cur.fetchall()]
+                posts = _rows_to_dicts(cur)
                 cur.execute(campaigns_sql)
-                campaigns = [dict(row) for row in cur.fetchall()]
+                campaigns = _rows_to_dicts(cur)
             return {"accounts": accounts, "posts": posts, "campaigns": campaigns}
 
         return self.run_read_with_retry(_fetch)

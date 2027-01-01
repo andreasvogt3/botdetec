@@ -520,6 +520,8 @@ def compute_topic_argument_profile(
     base_blobs: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Measure topic-specific substantive argumentation axes for suspicious vs. baseline blobs."""
+    from collections import Counter
+
     norm = normalize_conflict_topic(topic)
     spec = _TOPIC_BRIEFS.get(norm, _FALLBACK_BRIEF)
     susp_tot = len(susp_blobs)
@@ -527,10 +529,14 @@ def compute_topic_argument_profile(
     if susp_tot == 0 and base_tot == 0:
         return []
 
+    susp_unique = Counter(b for b in susp_blobs if b)
+    base_unique = Counter(b for b in base_blobs if b)
+
     rows: list[dict[str, Any]] = []
     for axis in spec.axes:
-        s_cnt = sum(1 for blob in susp_blobs if blob and axis.pattern.search(blob))
-        b_cnt = sum(1 for blob in base_blobs if blob and axis.pattern.search(blob))
+        pat = axis.pattern
+        s_cnt = sum(freq for blob, freq in susp_unique.items() if pat.search(blob))
+        b_cnt = sum(freq for blob, freq in base_unique.items() if pat.search(blob))
         s_pct = round((s_cnt / susp_tot) * 100.0, 1) if susp_tot > 0 else 0.0
         b_pct = round((b_cnt / base_tot) * 100.0, 1) if base_tot > 0 else 0.0
         rows.append(

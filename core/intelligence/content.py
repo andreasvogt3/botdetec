@@ -335,14 +335,14 @@ def _count_doc_terms(
     """Count document frequency and best surface form for normalized tokens across blobs."""
     doc_counts: Counter[str] = Counter()
     surface: dict[str, Counter[str]] = defaultdict(Counter)
-    for blob in blobs:
+    for blob, freq in Counter(blobs).items():
         seen_in_doc: set[str] = set()
         for tok in _extract_clean_tokens(blob, skip_words):
             low = tok.lower()
-            surface[low][tok] += 1
+            surface[low][tok] += freq
             if low not in seen_in_doc:
                 seen_in_doc.add(low)
-                doc_counts[low] += 1
+                doc_counts[low] += freq
     return doc_counts, surface
 
 
@@ -444,8 +444,15 @@ def _compute_discussed_contexts(
 ) -> list[dict[str, Any]]:
     """Aggregate the top public news videos / Reddit threads driving activity inside this scope."""
     ctx_stats: dict[str, dict[str, Any]] = {}
+    title_by_ctx: dict[str, str] = {}
     for post in posts:
-        title = _resolve_public_context_title(post)
+        ctx = str(post.get("target_context") or "").strip()
+        if ctx and ctx in title_by_ctx:
+            title = title_by_ctx[ctx]
+        else:
+            title = _resolve_public_context_title(post)
+            if ctx:
+                title_by_ctx[ctx] = title
         if not title:
             continue
         plat = str(post.get("platform") or "").lower()

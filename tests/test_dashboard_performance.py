@@ -386,6 +386,34 @@ class TestStreamlitAppSmoke(unittest.TestCase):
             self.assertEqual(at.session_state["gf_topic"], FILTER_ALL_TOPICS)
             self.assertEqual(fake_db.load_dashboard_core.call_count, 1)
 
+    def test_hero_2d_world_map_switch_and_region_preset_works(self) -> None:
+        payload = _make_sample_core_payload(12)
+        fake_db = MagicMock()
+        fake_db.load_dashboard_core.return_value = payload
+        fake_db.list_watchlist_items.return_value = []
+        fake_db.list_account_labels.return_value = {}
+        fake_db.list_content_insights.return_value = []
+        fake_db.run_read_with_retry.side_effect = lambda fn: fn()
+
+        with patch("ui.cache.get_db_client", return_value=fake_db):
+            from ui.cache import clear_all_dashboard_caches
+
+            clear_all_dashboard_caches()
+            app_path = Path(__file__).resolve().parent.parent / "app.py"
+            at = AppTest.from_file(app_path, default_timeout=15)
+            at.run()
+            self.assertFalse(at.exception, f"Initial overview failed: {at.exception}")
+
+            # Switch hero map mode from 3D-Globus directly to 2D-Weltkarte
+            at.session_state["ov_hero_map_mode"] = "2D-Weltkarte"
+            at.run()
+            self.assertFalse(at.exception, f"2D-Weltkarte hero view failed: {at.exception}")
+            # Verify hero 2D map region selector is rendered and accepts regional preset change
+            hero_region_boxes = [sb for sb in at.selectbox if sb.key == "hero_geo_map_scope"]
+            self.assertEqual(len(hero_region_boxes), 1)
+            hero_region_boxes[0].set_value("Nahost & Persischer Golf").run()
+            self.assertFalse(at.exception, f"2D region preset switch failed: {at.exception}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
