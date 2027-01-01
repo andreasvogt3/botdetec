@@ -432,6 +432,113 @@ class TestGlobeAndConstellationStages(unittest.TestCase):
         self.assertIn("stepPhysics", html_out)
         self.assertIn("Test Konstellation", html_out)
 
+    def test_offline_vector_coastlines_and_region_resolvers(self) -> None:
+        import base64
+
+        from ui.globe_data import (
+            COASTLINE_PATHS_B64,
+            COASTLINE_VERTEX_COUNT,
+            COUNTRY_BORDER_VERTEX_COUNT,
+            COUNTRY_BORDERS_B64,
+            GLOBE_REGIONS,
+            get_country_centroid,
+            resolve_region_for_coords,
+            resolve_region_for_iso2,
+        )
+
+        raw_coasts = base64.b64decode(COASTLINE_PATHS_B64)
+        raw_borders = base64.b64decode(COUNTRY_BORDERS_B64)
+        self.assertEqual(len(raw_coasts), COASTLINE_VERTEX_COUNT * 3)
+        self.assertEqual(len(raw_borders), COUNTRY_BORDER_VERTEX_COUNT * 3)
+        self.assertGreater(COASTLINE_VERTEX_COUNT, 1500)
+        self.assertGreater(COUNTRY_BORDER_VERTEX_COUNT, 800)
+
+        # Decode sample vertices and verify lat/lon stay within valid geographic bounds
+        for blob in (raw_coasts[:300], raw_borders[:300]):
+            for i in range(0, len(blob), 3):
+                v = (blob[i] << 16) | (blob[i + 1] << 8) | blob[i + 2]
+                lat = ((v >> 12) & 0x7FF) * (180.0 / 2047.0) - 90.0
+                lon = (v & 0xFFF) * (360.0 / 4095.0) - 180.0
+                self.assertGreaterEqual(lat, -90.1)
+                self.assertLessEqual(lat, 90.1)
+                self.assertGreaterEqual(lon, -180.1)
+                self.assertLessEqual(lon, 180.1)
+
+        self.assertEqual(len(GLOBE_REGIONS), 5)
+        self.assertEqual(resolve_region_for_coords(49.4, 31.4), "europe")
+        self.assertEqual(resolve_region_for_coords(31.5, 34.8), "mena")
+        self.assertEqual(resolve_region_for_coords(32.4, 53.6), "mena")
+        self.assertEqual(resolve_region_for_coords(23.1, -82.4), "americas")
+        self.assertEqual(resolve_region_for_coords(23.7, 121.0), "indopacific")
+        self.assertEqual(resolve_region_for_iso2("DE"), "europe")
+        self.assertEqual(resolve_region_for_iso2("IR"), "mena")
+        self.assertIsNotNone(get_country_centroid("UA"))
+
+    def test_globe_payload_includes_regions_country_nodes_and_zoom_controls(self) -> None:
+        from ui.globe_stage import build_globe_command_stage_html, build_globe_stage_payload
+
+        accounts, posts, campaigns = _sample_conflict_dataset()
+        briefing = build_dataset_intelligence(accounts, posts, campaigns)
+        payload = build_globe_stage_payload(
+            briefing=briefing,
+            total_accounts_all=len(accounts),
+            total_posts_all=len(posts),
+            available_topics=["Ukraine / Russland", "Nahost / Israel-Gaza"],
+        )
+        self.assertEqual(len(payload["regions"]), 5)
+        region_by_id = {r["id"]: r for r in payload["regions"]}
+        self.assertTrue(region_by_id["europe"]["hasActivity"])
+        self.assertGreaterEqual(region_by_id["europe"]["conflictCount"], 1)
+        self.assertGreaterEqual(len(payload["countryNodes"]), 2)
+        isos = {cn["iso2"] for cn in payload["countryNodes"]}
+        self.assertIn("RU", isos)
+        self.assertIn("DE", isos)
+        self.assertEqual(payload["conflicts"][0]["regionId"], "europe")
+        self.assertIn("fromRegion", payload["arcs"][0])
+        self.assertIn("toRegion", payload["arcs"][0])
+
+        html_out = build_globe_command_stage_html(payload)
+        self.assertIn("coastlinePathsB64", html_out)
+        self.assertIn("countryBordersB64", html_out)
+        self.assertIn("sectorBar", html_out)
+        self.assertIn("zoomReadout", html_out)
+        self.assertIn("screenToLatLon", html_out)
+
+    def test_world_map_regional_presets_and_country_click_zoom(self) -> None:
+        from ui.geo import (
+            WORLD_MAP_REGION_PRESETS,
+            build_country_stats_dataframe,
+            build_world_map_figure,
+            extract_selected_country_iso2,
+        )
+
+        accounts, _, _ = _sample_conflict_dataset()
+        country_df, _ = build_country_stats_dataframe(accounts)
+
+        self.assertIn("Nahost & Persischer Golf", WORLD_MAP_REGION_PRESETS)
+        self.assertIn("Osteuropa & Ukraine", WORLD_MAP_REGION_PRESETS)
+
+        fig_mena = build_world_map_figure(country_df, region_preset="Nahost & Persischer Golf")
+        self.assertEqual(list(fig_mena.layout.geo.lataxis.range), [12.0, 43.0])
+        self.assertEqual(list(fig_mena.layout.geo.lonaxis.range), [25.0, 65.0])
+
+        fig_zoom = build_world_map_figure(country_df, focus_iso2="DE")
+        self.assertEqual(fig_zoom.layout.geo.projection.type, "mercator")
+        self.assertAlmostEqual(fig_zoom.layout.geo.center.lat, 51.2, places=1)
+        # Choropleth + cyan focus marker trace
+        self.assertEqual(len(fig_zoom.data), 2)
+
+        # Selection parsing works from both customdata and ISO-3 location fallback
+        self.assertEqual(
+            extract_selected_country_iso2({"selection": {"points": [{"customdata": ["DE", "Deutschland"]}]}}),
+            "DE",
+        )
+        self.assertEqual(
+            extract_selected_country_iso2({"selection": {"points": [{"location": "RUS"}]}}),
+            "RU",
+        )
+        self.assertIsNone(extract_selected_country_iso2({"selection": {"points": []}}))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

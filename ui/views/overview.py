@@ -39,6 +39,7 @@ from ui.dashboard_data import (
     format_campaign_label,
     sort_accounts_dataframe,
 )
+from ui.geo import WORLD_MAP_REGION_PRESETS, extract_selected_country_iso2
 from ui.globe_stage import build_globe_stage_payload, render_globe_command_component
 from ui.sidebar import (
     DashboardData,
@@ -85,10 +86,8 @@ from ui.visuals import (
 )
 
 _GEO_SCOPE_MAP: dict[str, str] = {
-    "Weltweit": "world",
-    "Europa": "europe",
-    "Nordamerika": "north america",
-    "Asien": "asia",
+    preset_name: str(cfg.get("scope") or "world")
+    for preset_name, cfg in WORLD_MAP_REGION_PRESETS.items()
 }
 
 _GEO_FOCUS_OPTIONS: list[str] = [
@@ -547,9 +546,83 @@ def _render_conflict_theater_dossier(
     )
 
 
+def _render_focused_country_banner(
+    focus_iso2: str,
+    country_df: pd.DataFrame,
+    origin_hotspots: Sequence[Mapping[str, Any]],
+) -> None:
+    """Render an obsidian-glass OSINT inspection card for a country clicked on the 2D world map."""
+    matched_rows = country_df[country_df["ISO2"] == focus_iso2] if not country_df.empty else pd.DataFrame()
+    hotspot_match = next(
+        (h for h in origin_hotspots if str(h.get("iso2") or "").upper() == focus_iso2),
+        None,
+    )
+    if matched_rows.empty and hotspot_match is None:
+        return
+
+    if not matched_rows.empty:
+        row = matched_rows.iloc[0]
+        land = str(row["Land"])
+        accounts = int(row["Accounts"])
+        suspicious = int(row["Verdächtig (>= 40)"])
+        high_risk = int(row["Hochverdächtig (>= 70)"])
+        bot_rate = float(row["Bot-Anteil (%)"])
+        avg_score = float(row["Ø Bot-Score"])
+        top_type = str(row["Top Bot-Typ"])
+    elif hotspot_match is not None:
+        land = str(hotspot_match.get("country") or focus_iso2)
+        accounts = int(hotspot_match.get("accounts") or 0)
+        suspicious = int(hotspot_match.get("suspicious") or 0)
+        high_risk = int(hotspot_match.get("high_risk") or 0)
+        bot_rate = float(hotspot_match.get("bot_rate_pct") or 0.0)
+        avg_score = float(hotspot_match.get("avg_score") or 0.0)
+        top_type = "-"
+    else:
+        return
+
+    lift = float(hotspot_match.get("lift") or 0.0) if hotspot_match else 0.0
+    is_over = bool(hotspot_match.get("is_overrepresented")) if hotspot_match else False
+    accent = risk_color(bot_rate)
+    lift_pill = (
+        f'<span class="bd-context-pill" style="border-color:rgba(245,158,11,0.5); color:#FBBF24;">⚠ Lift {lift:.2f}×</span>'
+        if is_over
+        else (f'<span class="bd-context-pill">Lift {lift:.2f}×</span>' if lift > 0 else "")
+    )
+
+    info_col, reset_col = st.columns([4.8, 1.2])
+    with info_col:
+        render_html(
+            f"""
+            <div class="bd-panel" style="padding:0.7rem 1rem; margin:0.25rem 0 0.75rem 0; border-left:3px solid {accent};">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                    <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                        <span class="mono" style="font-size:0.74rem; color:#7DD3FC; font-weight:700;">⌖ LÄNDER-ZOOM</span>
+                        <span style="font-size:0.98rem; font-weight:800; color:#F8FAFC;">{html.escape(land)} ({html.escape(focus_iso2)})</span>
+                        {lift_pill}
+                    </div>
+                    <div class="mono" style="font-size:0.78rem; color:#CBD5E1;">
+                        Accounts: <b>{accounts}</b> · Verdächtig: <b style="color:{accent};">{suspicious}</b> ({bot_rate:.1f}%) ·
+                        Hochverd.: <b>{high_risk}</b> · Ø Score: <b>{avg_score:.1f}</b>
+                    </div>
+                </div>
+                <div style="font-size:0.76rem; color:#94A3B8; margin-top:0.25rem;">
+                    Dominanter Bot-Typ: <span style="color:#E2E8F0;">{html.escape(top_type)}</span>
+                </div>
+            </div>
+            """
+        )
+    with reset_col:
+        st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+        if st.button("× Zoom zurück", key="ov_geo_reset_country_zoom", width="stretch"):
+            st.session_state["geo_map_focus_iso2"] = None
+            st.session_state["_geo_map_last_click_iso2"] = None
+            st.session_state["geo_map_chart_nonce"] = int(st.session_state.get("geo_map_chart_nonce") or 0) + 1
+            st.rerun()
+
+
 def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
-    """Render Tab 2: Interactive choropleth world map + lift + 24h UTC polar radar."""
-    c1, c2, c3, c4 = st.columns([1.9, 1.8, 1.3, 1.2])
+    """Render Tab 2: Interactive choropleth world map with click-zoom, regional presets, lift & 24h UTC radar."""
+    c1, c2, c3, c4 = st.columns([1.75, 1.65, 1.55, 1.05])
     with c1:
         geo_focus = st.selectbox("Fokus", options=_GEO_FOCUS_OPTIONS, index=0, key="geo_map_focus")
     with c2:
@@ -558,6 +631,12 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
         )
     with c3:
         geo_region = st.selectbox("Region", options=list(_GEO_SCOPE_MAP.keys()), index=0, key="geo_map_scope")
+
+    if st.session_state.get("_geo_map_last_region") != geo_region:
+        st.session_state["_geo_map_last_region"] = geo_region
+        st.session_state["geo_map_focus_iso2"] = None
+        st.session_state["_geo_map_last_click_iso2"] = None
+        st.session_state["geo_map_chart_nonce"] = int(st.session_state.get("geo_map_chart_nonce") or 0) + 1
 
     min_s = (
         RISK_CRITICAL_THRESHOLD
@@ -578,13 +657,52 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
             disabled=country_df.empty,
         )
 
+    opt_left, opt_right = st.columns([2.2, 3.8])
+    with opt_left:
+        show_conflicts = st.toggle("Konflikt-Hotspots anzeigen", value=True, key="geo_map_show_conflicts")
+    with opt_right:
+        st.caption("Tipp: Klicke direkt auf ein Land in der Karte, um in diese Region hineinzuzoomen.")
+
+    focus_iso2 = st.session_state.get("geo_map_focus_iso2")
+    origin_hotspots = (briefing.get("origin") or {}).get("country_hotspots") or []
+    conflict_hotspots = (briefing.get("narratives") or {}).get("conflict_breakdown") or []
+    chart_nonce = int(st.session_state.get("geo_map_chart_nonce") or 0)
+
     if country_df.empty and filters.platform_choice == "reddit":
         st.caption(f"Reddit stellt kein öffentliches Länderfeld bereit ({active_cov['without_country']} Accounts).")
     else:
         fig_map = get_world_map_figure_cached(
-            data.snapshot_version, scoped.scope_key, min_s, geo_metric, _GEO_SCOPE_MAP[geo_region], 360, country_df
+            data.snapshot_version,
+            scoped.scope_key,
+            min_s,
+            geo_metric,
+            _GEO_SCOPE_MAP[geo_region],
+            380,
+            country_df,
+            region_preset=geo_region,
+            focus_iso2=focus_iso2,
+            show_conflicts=show_conflicts,
+            _conflict_hotspots=conflict_hotspots,
+            _origin_hotspots=origin_hotspots,
         )
-        st.plotly_chart(fig_map, width="stretch", config=PLOTLY_CONFIG)
+        chart_event = st.plotly_chart(
+            fig_map,
+            width="stretch",
+            config=PLOTLY_CONFIG,
+            on_select="rerun",
+            selection_mode="points",
+            key=f"ov_world_map_chart_{chart_nonce}",
+        )
+        clicked_iso2 = extract_selected_country_iso2(chart_event)
+        if clicked_iso2 and clicked_iso2 != st.session_state.get("_geo_map_last_click_iso2"):
+            st.session_state["_geo_map_last_click_iso2"] = clicked_iso2
+            st.session_state["geo_map_focus_iso2"] = clicked_iso2
+            st.rerun()
+        elif not clicked_iso2:
+            st.session_state["_geo_map_last_click_iso2"] = None
+
+        if focus_iso2:
+            _render_focused_country_banner(str(focus_iso2), country_df, origin_hotspots)
 
     render_origin_detail_panel(data.snapshot_version, scoped.scope_key, briefing)
 

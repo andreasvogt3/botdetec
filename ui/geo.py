@@ -22,15 +22,18 @@ from core.geo_codes import (
 )
 from core.text_signals import CONFLICT_GEO_ANCHORS, normalize_conflict_topic
 
+from .globe_data import COUNTRY_CENTROIDS, get_country_centroid
 from .visuals import topic_rate_accent
 
 __all__ = [
     "ISO2_TO_COUNTRY",
     "ISO3_TO_ISO2",
     "LOCATION_KEYWORD_TO_ISO2",
+    "WORLD_MAP_REGION_PRESETS",
     "build_country_stats_dataframe",
     "build_world_map_figure",
     "extract_account_country",
+    "extract_selected_country_iso2",
     "normalize_country_code",
 ]
 
@@ -195,27 +198,58 @@ WORLD_MAP_METRIC_CONFIG: dict[str, tuple[str, list[list[Any]], float | None, flo
 _CONFLICT_GEO_ANCHORS: dict[str, tuple[float, float]] = CONFLICT_GEO_ANCHORS
 
 _ORIGIN_CENTROIDS: dict[str, tuple[float, float]] = {
-    "DE": (51.2, 10.4),
-    "US": (39.5, -98.4),
-    "RU": (56.5, 42.0),
-    "GB": (54.0, -2.5),
-    "FR": (46.6, 2.2),
-    "UA": (49.0, 31.2),
-    "IL": (31.5, 34.8),
-    "IR": (32.8, 53.5),
-    "CN": (35.0, 104.0),
-    "CU": (23.1, -82.4),
-    "VE": (10.5, -66.9),
-    "TR": (39.0, 35.2),
-    "PL": (52.1, 19.1),
-    "NL": (52.2, 5.3),
-    "CA": (56.1, -106.3),
-    "BR": (-14.2, -51.9),
-    "IN": (21.1, 78.9),
-    "AU": (-25.3, 133.8),
-    "AT": (47.6, 14.5),
-    "CH": (46.8, 8.2),
+    iso2: (lat, lon) for iso2, (lat, lon, _) in COUNTRY_CENTROIDS.items()
 }
+
+# Rich OSINT region presets for the interactive 2D Plotly Choropleth map
+WORLD_MAP_REGION_PRESETS: dict[str, dict[str, Any]] = {
+    "Weltweit": {"scope": "world", "projection": "natural earth"},
+    "Europa": {"scope": "europe", "lat_range": [34.5, 71.5], "lon_range": [-12.0, 46.0]},
+    "Osteuropa & Ukraine": {"scope": "world", "lat_range": [41.5, 64.5], "lon_range": [14.0, 54.0]},
+    "Nahost & Persischer Golf": {"scope": "world", "lat_range": [12.0, 43.0], "lon_range": [25.0, 65.0]},
+    "Nordamerika": {"scope": "north america"},
+    "Lateinamerika & Karibik": {"scope": "world", "lat_range": [-56.0, 33.0], "lon_range": [-120.0, -32.0]},
+    "Indopazifik & Asien": {"scope": "world", "lat_range": [-12.0, 55.0], "lon_range": [64.0, 152.0]},
+    "Afrika": {"scope": "africa"},
+}
+
+# Country-specific zoom half-spans (lat_span, lon_span) for very large countries
+_LARGE_COUNTRY_SPANS: dict[str, tuple[float, float]] = {
+    "RU": (20.0, 46.0),
+    "US": (16.0, 32.0),
+    "CA": (18.0, 36.0),
+    "CN": (18.0, 28.0),
+    "BR": (20.0, 24.0),
+    "AU": (18.0, 26.0),
+    "IN": (16.0, 20.0),
+    "AR": (18.0, 18.0),
+}
+
+
+def extract_selected_country_iso2(selection_event: Any) -> str | None:
+    """Extract normalized ISO-2 code from a Streamlit Plotly ``on_select`` event."""
+    if not selection_event:
+        return None
+    sel = selection_event.get("selection") if isinstance(selection_event, Mapping) else getattr(selection_event, "selection", None)
+    if not sel:
+        return None
+    points = sel.get("points") if isinstance(sel, Mapping) else getattr(sel, "points", None)
+    if not points:
+        return None
+    pt = points[0]
+    if not isinstance(pt, Mapping):
+        return None
+    custom = pt.get("customdata")
+    if isinstance(custom, (list, tuple)) and custom:
+        cand = str(custom[0]).strip().upper()
+        if cand in ISO2_TO_COUNTRY:
+            return cand
+    loc = str(pt.get("location") or "").strip().upper()
+    if loc in ISO3_TO_ISO2:
+        return ISO3_TO_ISO2[loc]
+    if loc in ISO2_TO_COUNTRY:
+        return loc
+    return None
 
 
 def _build_origin_telemetry_arc_trace(
@@ -328,6 +362,30 @@ def _build_conflict_radar_traces(
     return traces
 
 
+def _build_focus_country_marker_trace(iso2: str) -> go.Scattergeo | None:
+    """Build a luminous cyan target-ring marker highlighting a clicked country on the 2D map."""
+    pos = get_country_centroid(iso2)
+    if not pos:
+        return None
+    lat, lon = pos
+    label = ISO2_TO_COUNTRY[iso2][1] if iso2 in ISO2_TO_COUNTRY else iso2
+    return go.Scattergeo(
+        lat=[lat],
+        lon=[lon],
+        mode="markers+text",
+        text=[f"⌖ {label} ({iso2})"],
+        textposition="top center",
+        textfont={"size": 11.5, "color": "#7DD3FC", "family": "JetBrains Mono, monospace"},
+        marker={
+            "size": 18,
+            "color": "rgba(56, 189, 248, 0.24)",
+            "line": {"width": 2.2, "color": "#38BDF8"},
+        },
+        hoverinfo="skip",
+        showlegend=False,
+    )
+
+
 def build_world_map_figure(
     country_df: pd.DataFrame,
     *,
@@ -336,8 +394,10 @@ def build_world_map_figure(
     height: int = 440,
     conflict_hotspots: Sequence[Mapping[str, Any]] | None = None,
     origin_hotspots: Sequence[Mapping[str, Any]] | None = None,
+    region_preset: str | None = None,
+    focus_iso2: str | None = None,
 ) -> go.Figure:
-    """Build an obsidian Threat-Intelligence world map with optional pulsing conflict hotspots."""
+    """Build an obsidian Threat-Intelligence world map with regional zoom and click-focus."""
     bar_title, colorscale, zmin, zmax, is_int_metric = WORLD_MAP_METRIC_CONFIG.get(
         metric, WORLD_MAP_METRIC_CONFIG["Accounts"]
     )
@@ -363,7 +423,8 @@ def build_world_map_figure(
                 f"Hochverdächtig (>= 70): <b>{int(row['Hochverdächtig (>= 70)'])}</b><br>"
                 f"Bot-Anteil: <b>{float(row['Bot-Anteil (%)']):.1f}%</b> · "
                 f"Ø Bot-Score: <b>{float(row['Ø Bot-Score']):.1f}</b><br>"
-                f"Dominanter Typ: {row['Top Bot-Typ']}"
+                f"Dominanter Typ: {row['Top Bot-Typ']}<br>"
+                f"<span style='color:#7DD3FC'>Klicken zum Reinzoomen</span>"
             )
             for _, row in country_df.iterrows()
         ]
@@ -393,6 +454,7 @@ def build_world_map_figure(
             "locations": country_df["ISO3"].tolist(),
             "z": z_values,
             "locationmode": "ISO-3",
+            "customdata": country_df[["ISO2", "Land"]].values.tolist(),
             "text": hover_texts,
             "hoverinfo": "text",
             "colorscale": colorscale,
@@ -411,13 +473,22 @@ def build_world_map_figure(
         for trace in _build_conflict_radar_traces(conflict_hotspots, origin_hotspots):
             fig.add_trace(trace)
 
+    norm_focus = str(focus_iso2).strip().upper() if focus_iso2 else None
+    if norm_focus and norm_focus in ISO2_TO_COUNTRY:
+        focus_trace = _build_focus_country_marker_trace(norm_focus)
+        if focus_trace is not None:
+            fig.add_trace(focus_trace)
+
+    preset_cfg = WORLD_MAP_REGION_PRESETS.get(region_preset or "", {})
+    effective_scope = str(preset_cfg.get("scope") or scope)
+
     geo_cfg: dict[str, Any] = {
-        "scope": scope,
+        "scope": effective_scope,
         "showframe": False,
         "showcoastlines": True,
         "coastlinecolor": "#283A56",
         "showcountries": True,
-        "countrycolor": "#19263D",
+        "countrycolor": "#1E304B",
         "showland": True,
         "landcolor": "#101B2E",
         "showocean": True,
@@ -428,11 +499,27 @@ def build_world_map_figure(
         "lonaxis": {"showgrid": True, "gridcolor": "rgba(56, 189, 248, 0.05)", "gridwidth": 0.6},
         "lataxis": {"showgrid": True, "gridcolor": "rgba(56, 189, 248, 0.05)", "gridwidth": 0.6},
     }
-    if scope == "world":
-        geo_cfg["projection_type"] = "natural earth"
+
+    # Priority 1: Clicked country zoom -> snug centered bounding box
+    focus_pos = get_country_centroid(norm_focus) if norm_focus else None
+    if focus_pos is not None and norm_focus is not None:
+        clat, clon = focus_pos
+        dlat, dlon = _LARGE_COUNTRY_SPANS.get(norm_focus, (11.5, 16.5))
+        geo_cfg["scope"] = "world"
+        geo_cfg["projection_type"] = "mercator"
+        geo_cfg["center"] = {"lat": clat, "lon": clon}
+        geo_cfg["lataxis"]["range"] = [max(-62.0, clat - dlat), min(78.0, clat + dlat)]
+        geo_cfg["lonaxis"]["range"] = [max(-180.0, clon - dlon), min(180.0, clon + dlon)]
+    elif "lat_range" in preset_cfg and "lon_range" in preset_cfg:
+        geo_cfg["projection_type"] = "mercator"
+        geo_cfg["lataxis"]["range"] = list(preset_cfg["lat_range"])
+        geo_cfg["lonaxis"]["range"] = list(preset_cfg["lon_range"])
+    elif effective_scope == "world":
+        geo_cfg["projection_type"] = str(preset_cfg.get("projection") or "natural earth")
 
     fig.update_layout(
         geo=geo_cfg,
+        clickmode="event+select",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font={"family": "Inter, sans-serif", "color": "#CBD5E1", "size": 12},
