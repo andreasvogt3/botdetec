@@ -316,10 +316,33 @@ def _handle_globe_component_event(
 def _render_3d_globe_command_hero(
     data: DashboardData,
     filters: FilterState,
+    scoped: ScopedData,
     briefing: Mapping[str, Any],
-) -> None:
-    """Render the slim 1-row orientation strip and unobstructed 60fps 3D Globe command stage."""
-    render_html(build_orientation_strip_html())
+) -> str:
+    """Render the orientation strip, 3D/2D view switcher, and active hero map stage."""
+    strip_col, mode_col = st.columns([3.8, 1.4])
+    with strip_col:
+        render_html(build_orientation_strip_html())
+    with mode_col:
+        hero_mode = segmented_selector(
+            "Kartenansicht",
+            options=["3D-Globus", "2D-Weltkarte"],
+            default="3D-Globus",
+            key="ov_hero_map_mode",
+        )
+
+    if hero_mode == "2D-Weltkarte":
+        _render_world_map_tab(
+            data,
+            filters,
+            scoped,
+            briefing,
+            key_prefix="hero_",
+            map_height=460,
+            include_origin_details=False,
+        )
+        return hero_mode
+
     payload = build_globe_stage_payload(
         briefing=briefing,
         total_accounts_all=len(data.accounts),
@@ -331,6 +354,7 @@ def _render_3d_globe_command_hero(
     )
     globe_event = render_globe_command_component(payload, height=580, key="ov_globe_command")
     _handle_globe_component_event(globe_event, data.available_conflict_topics)
+    return hero_mode
 
 
 def _render_executive_kpis(scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
@@ -550,6 +574,9 @@ def _render_focused_country_banner(
     focus_iso2: str,
     country_df: pd.DataFrame,
     origin_hotspots: Sequence[Mapping[str, Any]],
+    *,
+    key_prefix: str = "",
+    in_expander: bool = False,
 ) -> None:
     """Render an obsidian-glass OSINT inspection card for a country clicked on the 2D world map."""
     matched_rows = country_df[country_df["ISO2"] == focus_iso2] if not country_df.empty else pd.DataFrame()
@@ -589,6 +616,10 @@ def _render_focused_country_banner(
         else (f'<span class="bd-context-pill">Lift {lift:.2f}×</span>' if lift > 0 else "")
     )
 
+    focus_key = f"{key_prefix}geo_map_focus_iso2"
+    last_click_key = f"_{key_prefix}geo_map_last_click_iso2"
+    nonce_key = f"{key_prefix}geo_map_chart_nonce"
+
     info_col, reset_col = st.columns([4.8, 1.2])
     with info_col:
         render_html(
@@ -613,30 +644,55 @@ def _render_focused_country_banner(
         )
     with reset_col:
         st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-        if st.button("× Zoom zurück", key="ov_geo_reset_country_zoom", width="stretch"):
-            st.session_state["geo_map_focus_iso2"] = None
-            st.session_state["_geo_map_last_click_iso2"] = None
-            st.session_state["geo_map_chart_nonce"] = int(st.session_state.get("geo_map_chart_nonce") or 0) + 1
+        if st.button("× Zoom zurück", key=f"ov_{key_prefix}geo_reset_country_zoom", width="stretch"):
+            st.session_state[focus_key] = None
+            st.session_state[last_click_key] = None
+            st.session_state[nonce_key] = int(st.session_state.get(nonce_key) or 0) + 1
+            if in_expander:
+                st.session_state["ov_detail_expander_open"] = True
             st.rerun()
 
 
-def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
-    """Render Tab 2: Interactive choropleth world map with click-zoom, regional presets, lift & 24h UTC radar."""
+def _render_world_map_tab(
+    data: DashboardData,
+    filters: FilterState,
+    scoped: ScopedData,
+    briefing: Mapping[str, Any],
+    *,
+    key_prefix: str = "",
+    map_height: int = 380,
+    include_origin_details: bool = True,
+    in_expander: bool = False,
+) -> None:
+    """Render interactive choropleth world map with click-zoom, regional presets, lift & 24h UTC radar."""
     c1, c2, c3, c4 = st.columns([1.75, 1.65, 1.55, 1.05])
     with c1:
-        geo_focus = st.selectbox("Fokus", options=_GEO_FOCUS_OPTIONS, index=0, key="geo_map_focus")
+        geo_focus = st.selectbox("Fokus", options=_GEO_FOCUS_OPTIONS, index=0, key=f"{key_prefix}geo_map_focus")
     with c2:
         geo_metric = st.selectbox(
-            "Metrik", options=["Verdächtig (>= 40)", "Accounts", "Ø Bot-Score", "Bot-Anteil (%)"], index=0, key="geo_map_metric"
+            "Metrik",
+            options=["Verdächtig (>= 40)", "Accounts", "Ø Bot-Score", "Bot-Anteil (%)"],
+            index=0,
+            key=f"{key_prefix}geo_map_metric",
         )
     with c3:
-        geo_region = st.selectbox("Region", options=list(_GEO_SCOPE_MAP.keys()), index=0, key="geo_map_scope")
+        geo_region = st.selectbox(
+            "Region",
+            options=list(_GEO_SCOPE_MAP.keys()),
+            index=0,
+            key=f"{key_prefix}geo_map_scope",
+        )
 
-    if st.session_state.get("_geo_map_last_region") != geo_region:
-        st.session_state["_geo_map_last_region"] = geo_region
-        st.session_state["geo_map_focus_iso2"] = None
-        st.session_state["_geo_map_last_click_iso2"] = None
-        st.session_state["geo_map_chart_nonce"] = int(st.session_state.get("geo_map_chart_nonce") or 0) + 1
+    last_region_key = f"_{key_prefix}geo_map_last_region"
+    focus_key = f"{key_prefix}geo_map_focus_iso2"
+    last_click_key = f"_{key_prefix}geo_map_last_click_iso2"
+    nonce_key = f"{key_prefix}geo_map_chart_nonce"
+
+    if st.session_state.get(last_region_key) != geo_region:
+        st.session_state[last_region_key] = geo_region
+        st.session_state[focus_key] = None
+        st.session_state[last_click_key] = None
+        st.session_state[nonce_key] = int(st.session_state.get(nonce_key) or 0) + 1
 
     min_s = (
         RISK_CRITICAL_THRESHOLD
@@ -655,18 +711,19 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
             mime="text/csv",
             width="stretch",
             disabled=country_df.empty,
+            key=f"{key_prefix}geo_map_csv_dl",
         )
 
     opt_left, opt_right = st.columns([2.2, 3.8])
     with opt_left:
-        show_conflicts = st.toggle("Konflikt-Hotspots anzeigen", value=True, key="geo_map_show_conflicts")
+        show_conflicts = st.toggle("Konflikt-Hotspots anzeigen", value=True, key=f"{key_prefix}geo_map_show_conflicts")
     with opt_right:
         st.caption("Tipp: Klicke direkt auf ein Land in der Karte, um in diese Region hineinzuzoomen.")
 
-    focus_iso2 = st.session_state.get("geo_map_focus_iso2")
+    focus_iso2 = st.session_state.get(focus_key)
     origin_hotspots = (briefing.get("origin") or {}).get("country_hotspots") or []
     conflict_hotspots = (briefing.get("narratives") or {}).get("conflict_breakdown") or []
-    chart_nonce = int(st.session_state.get("geo_map_chart_nonce") or 0)
+    chart_nonce = int(st.session_state.get(nonce_key) or 0)
 
     if country_df.empty and filters.platform_choice == "reddit":
         st.caption(f"Reddit stellt kein öffentliches Länderfeld bereit ({active_cov['without_country']} Accounts).")
@@ -677,7 +734,7 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
             min_s,
             geo_metric,
             _GEO_SCOPE_MAP[geo_region],
-            380,
+            map_height,
             country_df,
             region_preset=geo_region,
             focus_iso2=focus_iso2,
@@ -691,20 +748,29 @@ def _render_world_map_tab(data: DashboardData, filters: FilterState, scoped: Sco
             config=PLOTLY_CONFIG,
             on_select="rerun",
             selection_mode="points",
-            key=f"ov_world_map_chart_{chart_nonce}",
+            key=f"ov_{key_prefix}world_map_chart_{chart_nonce}",
         )
         clicked_iso2 = extract_selected_country_iso2(chart_event)
-        if clicked_iso2 and clicked_iso2 != st.session_state.get("_geo_map_last_click_iso2"):
-            st.session_state["_geo_map_last_click_iso2"] = clicked_iso2
-            st.session_state["geo_map_focus_iso2"] = clicked_iso2
+        if clicked_iso2 and clicked_iso2 != st.session_state.get(last_click_key):
+            st.session_state[last_click_key] = clicked_iso2
+            st.session_state[focus_key] = clicked_iso2
+            if in_expander:
+                st.session_state["ov_detail_expander_open"] = True
             st.rerun()
         elif not clicked_iso2:
-            st.session_state["_geo_map_last_click_iso2"] = None
+            st.session_state[last_click_key] = None
 
         if focus_iso2:
-            _render_focused_country_banner(str(focus_iso2), country_df, origin_hotspots)
+            _render_focused_country_banner(
+                str(focus_iso2),
+                country_df,
+                origin_hotspots,
+                key_prefix=key_prefix,
+                in_expander=in_expander,
+            )
 
-    render_origin_detail_panel(data.snapshot_version, scoped.scope_key, briefing)
+    if include_origin_details:
+        render_origin_detail_panel(data.snapshot_version, scoped.scope_key, briefing)
 
 
 def _render_risk_and_cohorts_tab(data: DashboardData, scoped: ScopedData, briefing: Mapping[str, Any]) -> None:
@@ -802,11 +868,12 @@ def _render_detail_analysis_expander(
     is_dossier_mode: bool,
     content_insight: Mapping[str, Any] | None,
     title_overrides: Mapping[str, str] | None,
+    hero_map_mode: str = "3D-Globus",
 ) -> None:
-    """Render the collapsed 5-tab deep-dive analysis and Markdown export section."""
+    """Render the 5-tab deep-dive analysis and Markdown export section."""
     with st.expander(
         "Detail-Analyse & Export öffnen (5 Tabs: Verlauf, Narrative, Herkunft, Motive, Accounts)",
-        expanded=False,
+        expanded=bool(st.session_state.get("ov_detail_expander_open", False)),
     ):
         if not is_dossier_mode:
             if content_insight:
@@ -846,7 +913,20 @@ def _render_detail_analysis_expander(
                 title_overrides=title_overrides,
             )
         with tab_origin:
-            _render_world_map_tab(data, filters, scoped, briefing)
+            if hero_map_mode == "2D-Weltkarte" and not is_dossier_mode:
+                st.caption("Die interaktive 2D-Weltkarte ist oben im Lagebild aktiv. Hier folgen Länder-Lift & 24h-UTC-Radar:")
+                render_origin_detail_panel(data.snapshot_version, scoped.scope_key, briefing)
+            else:
+                _render_world_map_tab(
+                    data,
+                    filters,
+                    scoped,
+                    briefing,
+                    key_prefix="tab_",
+                    map_height=380,
+                    include_origin_details=True,
+                    in_expander=True,
+                )
         with tab_goals:
             render_goals_detail_panel(data.snapshot_version, scoped.scope_key, briefing)
         with tab_risk:
@@ -856,7 +936,7 @@ def _render_detail_analysis_expander(
 
 
 def render_overview_workspace(data: DashboardData, filters: FilterState, scoped: ScopedData) -> None:
-    """Render Workspace 1: 3D Globe Command Center + integrated Konflikt-Dossier & Detail Tabs."""
+    """Render Workspace 1: 3D Globe / 2D World Map Command Center + integrated Konflikt-Dossier & Detail Tabs."""
     if not data.accounts:
         render_empty_state(
             title="Noch keine Analysedaten in Neon vorhanden",
@@ -899,12 +979,13 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
     raw_overrides = (content_insight or {}).get("narrative_titles") if isinstance(content_insight, Mapping) else None
     title_overrides = raw_overrides if isinstance(raw_overrides, Mapping) else None
 
+    hero_map_mode = "3D-Globus"
     if is_dossier_mode:
         _render_compact_top_bar(data, filters, scoped, briefing, content_insight=content_insight)
         _render_topic_command_strip(data, filters)
         _render_conflict_theater_dossier(data, filters, scoped, briefing, content_insight=content_insight)
     else:
-        _render_3d_globe_command_hero(data, filters, briefing)
+        hero_map_mode = _render_3d_globe_command_hero(data, filters, scoped, briefing)
         _render_executive_kpis(scoped, briefing)
 
     _render_detail_analysis_expander(
@@ -915,5 +996,6 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         is_dossier_mode=is_dossier_mode,
         content_insight=content_insight,
         title_overrides=title_overrides,
+        hero_map_mode=hero_map_mode,
     )
     render_footer_disclaimer(METHODOLOGY_DISCLAIMER)

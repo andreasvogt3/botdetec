@@ -565,6 +565,31 @@ def _compute_live_content_insight_cached(
     )
 
 
+@register_derived_cache
+@st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=16, show_spinner=False)
+def _enrich_stored_insight_cached(
+    snapshot_version: int,
+    scope_type: str,
+    scope_key: str,
+    scope_label: str,
+    stored_signature: str,
+    posts_count: int,
+    _stored: Mapping[str, Any],
+    _posts: Sequence[Mapping[str, Any]],
+    _accounts_by_id: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Cache live enrichment of stored DB content insights across Streamlit reruns."""
+    del snapshot_version, stored_signature, posts_count
+    return enrich_insight_with_live_context(
+        _stored,
+        scope_type=scope_type,
+        scope_key=scope_key,
+        scope_label=scope_label,
+        posts=_posts,
+        accounts_by_id=_accounts_by_id,
+    )
+
+
 def resolve_scoped_content_insight(
     *,
     stored_insights: Mapping[tuple[str, str], Mapping[str, Any]],
@@ -580,13 +605,17 @@ def resolve_scoped_content_insight(
     """Resolve stored hybrid DB insight (enriched with live context) or compute live Layer 1 insight."""
     stored = stored_insights.get((scope_type, scope_key))
     if stored and str(stored.get("summary") or "").strip():
-        return enrich_insight_with_live_context(
+        stored_sig = f"{stored.get('generated_at') or ''}|{len(str(stored.get('summary') or ''))}"
+        return _enrich_stored_insight_cached(
+            snapshot_version,
+            scope_type,
+            scope_key,
+            scope_label,
+            stored_sig,
+            len(posts),
             stored,
-            scope_type=scope_type,
-            scope_key=scope_key,
-            scope_label=scope_label,
-            posts=posts,
-            accounts_by_id=accounts_by_id,
+            posts,
+            accounts_by_id,
         )
     if not posts and scope_type != "topic":
         return None

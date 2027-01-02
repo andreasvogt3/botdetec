@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from core.constants import RISK_CRITICAL_THRESHOLD
@@ -34,6 +35,20 @@ _MOTIVE_SHORT: dict[str, tuple[str, str]] = {
 _MIDDLE_COLORS: tuple[str, ...] = ("#38BDF8", "#F59E0B", "#A78BFA", "#EF4444", "#14B8A6", "#F472B6")
 
 
+def _fast_day_key(raw_ts: Any) -> str:
+    """Extract YYYY-MM-DD quickly from datetime or ISO-8601 string without repeated strftime overhead."""
+    if raw_ts is None:
+        return ""
+    if isinstance(raw_ts, datetime):
+        return f"{raw_ts.year:04d}-{raw_ts.month:02d}-{raw_ts.day:02d}"
+    if isinstance(raw_ts, str):
+        s = raw_ts.strip()
+        if len(s) >= 10 and s[4] == "-" and s[7] == "-" and s[:4].isdigit() and s[5:7].isdigit() and s[8:10].isdigit():
+            return s[:10]
+    dt = parse_iso_datetime(raw_ts)
+    return f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}" if dt is not None else ""
+
+
 def compute_daily_trends(
     posts: Sequence[Mapping[str, Any]],
     accounts_by_id: Mapping[str, Mapping[str, Any]],
@@ -45,10 +60,9 @@ def compute_daily_trends(
     )
 
     for post in posts:
-        dt = parse_iso_datetime(post.get("published_at"))
-        if dt is None:
+        day_key = _fast_day_key(post.get("published_at"))
+        if not day_key:
             continue
-        day_key = dt.strftime("%Y-%m-%d")
         aid = str(post.get("account_id") or "")
         score = float((accounts_by_id.get(aid) or {}).get("bot_score") or 0.0)
         bucket = by_day[day_key]
@@ -110,24 +124,45 @@ def _compute_trend_direction(rows: Sequence[Mapping[str, Any]]) -> tuple[str, fl
 def _infer_post_conflict_topic(
     post: Mapping[str, Any],
     context_labels: Mapping[str, str],
+    *,
+    ctx_cache: dict[tuple[str, str], str] | None = None,
 ) -> str:
-    nlp = post.get("nlp_metrics") or {}
-    if isinstance(nlp, Mapping) and nlp.get("conflict_topic"):
-        return normalize_conflict_topic(str(nlp["conflict_topic"]))
+    nlp = post.get("nlp_metrics")
+    if isinstance(nlp, Mapping):
+        stored_topic = nlp.get("conflict_topic")
+        if stored_topic:
+            return normalize_conflict_topic(str(stored_topic))
     ctx = str(post.get("target_context") or "")
-    raw_meta = post.get("raw_metadata") or {}
-    hints = [context_labels.get(ctx, ctx)]
-    if isinstance(raw_meta, Mapping):
-        hints.extend(
-            str(raw_meta[key])
-            for key in ("video_title", "post_title", "source_channel_title", "subreddit")
-            if raw_meta.get(key)
-        )
     text = str(post.get("text") or "")
+    hashtags = post.get("hashtags") or ()
+
+    raw_meta = post.get("raw_metadata")
+    if isinstance(raw_meta, Mapping):
+        meta_key = (
+            f"{raw_meta.get('video_title') or ''}|"
+            f"{raw_meta.get('post_title') or ''}|"
+            f"{raw_meta.get('source_channel_title') or ''}|"
+            f"{raw_meta.get('subreddit') or ''}"
+        )
+    else:
+        meta_key = ""
+
+    # Fast-path memoization when text and hashtags are empty (e.g. privacy mode / standard comments)
+    if ctx_cache is not None and not text and not hashtags:
+        cache_key = (ctx, meta_key)
+        cached = ctx_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        hints_str = f"{context_labels.get(ctx, ctx)} {meta_key.replace('|', ' ')}"
+        resolved = classify_conflict_topic(hints_str, (), ())
+        ctx_cache[cache_key] = resolved
+        return resolved
+
+    hints_str = f"{context_labels.get(ctx, ctx)} {meta_key.replace('|', ' ')}"
     return classify_conflict_topic(
-        " ".join(hints),
+        hints_str,
         [text] if text else (),
-        list(post.get("hashtags") or ()),
+        list(hashtags) if hashtags else (),
     )
 
 
@@ -334,13 +369,14 @@ def _accumulate_topic_post_metrics(
     observed_platforms: set[str] = set()
     all_days: set[str] = set()
     post_topics: dict[int, str] = {}
+    ctx_cache: dict[tuple[str, str], str] = {}
 
     for idx, post in enumerate(posts):
         aid = str(post.get("account_id") or "")
         acc = accounts_by_id.get(aid)
         if not acc:
             continue
-        topic = _infer_post_conflict_topic(post, context_labels)
+        topic = _infer_post_conflict_topic(post, context_labels, ctx_cache=ctx_cache)
         post_topics[idx] = topic
         plat = str(post.get("platform") or acc.get("platform") or "").lower()
         score = float(acc.get("bot_score") or 0.0)
@@ -351,8 +387,7 @@ def _accumulate_topic_post_metrics(
             observed_platforms.add(plat)
             topic_plat_accounts[topic][plat].add(aid)
 
-        dt = parse_iso_datetime(post.get("published_at"))
-        day_key = dt.strftime("%Y-%m-%d") if dt is not None else ""
+        day_key = _fast_day_key(post.get("published_at"))
         if day_key:
             all_days.add(day_key)
 
