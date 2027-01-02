@@ -300,13 +300,48 @@ LOCATION_KEYWORD_TO_ISO2: dict[str, str] = {
     "los angeles": "US",
     "california": "US",
     "texas": "US",
-    "miami": "US",
+    "atlanta": "US",
+    "austin": "US",
+    "baltimore": "US",
+    "boston": "US",
+    "brooklyn": "US",
+    "charlotte": "US",
     "chicago": "US",
+    "cincinnati": "US",
+    "cleveland": "US",
+    "dallas": "US",
+    "denver": "US",
+    "detroit": "US",
+    "houston": "US",
+    "indianapolis": "US",
+    "kansas city": "US",
+    "las vegas": "US",
+    "manhattan": "US",
+    "miami": "US",
+    "minneapolis": "US",
+    "nashville": "US",
+    "new orleans": "US",
+    "orlando": "US",
+    "philadelphia": "US",
+    "phoenix": "US",
+    "pittsburgh": "US",
+    "portland": "US",
+    "raleigh": "US",
+    "sacramento": "US",
+    "salt lake city": "US",
+    "san diego": "US",
+    "san jose": "US",
+    "seattle": "US",
+    "tampa": "US",
     "washington": "US",
+    "wilmington": "US",
     "canada": "CA",
     "kanada": "CA",
     "toronto": "CA",
     "vancouver": "CA",
+    "ottawa": "CA",
+    "montreal": "CA",
+    "calgary": "CA",
     "mexico": "MX",
     "mexiko": "MX",
     "brazil": "BR",
@@ -318,8 +353,21 @@ LOCATION_KEYWORD_TO_ISO2: dict[str, str] = {
     "argentina": "AR",
     "buenos aires": "AR",
     "colombia": "CO",
+    "bogota": "CO",
+    "bogotá": "CO",
+    "medellin": "CO",
     "venezuela": "VE",
     "paraguay": "PY",
+    # Extra DACH / Israel cities
+    "bremen": "DE",
+    "hannover": "DE",
+    "nürnberg": "DE",
+    "dresden": "DE",
+    "bonn": "DE",
+    "essen": "DE",
+    "dortmund": "DE",
+    "jerusalem": "IL",
+    "haifa": "IL",
     # Asia / Africa / Oceania
     "india": "IN",
     "indien": "IN",
@@ -382,7 +430,17 @@ LOCATION_KEYWORD_TO_ISO2: dict[str, str] = {
 for _iso2, (_, _de_name) in ISO2_TO_COUNTRY.items():
     LOCATION_KEYWORD_TO_ISO2.setdefault(_de_name.lower(), _iso2)
 
-_LOCATION_SPLIT_RE = re.compile(r"[,/|·\-]+")
+# Comma-delimited 2-letter US state suffixes that otherwise collide with ISO-2 country codes
+# (e.g. "Denver, CO" -> US, not Colombia; "Atlanta, GA" -> US, not Gabon).
+_US_DOMINANT_STATE_CODES: frozenset[str] = frozenset(
+    {
+        "TX", "NY", "FL", "OH", "MI", "NJ", "WA", "OR", "NV", "UT", "CO", "GA",
+        "MD", "AZ", "LA", "PA", "VA", "MA", "NC", "SC", "TN", "MN", "WI", "MO",
+        "AL", "KY", "OK", "IA", "KS", "AR", "MS", "NE", "NM", "WV", "HI", "NH",
+        "ME", "RI", "MT", "SD", "ND", "AK", "VT", "WY", "DC", "CT", "ID",
+    }
+)
+
 _SORTED_LOCATION_KEYWORDS: list[str] = sorted(
     (kw for kw in LOCATION_KEYWORD_TO_ISO2 if len(kw) >= 4),
     key=len,
@@ -393,8 +451,8 @@ _LOCATION_KEYWORD_RE = re.compile(
 )
 
 
-def _lookup_country_token(token: str) -> str | None:
-    """Resolve an exact ISO-2, ISO-3, UK alias, or location keyword token to ISO-2."""
+def _lookup_structured_country(token: str) -> str | None:
+    """Resolve an exact structured ISO-2, ISO-3, UK alias, or keyword token to ISO-2."""
     upper = token.upper()
     if upper == "UK":
         return "GB"
@@ -405,29 +463,55 @@ def _lookup_country_token(token: str) -> str | None:
     return LOCATION_KEYWORD_TO_ISO2.get(token.lower())
 
 
+def _lookup_location_place(token: str) -> str | None:
+    """Resolve full place/country names or ISO-3 codes without colliding on 2-letter tags."""
+    upper = token.upper()
+    if upper == "UK":
+        return "GB"
+    if upper in ISO3_TO_ISO2:
+        return ISO3_TO_ISO2[upper]
+    return LOCATION_KEYWORD_TO_ISO2.get(token.lower())
+
+
+def _parse_free_text_location(location: str) -> str | None:
+    """Parse free-text profile location while preventing US state and slash-tag false positives."""
+    direct = _lookup_structured_country(location)
+    if direct:
+        return direct
+
+    comma_parts = [p.strip() for p in location.split(",") if p.strip()]
+    for part in reversed(comma_parts):
+        matched = _lookup_location_place(part)
+        if matched:
+            return matched
+
+    if len(comma_parts) >= 2:
+        for part in reversed(comma_parts):
+            if len(part) != 2:
+                continue
+            upper = part.upper()
+            if upper in _US_DOMINANT_STATE_CODES:
+                return "US"
+            if upper == "UK":
+                return "GB"
+            if upper in ISO2_TO_COUNTRY:
+                return upper
+
+    match = _LOCATION_KEYWORD_RE.search(location.lower())
+    if match:
+        return LOCATION_KEYWORD_TO_ISO2.get(match.group(0))
+    return None
+
+
 @lru_cache(maxsize=4096)
 def _normalize_country_code_cached(raw_country: str, location: str) -> str | None:
     """Memoized ISO-2 country normalization for raw country codes and free-text locations."""
-    for cleaned in (raw_country, location):
-        if not cleaned:
-            continue
-
-        direct = _lookup_country_token(cleaned)
+    if raw_country:
+        direct = _lookup_structured_country(raw_country) or _parse_free_text_location(raw_country)
         if direct:
             return direct
-
-        # Split comma/slash/pipe separated location strings (e.g. "Lagos, Nigeria")
-        parts = [p.strip() for p in _LOCATION_SPLIT_RE.split(cleaned) if p.strip()]
-        for part in reversed(parts):
-            matched = _lookup_country_token(part)
-            if matched:
-                return matched
-
-        # Single-pass word-boundary scan for multi-word places (e.g. "Living in New York City")
-        match = _LOCATION_KEYWORD_RE.search(cleaned.lower())
-        if match:
-            return LOCATION_KEYWORD_TO_ISO2.get(match.group(0))
-
+    if location:
+        return _parse_free_text_location(location)
     return None
 
 

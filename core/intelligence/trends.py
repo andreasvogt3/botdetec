@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from core.constants import RISK_CRITICAL_THRESHOLD
@@ -18,6 +18,7 @@ from core.text_signals import (
 )
 
 from .goals import classify_account_motive
+from .origin import extract_country_iso2
 
 _PLAT_ORDER: tuple[str, ...] = ("youtube", "x", "reddit")
 _PLAT_META: dict[str, tuple[str, str, str]] = {
@@ -36,14 +37,25 @@ _MIDDLE_COLORS: tuple[str, ...] = ("#38BDF8", "#F59E0B", "#A78BFA", "#EF4444", "
 
 
 def _fast_day_key(raw_ts: Any) -> str:
-    """Extract YYYY-MM-DD quickly from datetime or ISO-8601 string without repeated strftime overhead."""
+    """Extract UTC YYYY-MM-DD quickly from datetime or ISO-8601 string with offset handling."""
     if raw_ts is None:
         return ""
     if isinstance(raw_ts, datetime):
-        return f"{raw_ts.year:04d}-{raw_ts.month:02d}-{raw_ts.day:02d}"
+        dt_utc = raw_ts.astimezone(timezone.utc) if raw_ts.tzinfo is not None else raw_ts
+        return f"{dt_utc.year:04d}-{dt_utc.month:02d}-{dt_utc.day:02d}"
     if isinstance(raw_ts, str):
         s = raw_ts.strip()
-        if len(s) >= 10 and s[4] == "-" and s[7] == "-" and s[:4].isdigit() and s[5:7].isdigit() and s[8:10].isdigit():
+        if (
+            len(s) >= 10
+            and s[4] == "-"
+            and s[7] == "-"
+            and s[:4].isdigit()
+            and s[5:7].isdigit()
+            and s[8:10].isdigit()
+            and 1 <= int(s[5:7]) <= 12
+            and 1 <= int(s[8:10]) <= 31
+            and (len(s) == 10 or s.endswith(("Z", "z", "+00:00", "-00:00")))
+        ):
             return s[:10]
     dt = parse_iso_datetime(raw_ts)
     return f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d}" if dt is not None else ""
@@ -365,6 +377,7 @@ def _accumulate_topic_post_metrics(
     topic_plat_susp: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     topic_daily_susp: dict[str, Counter[str]] = defaultdict(Counter)
     topic_hashtags: dict[str, Counter[str]] = defaultdict(Counter)
+    topic_origin_susp: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     topic_posts: Counter[str] = Counter()
     observed_platforms: set[str] = set()
     all_days: set[str] = set()
@@ -393,6 +406,9 @@ def _accumulate_topic_post_metrics(
 
         if score >= suspicious_cutoff:
             topic_susp_accounts[topic].add(aid)
+            iso2 = extract_country_iso2(acc)
+            if iso2:
+                topic_origin_susp[topic][iso2].add(aid)
             if plat in _PLAT_META:
                 topic_plat_susp[topic][plat].add(aid)
             if day_key:
@@ -412,6 +428,7 @@ def _accumulate_topic_post_metrics(
         "topic_plat_susp": topic_plat_susp,
         "topic_daily_susp": topic_daily_susp,
         "topic_hashtags": topic_hashtags,
+        "topic_origin_susp": topic_origin_susp,
         "topic_posts": topic_posts,
         "observed_platforms": observed_platforms,
         "spark_days": sorted(all_days)[-14:],
@@ -442,6 +459,13 @@ def _assemble_conflict_breakdown(
                 kws.append(tag)
         camps = camp_counts.get(topic, 0)
         is_conf = is_geopolitical_conflict(topic)
+        origin_countries = {
+            iso2: len(aids)
+            for iso2, aids in sorted(
+                metrics["topic_origin_susp"][topic].items(),
+                key=lambda kv: (-len(kv[1]), kv[0]),
+            )
+        }
         rows.append(
             {
                 "topic": topic,
@@ -457,6 +481,7 @@ def _assemble_conflict_breakdown(
                 "platforms": p_susp,
                 "platform_totals": p_totals,
                 "platform_rates": p_rates,
+                "origin_countries": origin_countries,
                 "daily_sparkline": [int(metrics["topic_daily_susp"][topic].get(d, 0)) for d in spark_days],
                 "top_keywords": kws[:4],
             }
