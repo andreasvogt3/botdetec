@@ -113,28 +113,37 @@ def _build_globe_arcs(
     conflicts: Sequence[Mapping[str, Any]],
     origin_hotspots: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Build 3D geodesic telemetry arcs linking origin hotspots and active conflict theaters."""
+    """Build 3D geodesic telemetry arcs strictly from real country-to-conflict overlap."""
     arcs: list[dict[str, Any]] = []
     if not conflicts:
         return arcs
 
-    origin_coords: list[tuple[str, str, float, float, str]] = []
-    for orig in list(origin_hotspots)[:8]:
+    origin_names: dict[str, str] = {}
+    for orig in origin_hotspots:
         iso2 = str(orig.get("iso2") or "").strip().upper()
-        centroid = COUNTRY_CENTROIDS.get(iso2)
-        if centroid:
-            lat, lon, reg_id = centroid
-            c_name = str(orig.get("country") or (ISO2_TO_COUNTRY[iso2][1] if iso2 in ISO2_TO_COUNTRY else iso2))
-            origin_coords.append((iso2, c_name, lat, lon, reg_id))
+        if iso2:
+            origin_names[iso2] = str(
+                orig.get("country") or (ISO2_TO_COUNTRY[iso2][1] if iso2 in ISO2_TO_COUNTRY else iso2)
+            )
 
     for idx, c in enumerate(conflicts[:5]):
         tgt_lat, tgt_lon = float(c["lat"]), float(c["lon"])
         tgt_reg = str(c.get("regionId") or resolve_region_for_coords(tgt_lat, tgt_lon))
         col = str(c["color"])
+        raw_origins = c.get("originCountries") or {}
+        ranked_origins = sorted(
+            ((str(k).strip().upper(), int(v)) for k, v in raw_origins.items() if int(v or 0) > 0),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
         added_for_conflict = 0
-        for iso2, c_name, olat, olon, oreg in origin_coords:
+        for iso2, count in ranked_origins:
+            centroid = COUNTRY_CENTROIDS.get(iso2)
+            if not centroid:
+                continue
+            olat, olon, oreg = centroid
             if abs(olat - tgt_lat) + abs(olon - tgt_lon) < 5.0:
                 continue
+            c_name = origin_names.get(iso2) or (ISO2_TO_COUNTRY[iso2][1] if iso2 in ISO2_TO_COUNTRY else iso2)
             arcs.append(
                 {
                     "fromLat": olat,
@@ -146,6 +155,7 @@ def _build_globe_arcs(
                     "fromCountry": c_name,
                     "fromRegion": oreg,
                     "toRegion": tgt_reg,
+                    "accountCount": count,
                     "color": col,
                     "speed": round(0.14 + (len(arcs) % 4) * 0.035, 3),
                     "phase": round((len(arcs) * 0.23) % 1.0, 2),
@@ -154,27 +164,6 @@ def _build_globe_arcs(
             added_for_conflict += 1
             if added_for_conflict >= (3 if idx == 0 else 2):
                 break
-
-    if len(arcs) < 3 and len(conflicts) >= 2:
-        for i in range(min(4, len(conflicts) - 1)):
-            src = conflicts[i + 1]
-            dst = conflicts[0]
-            arcs.append(
-                {
-                    "fromLat": float(src["lat"]),
-                    "fromLon": float(src["lon"]),
-                    "toLat": float(dst["lat"]),
-                    "toLon": float(dst["lon"]),
-                    "topic": dst["topic"],
-                    "fromIso": src["shortLabel"],
-                    "fromCountry": src["topic"],
-                    "fromRegion": str(src.get("regionId") or ""),
-                    "toRegion": str(dst.get("regionId") or ""),
-                    "color": str(dst["color"]),
-                    "speed": round(0.15 + i * 0.03, 3),
-                    "phase": round(i * 0.31, 2),
-                }
-            )
     return arcs[:18]
 
 
@@ -288,6 +277,11 @@ def build_globe_stage_payload(
                     "youtube": int((row.get("platforms") or {}).get("youtube", 0)),
                     "x": int((row.get("platforms") or {}).get("x", 0)),
                     "reddit": int((row.get("platforms") or {}).get("reddit", 0)),
+                },
+                "originCountries": {
+                    str(k).upper(): int(v)
+                    for k, v in (row.get("origin_countries") or {}).items()
+                    if int(v or 0) > 0
                 },
                 "keywords": [str(k) for k in (row.get("top_keywords") or ())[:3]],
             }

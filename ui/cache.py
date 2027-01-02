@@ -344,14 +344,15 @@ def get_suspicious_posts_df_cached(
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=6, show_spinner=False)
 def get_comparison_entities_cached(
     snapshot_version: int,
+    scope_key: tuple[Any, ...],
     entity_mode: str,
     _posts: Sequence[Mapping[str, Any]],
     _accounts_by_id: Mapping[str, Mapping[str, Any]],
     _campaigns: Sequence[Mapping[str, Any]],
     _context_labels: Mapping[str, str],
 ) -> tuple[list[str], dict[str, dict[str, Any]]]:
-    """Group and cache cross-platform comparison entities per comparison level."""
-    del snapshot_version
+    """Group and cache cross-platform comparison entities per comparison level and filter scope."""
+    del snapshot_version, scope_key
     return build_comparison_entities(
         posts=_posts,
         accounts_by_id=_accounts_by_id,
@@ -366,6 +367,7 @@ def get_comparison_entities_cached(
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=8, show_spinner=False)
 def get_comparison_summary_cached(
     snapshot_version: int,
+    scope_key: tuple[Any, ...],
     entity_mode: str,
     selected_ids: tuple[str, ...],
     suspicious_threshold: float,
@@ -373,7 +375,7 @@ def get_comparison_summary_cached(
     _entity_data: Mapping[str, Mapping[str, Any]],
 ) -> pd.DataFrame:
     """Build and cache the benchmark KPI comparison summary DataFrame."""
-    del snapshot_version, entity_mode
+    del snapshot_version, scope_key, entity_mode
     return build_comparison_summary_df(
         selected_ids,
         _entity_data,

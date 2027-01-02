@@ -30,7 +30,10 @@ from ui.cache import (
     register_derived_cache,
 )
 from ui.dashboard_data import (
+    FILTER_ALL_CONTEXTS,
+    FILTER_ALL_PLATFORMS,
     FILTER_ALL_TOPICS,
+    FILTER_ALL_YT_CHANNELS,
     VIEW_INVESTIGATION,
     VIEW_NETWORKS,
     VIEW_OVERVIEW,
@@ -70,6 +73,7 @@ from ui.views.overview_intelligence import (
     build_conflict_platform_heatmap_cached,
     build_conflicts_figure_cached,
     build_trend_figure_cached,
+    insight_cache_signature,
     render_cohorts_and_campaigns_geo_panel,
     render_conflict_dossier_body,
     render_content_insight_panel,
@@ -258,6 +262,7 @@ def _render_compact_top_bar(
             tuple(scoped.active_pills),
             briefing,
             content_insight,
+            insight_sig=insight_cache_signature(content_insight),
         )
         st.download_button(
             label="Briefing (.md)",
@@ -667,20 +672,29 @@ def _render_world_map_tab(
     """Render interactive choropleth world map with click-zoom, regional presets, lift & 24h UTC radar."""
     c1, c2, c3, c4 = st.columns([1.75, 1.65, 1.55, 1.05])
     with c1:
-        geo_focus = st.selectbox("Fokus", options=_GEO_FOCUS_OPTIONS, index=0, key=f"{key_prefix}geo_map_focus")
+        geo_focus = str(
+            st.selectbox("Fokus", options=_GEO_FOCUS_OPTIONS, index=0, key=f"{key_prefix}geo_map_focus")
+            or _GEO_FOCUS_OPTIONS[0]
+        )
     with c2:
-        geo_metric = st.selectbox(
-            "Metrik",
-            options=["Verdächtig (>= 40)", "Accounts", "Ø Bot-Score", "Bot-Anteil (%)"],
-            index=0,
-            key=f"{key_prefix}geo_map_metric",
+        geo_metric = str(
+            st.selectbox(
+                "Metrik",
+                options=["Verdächtig (>= 40)", "Accounts", "Ø Bot-Score", "Bot-Anteil (%)"],
+                index=0,
+                key=f"{key_prefix}geo_map_metric",
+            )
+            or "Verdächtig (>= 40)"
         )
     with c3:
-        geo_region = st.selectbox(
-            "Region",
-            options=list(_GEO_SCOPE_MAP.keys()),
-            index=0,
-            key=f"{key_prefix}geo_map_scope",
+        geo_region = str(
+            st.selectbox(
+                "Region",
+                options=list(_GEO_SCOPE_MAP.keys()),
+                index=0,
+                key=f"{key_prefix}geo_map_scope",
+            )
+            or next(iter(_GEO_SCOPE_MAP))
         )
 
     last_region_key = f"_{key_prefix}geo_map_last_region"
@@ -886,6 +900,7 @@ def _render_detail_analysis_expander(
                     tuple(scoped.active_pills),
                     briefing,
                     content_insight,
+                    insight_sig=insight_cache_signature(content_insight),
                 )
                 st.download_button(
                     label="Briefing (.md)",
@@ -965,6 +980,13 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
     )
 
     is_dossier_mode = filters.selected_conflict_topic != FILTER_ALL_TOPICS
+    has_extra_filters = (
+        filters.platform_choice != FILTER_ALL_PLATFORMS
+        or filters.selected_yt_channel != FILTER_ALL_YT_CHANNELS
+        or filters.selected_context != FILTER_ALL_CONTEXTS
+        or filters.min_score > 0
+        or bool(filters.selected_bot_types)
+    )
     content_insight = resolve_scoped_content_insight(
         stored_insights=data.content_insights,
         snapshot_version=data.snapshot_version,
@@ -975,6 +997,8 @@ def render_overview_workspace(data: DashboardData, filters: FilterState, scoped:
         accounts_by_id=data.accounts_by_id,
         campaigns_count=len(scoped.campaigns),
         narratives=(briefing.get("narratives") or {}).get("active_narratives") or (),
+        filter_scope_key=scoped.scope_key,
+        use_stored=not has_extra_filters,
     )
     raw_overrides = (content_insight or {}).get("narrative_titles") if isinstance(content_insight, Mapping) else None
     title_overrides = raw_overrides if isinstance(raw_overrides, Mapping) else None
