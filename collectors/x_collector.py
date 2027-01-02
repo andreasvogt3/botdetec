@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -267,9 +266,8 @@ def fetch_x_hashtag_data(
     Source selection (``source`` argument or ``X_DATA_SOURCE`` in ``.env``, default ``auto``):
 
     * ``auto``: ``X_BEARER_TOKEN`` set -> X API v2; else ``X_SESSION_FILE`` exists ->
-      Playwright GraphQL collector; else :func:`generate_sample_x_data`. If the Playwright
-      collector fails in ``auto`` mode, the sample fallback is used and the reason is stored
-      in ``fallback_reason``.
+      Playwright GraphQL collector; else raises ``ValueError``. Playwright failures
+      are propagated instead of silently substituting synthetic sample data.
     * ``api`` / ``playwright`` / ``sample``: force exactly this source (errors are raised).
 
     Saves the output to ``data/raw/x_<hashtag>.json``.
@@ -291,6 +289,11 @@ def fetch_x_hashtag_data(
     status = resolve_x_source(source)
     payload: dict[str, Any]
 
+    if status.resolved == "unconfigured":
+        raise ValueError(
+            "Keine X-Datenquelle konfiguriert (weder X_BEARER_TOKEN noch X_SESSION_FILE). "
+            "Für synthetische Demo-Daten explizit --source sample bzw. X_DATA_SOURCE=sample setzen."
+        )
     if status.resolved == "api":
         if not collector.bearer_token:
             raise ValueError("X_DATA_SOURCE=api, aber X_BEARER_TOKEN ist nicht gesetzt.")
@@ -306,27 +309,15 @@ def fetch_x_hashtag_data(
             "users": users,
         }
     elif status.resolved == "playwright":
-        from collectors.x_scraper import XScraperError, scrape_x_hashtag
+        from collectors.x_scraper import scrape_x_hashtag
 
-        try:
-            payload = scrape_x_hashtag(
-                hashtag=clean_tag,
-                max_tweets=max_tweets,
-                session_file=str(status.session_file),
-                headless=headless,
-                save=False,
-            )
-        except (XScraperError, ImportError) as exc:
-            if status.requested != "auto":
-                raise
-            print(
-                f"WARNUNG: Playwright-Collector fehlgeschlagen ({exc}). "
-                "Verwende Demo-Daten (sample_fallback).",
-                file=sys.stderr,
-                flush=True,
-            )
-            payload = generate_sample_x_data(hashtag=clean_tag, count=max_tweets)
-            payload["fallback_reason"] = str(exc)
+        payload = scrape_x_hashtag(
+            hashtag=clean_tag,
+            max_tweets=max_tweets,
+            session_file=str(status.session_file),
+            headless=headless,
+            save=False,
+        )
     else:
         payload = generate_sample_x_data(hashtag=clean_tag, count=max_tweets)
 

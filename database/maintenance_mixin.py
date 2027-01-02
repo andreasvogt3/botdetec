@@ -170,9 +170,19 @@ class MaintenanceMixin:
                        WHERE p.target_context = c.target_context
                          AND COALESCE(p.created_at, p.updated_at) >= NOW() - %s::interval
                    )
+               )
+               OR (
+                   c.target_context LIKE 'cross_target:%%'
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM posts p
+                       WHERE p.platform = c.platform
+                         AND p.account_id IN (SELECT jsonb_array_elements_text(c.account_ids))
+                         AND COALESCE(p.created_at, p.updated_at) >= NOW() - %s::interval
+                   )
                );
             """,
-            (interval_arg, interval_arg),
+            (interval_arg, interval_arg, interval_arg),
         )
         row = cur.fetchone()
         campaigns_cnt = int(row[0]) if row else 0
@@ -241,6 +251,15 @@ class MaintenanceMixin:
                        c.target_context NOT LIKE 'cross_target:%%'
                        AND NOT EXISTS (
                            SELECT 1 FROM posts p WHERE p.target_context = c.target_context
+                       )
+                   )
+                   OR (
+                       c.target_context LIKE 'cross_target:%%'
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM posts p
+                           WHERE p.platform = c.platform
+                             AND p.account_id IN (SELECT jsonb_array_elements_text(c.account_ids))
                        )
                    );
                 """,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -354,7 +355,7 @@ def run_scan_watchlist(
     platform_filter: str | None = None,
     exclude_platforms: list[str] | None = None,
     due_only: bool = False,
-) -> None:
+) -> dict[str, int]:
     """Scan active targets in the watchlist table and update last_scanned_at.
 
     Re-scanning is incremental by design: posts are upserted by ``post_id``, and each
@@ -380,7 +381,7 @@ def run_scan_watchlist(
             items.sort(key=lambda it: int((it.get("config") or {}).get("tier", 2)))
         if not items:
             console.print("[yellow]Keine (fälligen) aktiven Watchlist-Einträge gefunden.[/yellow]")
-            return
+            return {"total": 0, "succeeded": 0, "failed": 0}
 
         # Preload known platform_post_ids and historical activity once per run (saves DB egress)
         known_ids_by_platform: dict[str, set[str]] = {}
@@ -397,6 +398,8 @@ def run_scan_watchlist(
         results_table.add_column("Status")
         results_table.add_column("Details")
 
+        succeeded = 0
+        failed = 0
         for item in items:
             item_id = int(item["id"])
             platform = str(item["platform"])
@@ -408,6 +411,7 @@ def run_scan_watchlist(
                     scan_context=scan_context,
                 )
                 db.update_watchlist_last_scanned(item_id)
+                succeeded += 1
                 results_table.add_row(
                     str(item_id),
                     platform,
@@ -416,6 +420,7 @@ def run_scan_watchlist(
                     escape(detail),
                 )
             except Exception as exc:
+                failed += 1
                 results_table.add_row(
                     str(item_id),
                     platform,
@@ -425,6 +430,7 @@ def run_scan_watchlist(
                 )
 
     console.print(results_table)
+    return {"total": len(items), "succeeded": succeeded, "failed": failed}
 
 
 def run_clear_db(
@@ -666,6 +672,11 @@ def _add_pipeline_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         default=None,
         help="Optional filter to analyze only one platform.",
     )
+    analyze_parser.add_argument(
+        "--allow-sample",
+        action="store_true",
+        help="Explicitly allow importing synthetic sample_fallback exports into PostgreSQL.",
+    )
 
     watchlist_parser = subparsers.add_parser(
         "scan-watchlist",
@@ -832,18 +843,33 @@ def _handle_fetch_reddit(args: argparse.Namespace) -> None:
         raise SystemExit(1) from exc
 
 
+def _handle_scan_watchlist(args: argparse.Namespace) -> None:
+    summary = run_scan_watchlist(
+        platform_filter=args.platform,
+        exclude_platforms=args.exclude_platform,
+        due_only=args.due_only,
+    )
+    if summary["total"] > 0 and summary["succeeded"] == 0 and summary["failed"] > 0:
+        print(
+            f"Watchlist-Scan fehlgeschlagen: alle {summary['failed']} Ziel(e) sind fehlgeschlagen.",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(1)
+
+
 _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], Any]] = {
     "fetch-youtube": _handle_fetch_youtube,
     "fetch-x": _handle_fetch_x_or_login,
     "x-login": _handle_fetch_x_or_login,
     "fetch-reddit": _handle_fetch_reddit,
     "collect": lambda a: run_collect(platform=a.platform, target=a.target),
-    "analyze": lambda a: run_analyze(input_path=a.input_path, platform_filter=a.platform),
-    "scan-watchlist": lambda a: run_scan_watchlist(
+    "analyze": lambda a: run_analyze(
+        input_path=a.input_path,
         platform_filter=a.platform,
-        exclude_platforms=a.exclude_platform,
-        due_only=a.due_only,
+        allow_sample=a.allow_sample,
     ),
+    "scan-watchlist": _handle_scan_watchlist,
     "recalibrate": lambda a: run_recalibrate(platform_filter=a.platform, with_nlp=a.with_nlp),
     "insights": lambda a: run_content_insights(
         platform_filter=a.platform,

@@ -304,11 +304,15 @@ class NetworkProfiler:
     ) -> None:
         """Link suspicious participants inside shared YouTube or Reddit reply threads."""
         edge_label = "youtube_reply_chain" if platform == "youtube" else "reddit_reply_chain"
-        post_author_by_plat_id = {
-            str(p.get("platform_post_id") or ""): str(p["account_id"])
-            for p in scope_posts
-            if p.get("platform_post_id")
-        }
+        post_author_by_id: dict[str, str] = {}
+        for p in scope_posts:
+            p_aid = str(p["account_id"])
+            if p.get("post_id"):
+                post_author_by_id[str(p["post_id"])] = p_aid
+            if p.get("platform_post_id"):
+                raw_pid = str(p["platform_post_id"])
+                post_author_by_id[raw_pid] = p_aid
+                post_author_by_id.setdefault(f"{platform}:{raw_pid}", p_aid)
         by_parent: dict[str, set[str]] = defaultdict(set)
         for post in scope_posts:
             parent_id = post.get("parent_post_id")
@@ -319,7 +323,7 @@ class NetworkProfiler:
                 beh.get("in_scam_reply_chain") or acc_score >= CLUSTER_LINK_MIN_BOT_SCORE
             ):
                 by_parent[str(parent_id)].add(aid)
-                parent_author = post_author_by_plat_id.get(str(parent_id))
+                parent_author = post_author_by_id.get(str(parent_id))
                 parent_score = float((accounts.get(parent_author or "") or {}).get("bot_score") or 0.0)
                 if parent_author and parent_author != aid and parent_score >= CLUSTER_LINK_MIN_BOT_SCORE:
                     by_parent[str(parent_id)].add(parent_author)

@@ -351,6 +351,8 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
         campaigns: Sequence[Mapping[str, Any]],
         target_contexts: Sequence[str] | None = None,
         page_size: int = 500,
+        *,
+        cross_target_platforms: Sequence[str] | None = None,
     ) -> int:
         """Replace campaigns for the given target_contexts (or all) in one transaction."""
         insert_query = """
@@ -414,6 +416,15 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
                             "DELETE FROM campaigns WHERE target_context = ANY(%s);",
                             (contexts,),
                         )
+                    if cross_target_platforms:
+                        ct_plats = list(
+                            dict.fromkeys(str(p).strip().lower() for p in cross_target_platforms if p)
+                        )
+                        if ct_plats:
+                            cur.execute(
+                                "DELETE FROM campaigns WHERE platform = ANY(%s) AND target_context LIKE 'cross_target:%%';",
+                                (ct_plats,),
+                            )
                 else:
                     cur.execute("DELETE FROM campaigns;")
 
@@ -678,7 +689,7 @@ class DatabaseClient(WatchlistMixin, MaintenanceMixin):
             if isinstance(rows[0], Mapping):
                 return [dict(r) for r in rows]
             cols = [desc[0] for desc in (cur.description or ())]
-            return [dict(zip(cols, row)) for row in rows]
+            return [dict(zip(cols, row, strict=False)) for row in rows]
 
         def _fetch() -> dict[str, list[dict[str, Any]]]:
             with self.get_connection() as conn, conn.cursor() as cur:

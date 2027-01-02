@@ -7,6 +7,7 @@ embedding vectors in Neon.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import re
 from collections import defaultdict
@@ -391,7 +392,7 @@ class NLPFeatureExtractor:
             if int(label) != -1:
                 narr_members[int(label)].append(local_i)
 
-        for label, local_indices in narr_members.items():
+        for local_indices in narr_members.values():
             pids_aids = [
                 (plat_items[narr_idxs[li]][0], plat_items[narr_idxs[li]][1])
                 for li in local_indices
@@ -411,7 +412,9 @@ class NLPFeatureExtractor:
             if avg_sim < self.min_narrative_avg_sim:
                 continue
 
-            narr_id = f"{platform}:narrative:n{label}"
+            member_sig = "|".join(sorted(pid for pid, _ in pids_aids))
+            narr_hash = hashlib.sha1(member_sig.encode("utf-8")).hexdigest()[:10]
+            narr_id = f"{platform}:narrative:{narr_hash}"
             narr_texts = [plat_items[narr_idxs[li]][3] for li in local_indices]
             narr_keywords = extract_topic_keywords(narr_texts, top_n=5)
             narr_topic = classify_conflict_topic("", narr_texts)
