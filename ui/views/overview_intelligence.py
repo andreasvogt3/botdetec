@@ -43,9 +43,10 @@ def build_briefing_markdown_cached(
     active_pills: tuple[str, ...],
     _briefing: Mapping[str, Any],
     _content_insight: Mapping[str, Any] | None = None,
+    insight_sig: str = "",
 ) -> bytes:
     """Render and cache UTF-8 Markdown briefing bytes for the active filter scope."""
-    del snapshot_version, scope_key
+    del snapshot_version, scope_key, insight_sig
     return render_intelligence_markdown(
         _briefing,
         active_pills=active_pills,
@@ -540,10 +541,21 @@ def render_hero_insights_column(briefing: Mapping[str, Any]) -> None:
         render_html(rows_html)
 
 
+def insight_cache_signature(insight: Mapping[str, Any] | None) -> str:
+    """Return a compact cache-busting signature for a resolved content insight."""
+    if not insight:
+        return ""
+    return (
+        f"{insight.get('mode') or ''}|{insight.get('generated_at') or ''}|"
+        f"{insight.get('headline') or ''}|{len(insight.get('framing_profile') or ())}"
+    )
+
+
 @register_derived_cache
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=12, show_spinner=False)
 def _compute_live_content_insight_cached(
     snapshot_version: int,
+    filter_scope_key: tuple[Any, ...],
     scope_type: str,
     scope_key: str,
     scope_label: str,
@@ -553,7 +565,7 @@ def _compute_live_content_insight_cached(
     _narratives: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Compute and cache Layer 1 deterministic content insight on-the-fly when post texts exist."""
-    del snapshot_version
+    del snapshot_version, filter_scope_key
     return build_deterministic_content_insight(
         scope_type=scope_type,
         scope_key=scope_key,
@@ -569,6 +581,7 @@ def _compute_live_content_insight_cached(
 @st.cache_resource(ttl=CORE_CACHE_TTL_SECONDS, max_entries=16, show_spinner=False)
 def _enrich_stored_insight_cached(
     snapshot_version: int,
+    filter_scope_key: tuple[Any, ...],
     scope_type: str,
     scope_key: str,
     scope_label: str,
@@ -579,7 +592,7 @@ def _enrich_stored_insight_cached(
     _accounts_by_id: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Cache live enrichment of stored DB content insights across Streamlit reruns."""
-    del snapshot_version, stored_signature, posts_count
+    del snapshot_version, filter_scope_key, stored_signature, posts_count
     return enrich_insight_with_live_context(
         _stored,
         scope_type=scope_type,
@@ -601,13 +614,16 @@ def resolve_scoped_content_insight(
     accounts_by_id: Mapping[str, Mapping[str, Any]],
     campaigns_count: int = 0,
     narratives: Sequence[Mapping[str, Any]] = (),
+    filter_scope_key: tuple[Any, ...] = (),
+    use_stored: bool = True,
 ) -> dict[str, Any] | None:
     """Resolve stored hybrid DB insight (enriched with live context) or compute live Layer 1 insight."""
-    stored = stored_insights.get((scope_type, scope_key))
+    stored = stored_insights.get((scope_type, scope_key)) if use_stored else None
     if stored and str(stored.get("summary") or "").strip():
         stored_sig = f"{stored.get('generated_at') or ''}|{len(str(stored.get('summary') or ''))}"
         return _enrich_stored_insight_cached(
             snapshot_version,
+            filter_scope_key,
             scope_type,
             scope_key,
             scope_label,
@@ -621,6 +637,7 @@ def resolve_scoped_content_insight(
         return None
     return _compute_live_content_insight_cached(
         snapshot_version,
+        filter_scope_key,
         scope_type,
         scope_key,
         scope_label,
@@ -638,9 +655,10 @@ def build_framing_comparison_figure_cached(
     scope_key: tuple[Any, ...],
     _framing_profile: Sequence[Mapping[str, Any]],
     height: int = 245,
+    insight_sig: str = "",
 ) -> go.Figure | None:
     """Build a compact horizontal grouped bar chart comparing suspicious vs. baseline framing."""
-    del snapshot_version, scope_key
+    del snapshot_version, scope_key, insight_sig
     active = [
         r
         for r in _framing_profile
@@ -695,7 +713,13 @@ def render_content_insight_panel(
         return
 
     framing = insight.get("framing_profile") or []
-    fig_framing = build_framing_comparison_figure_cached(snapshot_version, scope_key, framing, height=255)
+    fig_framing = build_framing_comparison_figure_cached(
+        snapshot_version,
+        scope_key,
+        framing,
+        height=255,
+        insight_sig=insight_cache_signature(insight),
+    )
     brief_html = build_topic_context_brief_html(insight.get("topic_brief"))
     axes_html = build_argument_axes_card_html(insight.get("argument_profile") or ())
     triggers_html = build_discussed_triggers_card_html(insight.get("discussed_contexts") or ())

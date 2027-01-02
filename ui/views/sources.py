@@ -591,8 +591,8 @@ def _render_ml_calibration_section(data: DashboardData) -> None:
                 key="btn_run_recalibrate",
             ):
                 cli_args = ["recalibrate"]
-                if recal_plat != "Alle Plattformen":
-                    cli_args.extend(["--platform", recal_plat])
+                if recal_plat and recal_plat != "Alle Plattformen":
+                    cli_args.extend(["--platform", str(recal_plat)])
                 if recal_with_nlp:
                     cli_args.append("--with-nlp")
                 with st.spinner(
@@ -669,20 +669,23 @@ def _render_danger_zone(data: DashboardData) -> None:
         if data.context_labels:
             target_select_col, target_delete_col = st.columns([3.5, 1.5])
             with target_select_col:
-                del_ctx = st.selectbox(
-                    "Oder einzelnes Ziel (Video / Post / Subreddit / Hashtag) gezielt entfernen",
-                    options=sorted(data.context_labels.keys()),
-                    format_func=lambda c: data.context_labels.get(c, c),
-                    key="delete_single_target_select",
+                del_ctx = str(
+                    st.selectbox(
+                        "Oder einzelnes Ziel (Video / Post / Subreddit / Hashtag) gezielt entfernen",
+                        options=sorted(data.context_labels.keys()),
+                        format_func=lambda c: data.context_labels.get(c, c),
+                        key="delete_single_target_select",
+                    )
+                    or ""
                 )
             with target_delete_col:
                 st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
                 if st.button(
                     "Ausgewähltes Ziel löschen",
                     width="stretch",
-                    disabled=not confirm_clear,
+                    disabled=not confirm_clear or not del_ctx,
                     key="btn_delete_single_target",
-                ):
+                ) and del_ctx:
                     res = get_db_client().delete_target_data(del_ctx, clear_raw_file=True)
                     clear_all_dashboard_caches()
                     st.success(

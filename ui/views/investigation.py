@@ -150,7 +150,13 @@ def _render_accounts_table_or_groups(view_df: pd.DataFrame, acc_group: str) -> N
         )
         selected_rows = event.selection.rows if event and hasattr(event, "selection") else []
         if selected_rows:
-            st.session_state["dossier_account_id"] = str(view_df.iloc[selected_rows[0]]["account_id"])
+            clicked_aid = str(view_df.iloc[selected_rows[0]]["account_id"])
+            if clicked_aid != st.session_state.get("_inv_last_table_aid"):
+                st.session_state["_inv_last_table_aid"] = clicked_aid
+                st.session_state["dossier_account_id"] = clicked_aid
+                st.session_state["_dossier_sync_pending"] = True
+        else:
+            st.session_state["_inv_last_table_aid"] = None
         return
 
     group_col_name = _GROUP_COL_MAP[acc_group]
@@ -179,6 +185,19 @@ def _render_inline_dossier_selector(
         selectable_aids = [preselected, *selectable_aids]
     default_idx = selectable_aids.index(preselected) if preselected in selectable_aids else 0
 
+    if st.session_state.pop("_dossier_sync_pending", False) and preselected in selectable_aids:
+        st.session_state["inv_dossier_select"] = preselected
+    elif (
+        "inv_dossier_select" in st.session_state
+        and st.session_state["inv_dossier_select"] not in selectable_aids
+    ):
+        st.session_state["inv_dossier_select"] = selectable_aids[default_idx]
+    resolved_idx = (
+        selectable_aids.index(st.session_state["inv_dossier_select"])
+        if st.session_state.get("inv_dossier_select") in selectable_aids
+        else default_idx
+    )
+
     def _format_option(aid: str) -> str:
         acc = data.accounts_by_id[aid]
         plat = str(acc.get("platform") or "")
@@ -197,7 +216,7 @@ def _render_inline_dossier_selector(
         chosen_dossier_aid = st.selectbox(
             "Aktives Account-Dossier",
             options=selectable_aids,
-            index=default_idx,
+            index=resolved_idx,
             format_func=_format_option,
             label_visibility="collapsed",
             key="inv_dossier_select",
@@ -231,21 +250,27 @@ def _render_accounts_master_detail(
             help="Setze auf 0, um auch unauffällige Accounts im Dossier zu prüfen.",
         )
     with sort_col:
-        acc_sort = st.selectbox(
-            "Sortierung",
-            options=[
-                "Bot-Score (absteigend)",
-                "Anzahl verdächtiger Kommentare",
-                "Quelle / Ziel",
-                "Neueste Aktivität",
-            ],
-            key="inv_acc_sort",
+        acc_sort = str(
+            st.selectbox(
+                "Sortierung",
+                options=[
+                    "Bot-Score (absteigend)",
+                    "Anzahl verdächtiger Kommentare",
+                    "Quelle / Ziel",
+                    "Neueste Aktivität",
+                ],
+                key="inv_acc_sort",
+            )
+            or "Bot-Score (absteigend)"
         )
     with group_col:
-        acc_group = st.selectbox(
-            "Gruppierung",
-            options=["Keine", "Bot-Typ", "Quelle / Ziel", "Land", "Plattform"],
-            key="inv_acc_group",
+        acc_group = str(
+            st.selectbox(
+                "Gruppierung",
+                options=["Keine", "Bot-Typ", "Quelle / Ziel", "Land", "Plattform"],
+                key="inv_acc_group",
+            )
+            or "Keine"
         )
 
     privacy = is_privacy_mode()
@@ -402,7 +427,7 @@ def _render_suspicious_posts_feed(data: DashboardData, scoped: ScopedData) -> No
             "Veröffentlicht",
             "Likes",
         ]
-        table_cfg: dict[str, object] = {
+        table_cfg: dict[str, Any] = {
             "Bot-Score": st.column_config.ProgressColumn(
                 "Bot-Score", min_value=0, max_value=100, format="%.1f"
             ),
@@ -460,6 +485,8 @@ def render_investigation_workspace(
 
     default_mode = st.session_state.get("investigation_mode", INVESTIGATION_MODE_ACCOUNTS)
     mode_options = [INVESTIGATION_MODE_ACCOUNTS, INVESTIGATION_MODE_POSTS]
+    if st.session_state.pop("_inv_mode_sync_pending", False) and default_mode in mode_options:
+        st.session_state["inv_mode_selector"] = default_mode
     inv_mode = segmented_selector(
         "Ansicht",
         options=mode_options,

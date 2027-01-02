@@ -42,7 +42,7 @@ def _compute_platform_breakdown(
     for acc in accounts:
         by_plat[str(acc.get("platform") or "unknown").lower()].append(float(acc.get("bot_score") or 0.0))
 
-    rows = [
+    rows: list[dict[str, Any]] = [
         {
             "platform": plat,
             "label": _PLATFORM_DISPLAY.get(plat, plat.upper()),
@@ -54,7 +54,7 @@ def _compute_platform_breakdown(
         }
         for plat, scores in by_plat.items()
     ]
-    rows.sort(key=lambda r: (-r["bot_rate_pct"], -r["suspicious"], r["platform"]))
+    rows.sort(key=lambda r: (-float(r["bot_rate_pct"]), -int(r["suspicious"]), str(r["platform"])))
     return rows
 
 
@@ -94,7 +94,8 @@ def _compute_infrastructure_stats(
     )
     for acc in suspicious_accounts:
         sigs = signal_map.get(str(acc.get("account_id") or ""), set())
-        indicators = acc.get("indicators") if isinstance(acc.get("indicators"), Mapping) else {}
+        raw_indicators = acc.get("indicators")
+        indicators: Mapping[str, Any] = raw_indicators if isinstance(raw_indicators, Mapping) else {}
         counts["very_young"] += int(_is_young_account(acc, sigs, days_limit=14.0, flag="very_young_account"))
         counts["young"] += int(
             _is_young_account(acc, sigs, days_limit=30.0, flag="young_account")

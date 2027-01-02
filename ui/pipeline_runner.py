@@ -45,6 +45,9 @@ def render_x_source_status() -> str:
         reason = status.reason
         if status.resolved == "playwright" and not status.has_session:
             color, reason = "#EF4444", "keine Session-Datei – `python main.py x-login` ausführen"
+        elif status.resolved == "unconfigured":
+            color = "#F59E0B"
+            reason = "für echte Daten `python main.py x-login` oder X_BEARER_TOKEN (Demo: X_DATA_SOURCE=sample)"
         elif status.resolved == "sample" and status.requested == "auto":
             reason = "Demo-Daten · für echte Daten `python main.py x-login` oder X_BEARER_TOKEN"
     return render_source_status_html("X-Datenquelle", color, label, reason)
@@ -153,7 +156,10 @@ def run_live_pipeline(
         logs.append(log_fetch)
         if not ok_fetch:
             return False, "\n\n".join(logs)
-        ok_ana, log_ana = run_cli(["analyze", "--input", str(raw_file)])
+        ana_args = ["analyze", "--input", str(raw_file)]
+        if resolve_reddit_source().resolved == "sample":
+            ana_args.append("--allow-sample")
+        ok_ana, log_ana = run_cli(ana_args)
         logs.append(log_ana)
         return ok_ana, "\n\n".join(logs)
 
@@ -166,7 +172,10 @@ def run_live_pipeline(
         return False, "\n\n".join(logs)
 
     raw_file = RAW_DATA_DIR / f"x_{safe_filename_tag(clean_tag)}.json"
-    ok_ana, log_ana = run_cli(["analyze", "--input", str(raw_file)])
+    ana_args = ["analyze", "--input", str(raw_file)]
+    if resolve_x_source().resolved == "sample":
+        ana_args.append("--allow-sample")
+    ok_ana, log_ana = run_cli(ana_args)
     logs.append(log_ana)
     return ok_ana, "\n\n".join(logs)
 

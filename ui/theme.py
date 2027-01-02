@@ -383,17 +383,18 @@ def segmented_selector(
     if callable(seg_fn):
         kwargs: dict[str, Any] = {
             "options": opts,
-            "default": chosen_default,
             "selection_mode": "single",
             "label_visibility": "collapsed",
             "key": key,
         }
+        if key not in st.session_state:
+            kwargs["default"] = chosen_default
         if format_func is not None:
             kwargs["format_func"] = format_func
         selected = seg_fn(label, **kwargs)
         return str(selected) if selected in opts else chosen_default
 
-    idx = opts.index(chosen_default)
+    idx = opts.index(st.session_state[key]) if key in st.session_state else opts.index(chosen_default)
     radio_kwargs: dict[str, Any] = {
         "options": opts,
         "index": idx,

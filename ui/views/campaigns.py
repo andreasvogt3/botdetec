@@ -65,6 +65,7 @@ def _build_campaign_insight_html(
         posts=_collect_campaign_posts(selected_camp, data),
         accounts_by_id=data.accounts_by_id,
         campaigns_count=1,
+        filter_scope_key=(("campaign", camp_id),),
     )
     if not camp_insight or not str(camp_insight.get("summary") or "").strip():
         return ""
@@ -334,12 +335,15 @@ def render_campaigns_workspace(
 
     camp_by_id = {str(c["campaign_id"]): c for c in scoped.campaigns}
     campaign_ids = list(camp_by_id.keys())
-    selected_cid = st.selectbox(
-        "Kampagne auswählen",
-        options=campaign_ids,
-        format_func=lambda cid: format_campaign_label(
-            camp_by_id[cid], data.context_labels, include_count=True
-        ),
+    selected_cid = str(
+        st.selectbox(
+            "Kampagne auswählen",
+            options=campaign_ids,
+            format_func=lambda cid: format_campaign_label(
+                camp_by_id[cid], data.context_labels, include_count=True
+            ),
+        )
+        or campaign_ids[0]
     )
     selected_camp = camp_by_id[selected_cid]
     camp_plat = str(selected_camp.get("platform") or "")

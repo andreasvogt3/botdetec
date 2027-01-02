@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from analyzers.coordination_signals import (
     detect_cross_target_duplicates,
@@ -147,7 +148,7 @@ class TestNormalizerAndBackfill(unittest.TestCase):
         self.assertEqual(posts[0]["raw_metadata"]["video_published_at"], "2026-12-26T10:00:00Z")
 
     def test_backfill_post_metadata_enriches_existing_posts_in_place(self) -> None:
-        posts = [
+        posts: list[dict[str, Any]] = [
             {
                 "post_id": "youtube:c1",
                 "text": "This is an English comment about #Gaza and https://example.top/news",

@@ -42,7 +42,13 @@ def detect_cross_target_duplicates(
         Tuple of ``(per_account_summary, edges_by_platform)``.
     """
     by_plat_fp: dict[str, dict[str, list[tuple[str, str]]]] = defaultdict(lambda: defaultdict(list))
+    seen_post_ids: set[str] = set()
     for post in posts:
+        pid = str(post.get("post_id") or "")
+        if pid:
+            if pid in seen_post_ids:
+                continue
+            seen_post_ids.add(pid)
         fp = normalize_text_fingerprint(str(post.get("text") or ""), min_length=DUPLICATE_MIN_TEXT_LEN)
         if not fp:
             continue

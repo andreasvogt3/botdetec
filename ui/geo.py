@@ -255,17 +255,26 @@ def extract_selected_country_iso2(selection_event: Any) -> str | None:
 def _build_origin_telemetry_arc_trace(
     origin_hotspots: Sequence[Mapping[str, Any]],
     target_coords: tuple[float, float],
+    *,
+    allowed_iso2: set[str] | None = None,
 ) -> go.Scattergeo | None:
-    """Build subtle geodesic telemetry arcs from top origin countries to the primary conflict anchor."""
+    """Build geodesic telemetry arcs strictly from countries active in the primary conflict anchor."""
+    if not allowed_iso2:
+        return None
     tgt_lat, tgt_lon = target_coords
     arc_lats: list[float | None] = []
     arc_lons: list[float | None] = []
-    for orig in list(origin_hotspots)[:4]:
-        orig_pos = _ORIGIN_CENTROIDS.get(str(orig.get("iso2") or "").upper())
+    for orig in origin_hotspots:
+        iso2 = str(orig.get("iso2") or "").upper()
+        if iso2 not in allowed_iso2:
+            continue
+        orig_pos = _ORIGIN_CENTROIDS.get(iso2)
         if not orig_pos or abs(orig_pos[0] - tgt_lat) + abs(orig_pos[1] - tgt_lon) < 4.0:
             continue
         arc_lats.extend([orig_pos[0], tgt_lat, None])
         arc_lons.extend([orig_pos[1], tgt_lon, None])
+        if len(arc_lats) >= 12:
+            break
     if not arc_lats:
         return None
     return go.Scattergeo(
@@ -289,6 +298,7 @@ def _build_conflict_radar_traces(
     colors: list[str] = []
     hovers: list[str] = []
     labels: list[str] = []
+    first_origin_iso2: set[str] = set()
 
     for row in conflict_hotspots:
         topic = normalize_conflict_topic(str(row.get("topic") or ""))
@@ -296,6 +306,9 @@ def _build_conflict_radar_traces(
         susp = int(row.get("suspicious") or 0)
         if not coords or susp <= 0:
             continue
+        if not lats:
+            raw_origins = row.get("origin_countries") or {}
+            first_origin_iso2 = {str(k).upper() for k, v in raw_origins.items() if int(v or 0) > 0}
         lat, lon = coords
         rate = float(row.get("bot_rate_pct") or 0.0)
         camps = int(row.get("campaigns") or 0)
@@ -318,7 +331,11 @@ def _build_conflict_radar_traces(
 
     traces: list[go.Scattergeo] = []
     if origin_hotspots:
-        arc_trace = _build_origin_telemetry_arc_trace(origin_hotspots, (lats[0], lons[0]))
+        arc_trace = _build_origin_telemetry_arc_trace(
+            origin_hotspots,
+            (lats[0], lons[0]),
+            allowed_iso2=first_origin_iso2,
+        )
         if arc_trace is not None:
             traces.append(arc_trace)
 

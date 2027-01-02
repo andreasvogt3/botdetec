@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from core.constants import RISK_WARNING_THRESHOLD
+from core.constants import RISK_WARNING_THRESHOLD, SUSPICIOUS_TLDS, URL_SHORTENERS
 from core.intelligence.topic_briefs import (
     compute_topic_argument_profile,
     extract_post_metadata_blob,
@@ -40,38 +40,89 @@ FRAMING_META: tuple[tuple[str, str, str], ...] = (
 
 _FRAMING_LABELS: dict[str, str] = {k: lbl for k, lbl, _ in FRAMING_META}
 
-_FRAMING_LEXICON: dict[str, tuple[str, ...]] = {
+_FRAMING_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "escalation_fear": (
-        "krieg", "eskalat", "atom", "nuklear", "gefahr", "bedroh", "kollaps", "untergang",
-        "vernicht", "invasion", "weltkrieg", "zerstör", "katastroph", "angriff", "bombe",
-        "war", "escalat", "nuclear", "threat", "collapse", "ww3", "destroy", "attack",
-        "invasion", "danger", "doomsday", "война", "ядерн", "угроз",
+        (
+            "krieg", "atom", "gefahr", "bombe", "angriff", "invasion", "ww3", "threat",
+            "collapse", "destroy", "attack", "danger", "doomsday", "world war", "nuclear war",
+            "total war", "all-out war", "at war", "go to war", "war crime", "war zone",
+            "warzone", "warfare", "wartime", "война",
+        ),
+        (
+            "kriegs", "weltkrieg", "atomkrieg", "bürgerkrieg", "eskalat", "nuklear", "bedroh",
+            "kollaps", "untergang", "vernicht", "zerstör", "katastroph", "escalat", "nuclear",
+            "ядерн", "угроз",
+        ),
     ),
     "delegitimization": (
-        "lügenpresse", "propaganda", "marionett", "regime", "zensur", "mainstream", "gez",
-        "fake news", "fakenews", "korrupt", "lüge", "lügner", "betrug", "staatsmedien",
-        "manipulation", "systemmedien", "indoktrin", "puppet", "corrupt", "censorship",
-        "state media", "deep state", "brainwash", "lies", "lying", "disinfo", "пропаганд",
+        (
+            "gez", "lüge", "lügen", "lügner", "lügenpresse", "lies", "lying",
+            "fake news", "fakenews", "state media", "deep state", "disinfo",
+        ),
+        (
+            "propagand", "marionett", "regime", "zensur", "mainstream", "korrupt", "betrug",
+            "staatsmedien", "manipulation", "systemmedien", "indoktrin", "puppet", "corrupt",
+            "censorship", "brainwash", "пропаганд",
+        ),
     ),
     "outrage_polarization": (
-        "skandal", "verrat", "verräter", "schande", "wahnsinn", "verbrecher", "idiot",
-        "ekelhaft", "unfassbar", "lächerlich", "absurd", "faschist", "nazi", "diktator",
-        "traitor", "disgrace", "outrage", "shame", "criminal", "insane", "pathetic",
-        "clown", "disgusting", "fascist", "dictator", "позор", "предател",
+        (
+            "nazi", "idiot", "clown", "skandal", "schande", "wahnsinn", "verrat", "verräter",
+            "traitor", "disgrace", "outrage", "shame", "insane", "pathetic", "disgusting", "позор",
+        ),
+        (
+            "skandal", "verrat", "verräter", "verbrecher", "ekelhaft", "unfassbar",
+            "lächerlich", "absurd", "faschist", "diktator", "criminal", "fascist", "dictator",
+            "предател",
+        ),
     ),
     "financial_lure": (
-        "airdrop", "wallet", "gewinn", "rendite", "profit", "invest", "whatsapp", "telegram",
-        "giveaway", "bonus", "payout", "crypto", "krypto", "bitcoin", "usdt", "forex",
-        "guaranteed", "dm me", "claim now", "free money", "verdienen", "passives einkommen",
-        "trading", "signal group", "cashback",
+        (
+            "airdrop", "wallet", "rendite", "profit", "whatsapp", "telegram", "giveaway",
+            "bonus", "payout", "crypto", "krypto", "bitcoin", "usdt", "forex", "guaranteed",
+            "dm me", "claim now", "free money", "passives einkommen", "trading", "signal group",
+            "cashback",
+        ),
+        ("gewinnspiel", "gewinngarant", "sofortgewinn", "krypto-invest", "investment", "verdienen"),
     ),
     "mobilization_cta": (
-        "aufwachen", "wacht auf", "boykott", "teilen", "teilt das", "endlich handeln",
-        "widerstand", "stoppt", "raus aus", "weg mit", "macht mit", "unterschreib",
-        "wake up", "boycott", "share this", "spread the word", "stand with", "stop ",
-        "rise up", "act now", "join us", "must see",
+        (
+            "aufwachen", "wacht auf", "teilt das", "bitte teilen", "jetzt teilen",
+            "endlich handeln", "widerstand", "stoppt", "raus aus", "weg mit", "macht mit",
+            "wake up", "share this", "spread the word", "stand with", "rise up", "act now",
+            "join us", "must see",
+        ),
+        ("boykott", "unterschreib", "boycott"),
     ),
 }
+
+
+def _compile_framing_pattern(exact_words: Sequence[str], prefix_stems: Sequence[str]) -> re.Pattern[str]:
+    parts: list[str] = []
+    if exact_words:
+        exact_alt = "|".join(re.escape(w) for w in sorted(exact_words, key=len, reverse=True))
+        parts.append(rf"(?<!\w)(?:{exact_alt})(?!\w)")
+    if prefix_stems:
+        prefix_alt = "|".join(re.escape(s) for s in sorted(prefix_stems, key=len, reverse=True))
+        parts.append(rf"(?<!\w)(?:{prefix_alt})")
+    return re.compile("|".join(parts), re.IGNORECASE | re.UNICODE)
+
+
+_FRAMING_PATTERNS: dict[str, re.Pattern[str]] = {
+    key: _compile_framing_pattern(exact, prefixes)
+    for key, (exact, prefixes) in _FRAMING_SPECS.items()
+}
+_EN_WAR_WORD_RE = re.compile(r"(?<!\w)war(?!\w)", re.IGNORECASE)
+_DE_CONTEXT_HINT_RE = re.compile(
+    r"[äöüß]|(?<!\w)(?:ich|nicht|der|die|das|und|ein|eine|ist|sind|wir|aber|auch|mit|für|auf|von|zu|sich|gestern|heute|schon|noch|doch|weil|dass)(?!\w)",
+    re.IGNORECASE,
+)
+_EN_STOP_CTA_RE = re.compile(r"(?<!\w)stop(?:\s+(?:this|the|now|it|funding|war|sending)|!)", re.IGNORECASE)
+_URL_LURE_CUE_RE = re.compile(
+    r"(?<!\w)(?:dm\s+me|t\.me|wa\.me|whatsapp|telegram|bonus|airdrop|claim\s+now|wallet)(?!\w)",
+    re.IGNORECASE,
+)
+_REDIRECT_LURE_HOSTS: frozenset[str] = URL_SHORTENERS | {"t.me", "wa.me"}
 
 RHETORIC_LABELS: dict[str, str] = {
     "copy_paste_talking_points": "Wortgleiche Copy-Paste-Talking-Points",
@@ -100,8 +151,22 @@ _HANDLE_PII_RE = re.compile(r"(?:^|(?<=\s))(?:@|u/)[A-Za-z0-9_.-]{2,40}", re.IGN
 _URL_PII_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
 _EMAIL_PII_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_PII_RE = re.compile(r"(?:\+?\d[\d\s\-()/]{7,}\d)")
+_PII_PLACEHOLDER_RE = re.compile(r"\[(?:account|link|email|nummer)\]", re.IGNORECASE)
 _CAPS_WORD_RE = re.compile(r"\b[A-ZÄÖÜ]{4,}\b")
 _WS_RE = re.compile(r"\s+")
+
+
+def _has_suspicious_lure_url(urls: Sequence[str]) -> bool:
+    """Return True if any URL uses a suspicious TLD, URL shortener, or direct messaging redirect."""
+    from core.intelligence.goals import extract_url_host
+
+    for raw_url in urls:
+        host = extract_url_host(str(raw_url or ""))
+        if not host:
+            continue
+        if host in _REDIRECT_LURE_HOSTS or any(host.endswith(tld) for tld in SUSPICIOUS_TLDS):
+            return True
+    return False
 
 
 def anonymize_text_for_llm(text: str, *, max_chars: int = 240) -> str:
@@ -118,15 +183,25 @@ def anonymize_text_for_llm(text: str, *, max_chars: int = 240) -> str:
 
 def classify_post_framing(text: str, *, hashtags: Sequence[str] = (), urls: Sequence[str] = ()) -> list[str]:
     """Classify a single post into one or more framing/tone categories (zero dependencies)."""
-    blob = " ".join([str(text or ""), " ".join(str(t) for t in hashtags)]).lower()
+    text_no_urls = _URL_PII_RE.sub(" ", str(text or ""))
+    blob = " ".join([text_no_urls, " ".join(str(t) for t in hashtags)]).lower()
     if not blob.strip():
-        return ["neutral_analytical"]
+        return ["financial_lure"] if (urls and _has_suspicious_lure_url(urls)) else ["neutral_analytical"]
 
-    matched: list[str] = []
-    for key, stems in _FRAMING_LEXICON.items():
-        if any(stem in blob for stem in stems):
-            matched.append(key)
-    if urls and "financial_lure" not in matched and any(tok in blob for tok in ("dm", "http", "t.me", "wa.me", "bonus")):
+    matched: list[str] = [
+        key for key, pattern in _FRAMING_PATTERNS.items() if pattern.search(blob)
+    ]
+    if (
+        "escalation_fear" not in matched
+        and _EN_WAR_WORD_RE.search(blob)
+        and not _DE_CONTEXT_HINT_RE.search(blob)
+    ):
+        matched.append("escalation_fear")
+    if "mobilization_cta" not in matched and _EN_STOP_CTA_RE.search(blob):
+        matched.append("mobilization_cta")
+    if urls and "financial_lure" not in matched and (
+        _has_suspicious_lure_url(urls) or _URL_LURE_CUE_RE.search(blob)
+    ):
         matched.append("financial_lure")
     return matched or ["neutral_analytical"]
 
@@ -318,7 +393,7 @@ def _build_deterministic_narrative_titles(
 def _extract_clean_tokens(blob: str, skip_words: set[str]) -> list[str]:
     """Extract normalized, PII-free content tokens from an anonymized text or metadata blob."""
     cleaned = anonymize_text_for_llm(blob, max_chars=600)
-    cleaned = cleaned.replace("[Account]", " ").replace("[Link]", " ")
+    cleaned = _PII_PLACEHOLDER_RE.sub(" ", cleaned)
     tokens: list[str] = []
     for tok in _TOKEN_RE.findall(cleaned):
         low = tok.lower().strip("-")
@@ -447,19 +522,30 @@ def _compute_discussed_contexts(
     title_by_ctx: dict[str, str] = {}
     for post in posts:
         ctx = str(post.get("target_context") or "").strip()
-        if ctx and ctx in title_by_ctx:
+        is_subreddit_ctx = ctx.startswith("subreddit:")
+        if ctx and not is_subreddit_ctx and ctx in title_by_ctx:
             title = title_by_ctx[ctx]
         else:
             title = _resolve_public_context_title(post)
-            if ctx:
+            if ctx and not is_subreddit_ctx:
                 title_by_ctx[ctx] = title
         if not title:
             continue
         plat = str(post.get("platform") or "").lower()
+        meta = post.get("raw_metadata")
+        if isinstance(meta, Mapping) and meta.get("post_id"):
+            group_key = f"{plat}:post:{meta['post_id']}"
+        elif isinstance(meta, Mapping) and meta.get("video_id"):
+            group_key = f"{plat}:video:{meta['video_id']}"
+        elif ctx and not is_subreddit_ctx:
+            group_key = f"{plat}:{ctx}"
+        else:
+            group_key = f"{plat}:{ctx}:{title}"
+
         aid = str(post.get("account_id") or "")
         score = float((accounts_by_id.get(aid) or {}).get("bot_score") or 0.0)
         entry = ctx_stats.setdefault(
-            title,
+            group_key,
             {"title": title, "platform": plat, "total_posts": 0, "susp_posts": 0, "susp_accs": set()},
         )
         entry["total_posts"] += 1

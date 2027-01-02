@@ -338,6 +338,75 @@ def backfill_post_metadata(posts: Sequence[dict[str, Any]]) -> dict[str, int]:
     return updated
 
 
+_ACCOUNT_FILL_SCALARS: tuple[str, ...] = (
+    "account_created_at",
+    "followers_count",
+    "following_count",
+    "media_count",
+)
+
+
+def _merge_account_metadata(existing: dict[str, Any], candidate: Mapping[str, Any]) -> None:
+    """Fill missing scalar fields and profile metadata keys without overwriting present values."""
+    for field in _ACCOUNT_FILL_SCALARS:
+        if existing.get(field) is None and candidate.get(field) is not None:
+            existing[field] = candidate[field]
+    if not existing.get("is_default_avatar") and candidate.get("is_default_avatar"):
+        existing["is_default_avatar"] = True
+    if not existing.get("hidden_subscribers") and candidate.get("hidden_subscribers"):
+        existing["hidden_subscribers"] = True
+    cur_meta = existing.setdefault("profile_metadata", {})
+    cand_meta = candidate.get("profile_metadata")
+    if isinstance(cur_meta, dict) and isinstance(cand_meta, Mapping):
+        for key, val in cand_meta.items():
+            if val is not None and val != "" and (cur_meta.get(key) is None or cur_meta.get(key) == ""):
+                cur_meta[key] = val
+
+
+def _merge_and_dedupe_posts(posts: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate normalized posts by post_id while preserving order and merging tags/URLs."""
+    deduped: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    for post in posts:
+        pid = str(post.get("post_id") or "")
+        if not pid:
+            deduped.append(post)
+            continue
+        existing = by_id.get(pid)
+        if existing is None:
+            by_id[pid] = post
+            deduped.append(post)
+            continue
+        merged_tags = list(dict.fromkeys([*(existing.get("hashtags") or ()), *(post.get("hashtags") or ())]))
+        merged_urls = list(dict.fromkeys([*(existing.get("urls") or ()), *(post.get("urls") or ())]))
+        existing["hashtags"] = merged_tags
+        existing["urls"] = merged_urls
+    return deduped
+
+
+def _normalize_export_entry(
+    file_path: Path,
+    data: Mapping[str, Any],
+    platform_filter: str | None,
+    accounts: dict[str, dict[str, Any]],
+    posts: list[dict[str, Any]],
+) -> str | None:
+    """Dispatch one raw JSON export to its platform normalizer, honoring platform_filter."""
+    if data.get("platform") == "reddit" or file_path.name.startswith("reddit_"):
+        if platform_filter and platform_filter != "reddit":
+            return None
+        return _normalize_reddit_export(data, accounts, posts)
+    if "comments" in data or file_path.name.startswith("youtube_"):
+        if platform_filter and platform_filter != "youtube":
+            return None
+        return _normalize_youtube_export(file_path, data, accounts, posts)
+    if "tweets" in data or file_path.name.startswith("x_"):
+        if platform_filter and platform_filter != "x":
+            return None
+        return _normalize_x_export(file_path, data, accounts, posts)
+    return None
+
+
 def load_and_normalize_exports(
     json_files: Sequence[Path],
     platform_filter: str | None = None,
@@ -350,22 +419,19 @@ def load_and_normalize_exports(
 
     for file_path in json_files:
         data = json.loads(file_path.read_text(encoding="utf-8"))
+        file_accounts: dict[str, dict[str, Any]] = {}
+        ctx = _normalize_export_entry(file_path, data, platform_filter, file_accounts, posts)
+        if ctx is None:
+            continue
+        target_contexts.append(ctx)
         fetched_dt = parse_iso_datetime(data.get("fetched_at"))
         if fetched_dt is not None:
             reference_times.append(fetched_dt)
-
-        if data.get("platform") == "reddit" or file_path.name.startswith("reddit_"):
-            if platform_filter and platform_filter != "reddit":
-                continue
-            target_contexts.append(_normalize_reddit_export(data, accounts, posts))
-        elif "comments" in data or file_path.name.startswith("youtube_"):
-            if platform_filter and platform_filter != "youtube":
-                continue
-            target_contexts.append(_normalize_youtube_export(file_path, data, accounts, posts))
-        elif "tweets" in data or file_path.name.startswith("x_"):
-            if platform_filter and platform_filter != "x":
-                continue
-            target_contexts.append(_normalize_x_export(file_path, data, accounts, posts))
+        for aid, acc in file_accounts.items():
+            if aid in accounts:
+                _merge_account_metadata(accounts[aid], acc)
+            else:
+                accounts[aid] = acc
 
     ref_time = max(reference_times) if reference_times else datetime.now(timezone.utc)
-    return accounts, posts, list(dict.fromkeys(target_contexts)), ref_time
+    return accounts, _merge_and_dedupe_posts(posts), list(dict.fromkeys(target_contexts)), ref_time

@@ -438,6 +438,7 @@ def run_analyze_files(
     historical_activity: list[dict[str, Any]] | None = None,
     human_labels: Mapping[str, Mapping[str, Any]] | None = None,
     existing_accounts_map: Mapping[str, Mapping[str, Any]] | None = None,
+    allow_sample: bool = False,
 ) -> dict[str, Any]:
     """Run NLP (incl. narrative clusters), behavior/entropy/co-activity, ML calibration, NetworkX & DB upsert."""
     from analyzers import NLPFeatureExtractor
@@ -455,6 +456,15 @@ def run_analyze_files(
     if not posts:
         console.print("[yellow]Keine Posts zum Analysieren gefunden.[/yellow]")
         return {"accounts": 0, "posts": 0, "campaigns": 0}
+
+    if not allow_sample and any(
+        str((p.get("raw_metadata") or {}).get("source") or "").lower() == "sample_fallback"
+        for p in posts
+    ):
+        raise ValueError(
+            "Synthetische Demo-Daten (source='sample_fallback') werden standardmäßig nicht in PostgreSQL importiert. "
+            "Nutze `--allow-sample` für explizite Demo-Imports."
+        )
 
     db_ctx = nullcontext(db) if db is not None else DatabaseClient()
     with db_ctx as active_db:
@@ -498,7 +508,14 @@ def run_analyze_files(
                 "[bold cyan]4/5[/bold cyan] Berechne Bot-Scores, IsolationForest-Anomalien, Active-Learning & Kampagnen..."
             ),
         )
-        contexts_to_replace = list(dict.fromkeys([*target_contexts, *_collect_cross_target_contexts(posts)]))
+        generated_ct_contexts = [
+            str(c["target_context"])
+            for c in campaigns
+            if str(c.get("target_context") or "").startswith("cross_target:")
+        ]
+        contexts_to_replace = list(
+            dict.fromkeys([*target_contexts, *_collect_cross_target_contexts(posts), *generated_ct_contexts])
+        )
 
         console.print("[bold cyan]5/5[/bold cyan] Speichere Ergebnisse per Batch-Upsert in PostgreSQL...")
         active_db.upsert_accounts(list(accounts.values()))
@@ -696,12 +713,21 @@ def run_recalibrate(
         f"({len(changed_accounts)}/{len(accounts)} Accounts, {len(changed_posts)}/{len(posts)} Posts, "
         f"{len(content_insights)} Content-Insights)..."
     )
+    recal_platforms = (
+        [platform_filter]
+        if platform_filter
+        else sorted({str(a["platform"]) for a in accounts.values() if a.get("platform")})
+    )
     with DatabaseClient() as db:
         if changed_accounts:
             db.upsert_accounts(changed_accounts, touch_updated_at=False)
         if changed_posts:
             db.upsert_posts(changed_posts, touch_updated_at=False)
-        db.replace_campaigns(campaigns, target_contexts=all_contexts)
+        db.replace_campaigns(
+            campaigns,
+            target_contexts=all_contexts,
+            cross_target_platforms=recal_platforms,
+        )
         if content_insights:
             db.upsert_content_insights(content_insights)
 
@@ -795,9 +821,11 @@ def run_content_insights(
 def run_analyze(
     input_path: Path,
     platform_filter: str | None = None,
+    *,
+    allow_sample: bool = False,
 ) -> None:
     """Discover JSON files under input_path and execute the full analysis pipeline."""
     json_files = discover_json_files(input_path)
     if not json_files:
         raise FileNotFoundError(f"No JSON files found under: {input_path}")
-    run_analyze_files(json_files, platform_filter=platform_filter)
+    run_analyze_files(json_files, platform_filter=platform_filter, allow_sample=allow_sample)

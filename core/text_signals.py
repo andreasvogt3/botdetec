@@ -35,8 +35,8 @@ _SCRIPT_RANGES: tuple[tuple[str, re.Pattern[str], int], ...] = (
     ("fa", re.compile(r"[پچژگ]"), 1),
     ("ar", re.compile(r"[\u0600-\u06FF]"), 3),
     ("he", re.compile(r"[\u0590-\u05FF]"), 3),
-    ("zh", re.compile(r"[\u4E00-\u9FFF]"), 2),
     ("ja", re.compile(r"[\u3040-\u30FF]"), 2),
+    ("zh", re.compile(r"[\u4E00-\u9FFF]"), 2),
     ("ko", re.compile(r"[\uAC00-\uD7AF]"), 2),
 )
 
@@ -354,9 +354,23 @@ def detect_language(text: str) -> str | None:
     if len(cleaned) < 8:
         return None
 
+    total_alpha = sum(1 for ch in cleaned if ch.isalpha())
     for lang_code, script_re, min_hits in _SCRIPT_RANGES:
-        if len(script_re.findall(cleaned)) >= min_hits:
-            return lang_code
+        hits = len(script_re.findall(cleaned))
+        if hits < min_hits:
+            continue
+        if lang_code == "uk":
+            effective_hits = len(_SCRIPT_RANGES[1][1].findall(cleaned)) + hits
+            min_total = 3
+        elif lang_code == "fa":
+            effective_hits = len(_SCRIPT_RANGES[3][1].findall(cleaned))
+            min_total = 3
+        else:
+            effective_hits = hits
+            min_total = min_hits
+        if effective_hits < min_total or (total_alpha and effective_hits / total_alpha < 0.25):
+            continue
+        return lang_code
 
     tokens = [t.lower() for t in _ALPHA_TOKEN_RE.findall(cleaned)]
     if len(tokens) < 3:

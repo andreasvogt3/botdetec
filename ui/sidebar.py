@@ -133,6 +133,8 @@ def open_account_dossier(account_id: str) -> None:
     st.session_state["dossier_account_id"] = account_id
     st.session_state["active_view"] = VIEW_INVESTIGATION
     st.session_state["investigation_mode"] = INVESTIGATION_MODE_ACCOUNTS
+    st.session_state["_dossier_sync_pending"] = True
+    st.session_state["_inv_mode_sync_pending"] = True
     st.rerun()
 
 
@@ -157,6 +159,8 @@ def handle_dossier_query_param(accounts_by_id: Mapping[str, Mapping[str, Any]]) 
         st.session_state["dossier_account_id"] = qp_dossier
         st.session_state["active_view"] = VIEW_INVESTIGATION
         st.session_state["investigation_mode"] = INVESTIGATION_MODE_ACCOUNTS
+        st.session_state["_dossier_sync_pending"] = True
+        st.session_state["_inv_mode_sync_pending"] = True
         st.session_state["_last_qp_dossier"] = qp_dossier
 
 
@@ -243,22 +247,28 @@ def _render_advanced_filters(
     )
     exp_label = f"Erweiterte Filter ({adv_active} aktiv)" if adv_active else "Erweiterte Filter"
     with st.expander(exp_label, expanded=False):
-        selected_yt_channel = st.selectbox(
-            "YouTube-Kanal",
-            options=[FILTER_ALL_YT_CHANNELS, *data.yt_channel_options],
-            index=0,
-            disabled=(platform_choice in ("x", "reddit") or not data.yt_channel_options),
-            key="gf_yt_channel",
+        selected_yt_channel = str(
+            st.selectbox(
+                "YouTube-Kanal",
+                options=[FILTER_ALL_YT_CHANNELS, *data.yt_channel_options],
+                index=0,
+                disabled=(platform_choice in ("x", "reddit") or not data.yt_channel_options),
+                key="gf_yt_channel",
+            )
+            or FILTER_ALL_YT_CHANNELS
         )
         available_contexts = _available_contexts_for_filters(
             data, platform_choice, selected_topic, selected_yt_channel
         )
-        selected_context = st.selectbox(
-            "Video / Post / Hashtag",
-            options=[FILTER_ALL_CONTEXTS, *available_contexts],
-            format_func=lambda c: c if c == FILTER_ALL_CONTEXTS else data.context_labels.get(c, c),
-            index=0,
-            key="gf_context",
+        selected_context = str(
+            st.selectbox(
+                "Video / Post / Hashtag",
+                options=[FILTER_ALL_CONTEXTS, *available_contexts],
+                format_func=lambda c: c if c == FILTER_ALL_CONTEXTS else data.context_labels.get(c, c),
+                index=0,
+                key="gf_context",
+            )
+            or FILTER_ALL_CONTEXTS
         )
         min_score = st.slider(
             "Mindest-Bot-Score",
@@ -332,12 +342,15 @@ def render_sidebar(data: DashboardData) -> FilterState:
             key="gf_platform",
         )
         topic_options = [FILTER_ALL_TOPICS, *data.available_conflict_topics]
-        selected_conflict_topic = st.selectbox(
-            "Konflikt / Thema",
-            options=topic_options,
-            index=0,
-            format_func=_format_sidebar_topic_option,
-            key="gf_topic",
+        selected_conflict_topic = str(
+            st.selectbox(
+                "Konflikt / Thema",
+                options=topic_options,
+                index=0,
+                format_func=_format_sidebar_topic_option,
+                key="gf_topic",
+            )
+            or FILTER_ALL_TOPICS
         )
         selected_yt_channel, selected_context, min_score, selected_bot_types = _render_advanced_filters(
             data, platform_choice, selected_conflict_topic

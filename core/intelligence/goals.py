@@ -83,7 +83,11 @@ def extract_url_host(raw_url: str) -> str:
     if not text:
         return ""
     candidate = text if "://" in text else f"https://{text}"
-    host = (urlparse(candidate).netloc or "").lower().split(":", 1)[0]
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").lower().rstrip(".")
     if host.startswith("www."):
         host = host[4:]
     return host if "." in host else ""
@@ -112,7 +116,7 @@ def _aggregate_motives(
         for acc in suspicious_accounts
     )
     susp_total = len(suspicious_accounts)
-    motives = [
+    motives: list[dict[str, Any]] = [
         {
             "key": key,
             "label": label,
@@ -123,8 +127,8 @@ def _aggregate_motives(
         }
         for key, label, desc, color in _MOTIVE_DEFS
     ]
-    motives.sort(key=lambda m: (-m["count"], m["label"]))
-    dominant = motives[0] if (motives and motives[0]["count"] > 0) else None
+    motives.sort(key=lambda m: (-int(m["count"]), str(m["label"])))
+    dominant = motives[0] if (motives and int(motives[0]["count"]) > 0) else None
     return motives, dominant
 
 

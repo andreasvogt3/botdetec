@@ -20,6 +20,7 @@ SOURCE_LABELS = {
     "api": "X API",
     "playwright": "Playwright-Session aktiv",
     "sample": "Demo-Fallback",
+    "unconfigured": "Nicht konfiguriert",
 }
 
 
@@ -86,7 +87,8 @@ def resolve_x_source(
     elif has_session:
         resolved, reason = "playwright", f"Session-Datei gefunden ({session_path.name})"
     else:
-        resolved, reason = "sample", "weder X_BEARER_TOKEN noch Session-Datei vorhanden"
+        resolved = "unconfigured"
+        reason = "weder X_BEARER_TOKEN noch Session-Datei vorhanden (Demo nur explizit via X_DATA_SOURCE=sample)"
     return XSourceStatus(requested, resolved, reason, session_path, has_token, has_session)
 
 
